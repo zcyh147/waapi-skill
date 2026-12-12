@@ -239,6 +239,27 @@ def test_public_batch_keeps_independent_outcomes_and_deduplicates(checkout, tmp_
     assert 'ordinary case failure' in result.stdout
 
 
+def test_batch_requires_each_selector_after_marker_filter(checkout, tmp_path):
+    node = _parameter_cases(checkout, count=1)
+    with (checkout / 'tests/unit/test_cases.py').open('a') as stream:
+        stream.write('@pytest.mark.live\ndef test_live(): pass\n')
+    result = run_batch(checkout, tmp_path / 'filtered', [group('cases', [
+        node.replace('test_many', 'test_first'), node.replace('test_many', 'test_live')])])
+    assert not (checkout / 'started').exists(), result.stdout + result.stderr
+    assert result.returncode == 2 and 'selector' in result.stderr
+
+
+def test_batch_rejects_smaller_expansion_after_union_probe(checkout, tmp_path):
+    node = _parameter_cases(checkout, count=2)
+    case = checkout / 'tests/unit/test_cases.py'
+    case.write_text('import sys\n' + case.read_text().replace(
+        'range(2)', 'range(2 if "--collect-only" in sys.argv else 1)'))
+    result = run_batch(checkout, tmp_path / 'shrink', [group('many', [node]),
+        group('other', [node.replace('test_many', 'test_first')])])
+    assert not (checkout / 'started').exists(), result.stdout + result.stderr
+    assert result.returncode == 2 and 'selection changed' in result.stderr
+
+
 def test_batch_checks_the_expanded_union_before_any_group_starts(checkout, tmp_path):
     node = _parameter_cases(checkout, count=10)
     root = tmp_path / 'excess'

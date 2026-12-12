@@ -64,10 +64,15 @@ def pytest_collection_finish(session):
         raise pytest.UsageError(f"Work item would select {total} cases, targeted limit is {LIMIT}.")
     if session.config.waapi_one_off and not collecting:
         print(f"Ad hoc selection: cases={count}/{LIMIT}")
-    if collecting:
-        if any(not any(n == s or n.startswith(s + "[") for n in selected) for s in selectors):
+    if collecting or os.getenv("WAAPI_TEST_BATCH_CONTEXT"):
+        def matches(node):
+            return node in selectors or node.partition("[")[0] in selectors
+
+        if not selectors <= selected.union(n.partition("[")[0] for n in selected):
             raise pytest.UsageError(f"Batch selector matched no Non-live tests. {NODE_HINT}")
-        Path(destination).write_text(json.dumps(sorted(selected)), encoding="utf-8")
-    elif scope := os.getenv("WAAPI_TEST_BATCH_SCOPE"):
-        if not selected <= set(json.loads(scope)):
+        if collecting:
+            Path(destination).write_text(json.dumps(sorted(selected)), encoding="utf-8")
+        elif (scope := os.getenv("WAAPI_TEST_BATCH_SCOPE")) and selected != {
+            node for node in json.loads(scope) if matches(node)
+        }:
             raise pytest.UsageError("Batch selection changed since collection")
