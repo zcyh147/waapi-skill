@@ -14,6 +14,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from tests.semantic._runtime_scenarios_v3 import fixed_scenario as _scenario
 from tests.semantic.support.codex_audio_conversion_runtime_v3 import (
     AUDIO_CONVERT_URI,
     AudioConversionRuntimeError,
@@ -32,18 +33,12 @@ from tests.semantic.support.codex_audio_conversion_runtime_v3 import (
     build_audio_conversion_plan,
     make_audio_conversion_prelaunch_hook,
 )
-from tests.semantic.support.codex_eval_bundle_v3 import load_eval_bundle_v3
 from wwise_waapi.operation_registry import parse_operation_request
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUITE_V3 = REPO_ROOT / "skills" / "waapi-skill" / "evals" / "suite-v3.json"
 SOURCE_2024 = REPO_ROOT / "tests" / "_org" / "2024.1"
 CONVERT_IDS = tuple(f"VS24-F-AUDIO-CONVERT-{index:02d}" for index in range(1, 6))
-
-
-def _scenario(scenario_id: str):
-    return load_eval_bundle_v3(SUITE_V3).scenario(scenario_id)
 
 
 def _roots(tmp_path: Path) -> tuple[Path, Path, Path, Path]:
@@ -179,14 +174,13 @@ def test_case05_materializes_distinct_sources_with_the_same_leaf_name(tmp_path: 
 def test_profile_model_allows_equal_platform_formats_without_global_alias_rule(
     tmp_path: Path,
 ) -> None:
-    scenario = _scenario("VS24-F-AUDIO-CONVERT-01")
-    fixture = copy.deepcopy(scenario.fixture)
-    bindings = fixture["asset_spec"]["object_bindings"]
+    # The second plan must still use the reviewed settings after this edit.
+    mutated = _scenario("VS24-F-AUDIO-CONVERT-01")
+    bindings = mutated.fixture["asset_spec"]["object_bindings"]
     for binding in bindings:
         binding["effective_settings"]["Mac"] = binding["effective_settings"][
             "Windows"
         ]
-    mutated = replace(scenario, fixture=fixture)
     project, sandbox, assets, io = _roots(tmp_path)
 
     plan = build_audio_conversion_plan(

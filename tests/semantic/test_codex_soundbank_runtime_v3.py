@@ -15,7 +15,7 @@ from typing import Any, Mapping, Sequence
 import pytest
 
 from tests.support.platform_filesystem import create_symlink_or_skip
-from tests.semantic.support.codex_eval_bundle_v3 import load_eval_bundle_v3
+from tests.semantic._runtime_scenarios_v3 import fixed_soundbank_scenarios as _scenarios
 from tests.semantic.support.codex_compound_heavy_v1 import (
     load_compound_heavy_profile,
 )
@@ -57,7 +57,6 @@ from wwise_waapi.operation_soundbank import parse_soundbank_definition_file
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUITE_V3 = REPO_ROOT / "skills" / "waapi-skill" / "evals" / "suite-v3.json"
 COMPOUND_PROFILE = (
     REPO_ROOT
     / "tests"
@@ -623,11 +622,6 @@ def _project_info(blueprint: SoundBankBlueprint) -> dict[str, Any]:
             "soundBankOutputRoot": str(generated),
         },
     }
-
-
-def _scenarios() -> list[Any]:
-    bundle = load_eval_bundle_v3(SUITE_V3)
-    return [scenario for scenario in bundle.scenarios if scenario.api in SOUNDBANK_APIS]
 
 
 def _unprepared_runtime(
