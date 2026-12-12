@@ -26,7 +26,7 @@ from ci.test_driver import (
     parse_request,
     validate_test_environment,
 )
-from tests.support.real_test_selection import EXPECTED_DESTRUCTIVE_TEST_NODES
+from tests.support.real_test_selection import EXPECTED_2021_LIVE_NODES, EXPECTED_DESTRUCTIVE_TEST_NODES
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -914,7 +914,7 @@ def test_ci_test_bat_supports_positional_matrix_mode(tmp_path: Path) -> None:
     calls = _load_calls(log_path)
     assert len(calls) == 10
     assert calls[0]["WWISE_VERSION"] == "2021.1"
-    assert _pytest_argv(calls[0])[2].startswith("tests/live/test_2021_1_live_prerequisites.py")
+    assert _pytest_argv(calls[0]) == ["-m", "pytest", *EXPECTED_2021_LIVE_NODES, "-q"]
     assert calls[2]["WWISE_VERSION"] == "2022.1"
     assert _pytest_argv(calls[2])[2].startswith("tests/live/test_2022_live_prerequisites.py")
     for call, (version, nodes) in zip(calls[1::2], EXPECTED_DESTRUCTIVE_TEST_NODES.items(), strict=True):

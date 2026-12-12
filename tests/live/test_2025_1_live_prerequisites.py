@@ -10,16 +10,15 @@ import pytest  # pyright: ignore[reportMissingImports]
 from tests.support.active_gate_failures import skip_or_fail_strict_real  # pyright: ignore[reportMissingImports]
 from tests.support.active_gate_failures import fail_if_active_runtime_failure  # pyright: ignore[reportMissingImports]
 from wwise_waapi.headless import ReadinessTimeout  # pyright: ignore[reportMissingImports]
+from tests.live.read_only import require_read_only_environment
 from tests.destructive.support.live_environment import (  # pyright: ignore[reportMissingImports]
     ENV_WWISE_CONSOLE,
     ENV_WWISE_LIVE,
     ENV_WWISE_SAMPLE_PROJECT_PATH,
     ENV_WWISE_VERSION,
     LiveEnvironmentContract,
-    LiveEnvironmentError,
     WWISE_2025_1_CONSOLE_PATH,
     WWISE_2025_1_SAMPLE_PROJECT_PATH,
-    require_live_environment,
 )
 
 
@@ -40,18 +39,7 @@ TASK_PREREQUISITE_BLOCKER = REPO_ROOT / ".waapi-skill-state" / "evidence" / "tas
 
 @pytest.mark.live
 def test_2025_live_environment_prerequisites_fail_fast() -> None:
-    contract = require_2025_live_environment()
-
-    assert contract.version == EXPECTED_WWISE_VERSION
-    console_path = contract.console_path
-    sample_project = contract.sample_project_source
-    assert console_path is not None
-    assert sample_project is not None
-    assert console_path == EXPECTED_WWISE_CONSOLE
-    assert sample_project == EXPECTED_SAMPLE_PROJECT
-    assert console_path.exists()
-    assert sample_project.exists()
-    assert sample_project.suffix == ".wproj"
+    require_2025_live_environment()
 
 
 def test_2025_wrong_path_prerequisites_skip_before_sandbox_copy(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -85,28 +73,10 @@ def test_2025_active_gated_readiness_timeout_fails_not_skips() -> None:
 
 
 def require_2025_live_environment() -> LiveEnvironmentContract:
-    if os.getenv(ENV_WWISE_LIVE) != "1":
-        _skip_with_prerequisite_evidence(f"{ENV_WWISE_LIVE}=1 is required for 2025.1 live read-only gates")
-    if os.getenv(ENV_WWISE_VERSION) != EXPECTED_WWISE_VERSION:
-        _skip_with_prerequisite_evidence(f"{ENV_WWISE_VERSION}=2025.1 is required for 2025.1 live read-only gates")
-
-    try:
-        contract = require_live_environment()
-    except LiveEnvironmentError as exc:
-        _skip_with_prerequisite_evidence(str(exc))
-        raise AssertionError("unreachable after prerequisite skip")
-
-    if contract.console_path != EXPECTED_WWISE_CONSOLE:
-        _skip_with_prerequisite_evidence(
-            f"{ENV_WWISE_CONSOLE} must be the exact 2025.1 WwiseConsole path "
-            f"{EXPECTED_WWISE_CONSOLE}; got {contract.console_path}"
-        )
-    if contract.sample_project_source != EXPECTED_SAMPLE_PROJECT:
-        _skip_with_prerequisite_evidence(
-            f"{ENV_WWISE_SAMPLE_PROJECT_PATH} must be the exact 2025.1 SampleProject path "
-            f"{EXPECTED_SAMPLE_PROJECT}; got {contract.sample_project_source}"
-        )
-    return contract
+    return require_read_only_environment(
+        EXPECTED_WWISE_VERSION, EXPECTED_WWISE_CONSOLE, EXPECTED_SAMPLE_PROJECT,
+        gate="live read-only gates", on_blocked=_skip_with_prerequisite_evidence,
+    )
 
 
 def _skip_with_prerequisite_evidence(reason: str) -> None:

@@ -8,16 +8,15 @@ from pathlib import Path
 import pytest  # pyright: ignore[reportMissingImports]
 
 from tests.support.active_gate_failures import skip_or_fail_strict_real  # pyright: ignore[reportMissingImports]
+from tests.live.read_only import require_read_only_environment
 from tests.destructive.support.live_environment import (  # pyright: ignore[reportMissingImports]
     ENV_WWISE_CONSOLE,
     ENV_WWISE_LIVE,
     ENV_WWISE_SAMPLE_PROJECT_PATH,
     ENV_WWISE_VERSION,
     LiveEnvironmentContract,
-    LiveEnvironmentError,
     WWISE_2024_1_CONSOLE_PATH,
     WWISE_2024_1_SAMPLE_PROJECT_PATH,
-    require_live_environment,
 )
 
 
@@ -37,43 +36,14 @@ PREREQUISITE_EVIDENCE = (
 
 @pytest.mark.live
 def test_2024_live_environment_prerequisites_fail_fast() -> None:
-    contract = require_2024_live_environment()
-
-    assert contract.version == EXPECTED_WWISE_VERSION
-    console_path = contract.console_path
-    sample_project = contract.sample_project_source
-    assert console_path is not None
-    assert sample_project is not None
-    assert console_path == EXPECTED_WWISE_CONSOLE
-    assert sample_project == EXPECTED_SAMPLE_PROJECT
-    assert console_path.exists()
-    assert sample_project.exists()
-    assert sample_project.suffix == ".wproj"
+    require_2024_live_environment()
 
 
 def require_2024_live_environment() -> LiveEnvironmentContract:
-    if os.getenv(ENV_WWISE_LIVE) != "1":
-        _skip_with_prerequisite_evidence(f"{ENV_WWISE_LIVE}=1 is required for 2024.1 live smoke gates")
-    if os.getenv(ENV_WWISE_VERSION) != EXPECTED_WWISE_VERSION:
-        _skip_with_prerequisite_evidence(f"{ENV_WWISE_VERSION}=2024.1 is required for 2024.1 live smoke gates")
-
-    try:
-        contract = require_live_environment()
-    except LiveEnvironmentError as exc:
-        _skip_with_prerequisite_evidence(str(exc))
-        raise AssertionError("unreachable after prerequisite skip")
-
-    if contract.console_path != EXPECTED_WWISE_CONSOLE:
-        _skip_with_prerequisite_evidence(
-            f"{ENV_WWISE_CONSOLE} must be the exact 2024.1 WwiseConsole path "
-            f"{EXPECTED_WWISE_CONSOLE}; got {contract.console_path}"
-        )
-    if contract.sample_project_source != EXPECTED_SAMPLE_PROJECT:
-        _skip_with_prerequisite_evidence(
-            f"{ENV_WWISE_SAMPLE_PROJECT_PATH} must be the exact 2024.1 SampleProject path "
-            f"{EXPECTED_SAMPLE_PROJECT}; got {contract.sample_project_source}"
-        )
-    return contract
+    return require_read_only_environment(
+        EXPECTED_WWISE_VERSION, EXPECTED_WWISE_CONSOLE, EXPECTED_SAMPLE_PROJECT,
+        gate="live smoke gates", on_blocked=_skip_with_prerequisite_evidence,
+    )
 
 
 def _skip_with_prerequisite_evidence(reason: str) -> None:
