@@ -95,9 +95,10 @@ def validate(
             prepare=prepare, assertions=assertions,
         )
     pre_state = prepared.get("pre_state")
-    operation_role_guard.guard(
+    if not operation_role_guard.guard(
         roles, pre_state=pre_state, read_call=read_call, assertions=assertions, readbacks=readbacks,
-    )
+    ):
+        return _receipt(operation, assertions, readbacks)
     operation_conditions.check_related(
         pre_state, read_call=read_call, assertions=assertions, readbacks=readbacks,
     )

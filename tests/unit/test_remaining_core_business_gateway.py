@@ -2230,6 +2230,19 @@ class _PluginSourceSelectionTask:
         return tx, shown
 
 
+def test_source_selection_stops_at_incomplete_role_batch(tmp_path):
+    task = _PluginSourceSelectionTask(tmp_path)
+    tx, _ = task.preview()
+    del task.client.objects[task.client.source_id]
+    task.client.calls.clear()
+    code, rejected = task.run('execute', tx)
+    assert code == 2 and rejected['state'] == 'repreview_required', rejected
+    validation = rejected['role_validation']
+    assert validation['assertions'][-1]['evidence'].get('missing_ids') == [task.client.source_id]
+    assert validation['readbacks'] and not task.client.writes
+    assert task.client.calls[-1][0] == 'ak.wwise.core.object.get'
+
+
 def test_source_plugin_child_can_be_selected_through_public_project_setting_draft(tmp_path):
     task = _PluginSourceSelectionTask(tmp_path)
     tx, shown = task.preview()

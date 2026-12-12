@@ -4372,6 +4372,24 @@ def test_execute_project_drift_requires_repreview_without_role_read_or_mutation(
     assert TransactionStore(state_dir).load(transaction["transaction_id"]).state is TransactionState.REPREVIEW_REQUIRED
 
 
+def test_execute_inexact_role_batch_stops_before_comparing_fields(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    client = FakeClient({
+        "ak.wwise.core.getInfo": [live_info(), live_info()],
+        "ak.wwise.core.getProjectInfo": [project(), project()],
+        "ak.wwise.core.object.get": [{"return": [object_row()]}, {"return": [object_row(), parent_row()]}],
+    })
+    transaction = preview(set_notes_request(), tmp_path=tmp_path, state_dir=state_dir, client=client)
+    confirm(transaction["transaction_id"], transaction["artifact_hash"], tmp_path=tmp_path, state_dir=state_dir)
+    code, result = execute(["execute", transaction["transaction_id"]], tmp_path=tmp_path,
+                           state_dir=state_dir, client=client)
+    assert code == 2 and result["state"] == TransactionState.REPREVIEW_REQUIRED.value, result
+    validation = result["role_validation"]
+    assert validation["assertions"][-1]["evidence"].get("extra_rows")
+    assert len(validation["readbacks"]) == 1
+    assert all(uri != "ak.wwise.core.object.setNotes" for uri, *_ in client.calls)
+
+
 def test_execute_role_drift_requires_repreview_before_mutation(tmp_path: Path) -> None:
     state_dir = tmp_path / "state"
     preview_client = FakeClient(
