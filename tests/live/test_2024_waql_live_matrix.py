@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -9,22 +8,13 @@ from typing import Any, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from wwise_waapi.headless import default_waapi_client_factory  # pyright: ignore[reportMissingImports]
-from tests.destructive.support.sandbox_fixture import (  # pyright: ignore[reportMissingImports]
-    LiveSandboxLock,
-    cleanup_sandbox,
-    hash_project,
-    launch_sandboxed_wwise,
-    prepare_sample_project_sandbox,
-    shutdown_sandboxed_wwise,
-)
+from tests.live.read_only import read_only_sandbox
 from tests.support.runtime_evidence_paths import (  # pyright: ignore[reportMissingImports]
     localize_runtime_evidence_path,
 )
 from wwise_waapi.waql import WAQL_API_URI  # pyright: ignore[reportMissingImports]
 
 from tests.live.test_2024_live_prerequisites import (  # pyright: ignore[reportMissingImports]
-    EXPECTED_SAMPLE_PROJECT,
     EXPECTED_WWISE_VERSION,
     require_2024_live_environment,
 )
@@ -40,44 +30,15 @@ MUTATING_TOKENS = ("set", "delete", "create", "import", "move", "rename")
 @pytest.mark.live
 def test_2024_live_waql_object_get_matrix_runs_read_only_against_sandbox() -> None:
     contract = require_2024_live_environment()
-    assert contract.sample_project_source == EXPECTED_SAMPLE_PROJECT
-
-    env = dict(os.environ)
     matrix = _load_matrix()
-    sandbox = None
-    lifecycle = None
-    client = None
-    failed = True
-
-    with LiveSandboxLock(SANDBOX_ROOT):
-        sandbox = prepare_sample_project_sandbox(env, sandbox_root=SANDBOX_ROOT, hash_strategy="bounded")
-        source_mtime_before = sandbox.source_project.stat().st_mtime
-        source_hash_before = hash_project(sandbox.source_root, preferred_strategy="bounded")
-        try:
-            lifecycle = launch_sandboxed_wwise(sandbox, env)
-            assert str(sandbox.sandbox_project) in lifecycle.command
-            assert str(EXPECTED_SAMPLE_PROJECT) not in lifecycle.command
-            client = default_waapi_client_factory(lifecycle.waapi_url)
-
-            context: dict[str, Any] = {}
-            for case in matrix["live_cases"]:
-                rendered = _render_case(case, context)
-                rows = _execute_case(client, rendered)
-                _assert_case_result(case, rendered, rows)
-                _write_case_evidence(case, rendered, rows)
-                context[case["id"]] = {"return": rows}
-
-            failed = False
-        finally:
-            if client is not None:
-                client.disconnect()
-            if lifecycle is not None:
-                shutdown_sandboxed_wwise(lifecycle, sandbox)
-            cleanup_sandbox(sandbox, failed=failed)
-
-    assert sandbox.source_project.stat().st_mtime == source_mtime_before
-    assert hash_project(sandbox.source_root, preferred_strategy="bounded").digest == source_hash_before.digest
-    assert not sandbox.sandbox_path.exists()
+    with read_only_sandbox(contract, SANDBOX_ROOT) as (client, _):
+        context: dict[str, Any] = {}
+        for case in matrix["live_cases"]:
+            rendered = _render_case(case, context)
+            rows = _execute_case(client, rendered)
+            _assert_case_result(case, rendered, rows)
+            _write_case_evidence(case, rendered, rows)
+            context[case["id"]] = {"return": rows}
 
 
 def _load_matrix() -> dict[str, Any]:

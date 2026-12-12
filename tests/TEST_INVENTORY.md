@@ -5422,6 +5422,29 @@ allowlists. It proves the five fixed schemas and inventory capture only; it
 does not prove the GUI/project effect of `execute`, nor any live
 `register`/`unregister` behavior.
 
+## Current default Live selection
+
+Both launchers use [the versioned Live nodes](../ci/test_driver.py). Each version
+runs reflection, native WAQL and Gateway reads in separate sandbox copies.
+The Topic plans use their own copies because publishing can change a project.
+These counts describe the plan when every prerequisite succeeds. Actual starts
+and cleanup require the matching host's launch audit.
+
+| Version | Default nodes | Planned Console starts | Additional checks |
+| --- | --- | --- | --- |
+| 2021.1 | 4 | 4 | Exact session proof during reflection, object Topics |
+| 2022.1 | 5 | 4 | Path-only prerequisite, Topic business plan |
+| 2023.1 | 3 | 3 | No Topic plan |
+| 2024.1 | 4 | 4 | Object Topics |
+| 2025.1 | 4 | 4 | Object Topics |
+
+The 2021.1 reflection node now checks the exact display name, branch, build
+and Console identity before inventory reads. It writes the prerequisite and
+reflection evidence after cleanup. The dedicated 2022.1 reflection and WAQL
+nodes below replace the generic launchers. They use the committed project
+copy and the tracked versioned matrix. Missing optional placeholders record a
+skip on 2022.1. Later versions require their placeholders.
+
 ## Current default Destructive selection
 
 Destructive mode selects four exact pytest nodes for each of Wwise 2021.1 through
@@ -5476,7 +5499,7 @@ ci\test.bat --version 2024.1 --mode destructive -- tests/destructive/test_2024_p
 
 ## Strict real matrix node inventory
 
-Historical collection before the [current exact Destructive selection](#current-default-destructive-selection).
+Historical collection before the [current Live selection](#current-default-live-selection) and [current exact Destructive selection](#current-default-destructive-selection).
 
 Collected with `ci/test.sh --version all --mode matrix -- --collect-only -q`. The command collected 60 version-scoped invocations without running test bodies: 20 focused live invocations and 40 destructive invocations.
 
@@ -5533,8 +5556,8 @@ Collected with `ci/test.sh --version all --mode matrix -- --collect-only -q`. Th
 | --- | --- | --- | --- | --- |
 | Generic live prerequisites and markers | Live prerequisite | `tests/live/test_live_marker.py`, `tests/live/test_live_prerequisites.py` | Marker opt-in and fail-fast live prerequisite behavior | Yes when executed |
 | Generic headless launch | Live smoke | `tests/live/test_headless_wwise.py`, `tests/live/test_headless_timeout_cleanup.py` | Headless Wwise startup, WAAPI readiness, cleanup, and controlled timeout cleanup | Yes |
-| Generic sandbox launch | Live sandbox | `tests/live/test_sandbox_fixture_live.py`, `tests/live/test_reflection_inventory.py` | Sandbox-only launch and reflection against a sample project when available | Yes |
-| Generic read-only behavior | Live read-only | `tests/live/test_waql_live_matrix.py`, `tests/live/test_object_topics_sandbox.py` | Read-only WAQL object get and deterministic object topic behavior in a sandbox | Yes |
+| Generic sandbox launch | Live sandbox | `tests/live/test_sandbox_fixture_live.py` | Sandbox-only launch against a copied sample project | Yes |
+| Generic object Topics | Live Topic | `tests/live/test_object_topics_sandbox.py` | Deterministic object topic behavior in a sandbox | Yes |
 | Profiler, transport, SoundEngine | Live feasibility | `tests/live/test_profiler_transport_soundengine.py` | Profiler-backed transport and SoundEngine smoke evidence or explicit blockers | Yes |
 | Subscription smoke | Live topic smoke | `tests/live/test_subscriptions_smoke.py` | Deterministic live subscription event source behavior | Yes |
 | Version prerequisite files | Live prerequisite and unit-style checks | `tests/live/test_2021_1_live_prerequisites.py`, `tests/live/test_2022_live_prerequisites.py`, `tests/live/test_2023_live_prerequisites.py`, `tests/live/test_2024_live_prerequisites.py`, `tests/live/test_2025_1_live_prerequisites.py` | Exact version gates, path mismatch handling, active gate failures, and live opt-in behavior. Some tests are prerequisite-only and do not launch Wwise | Mixed, only live-marked execution requires Wwise |
