@@ -25,6 +25,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_query_advanced import dispatch_advanced_object_query  # noqa: E402
 from wwise_waapi.gateway_query_pages import (  # noqa: E402
     _finish_object_query_result,
     preflight_query_page,
@@ -275,7 +276,6 @@ from wwise_waapi.platform_commands import (  # noqa: E402  # pyright: ignore[rep
 from wwise_waapi.builders.query import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     ADVANCED_QUERY_CONTRACT,
     MAX_QUERY_TAKE,
-    build_advanced_object_get_query,
     build_object_get_query,
 )
 from wwise_waapi.object_query_outputs import (  # noqa: E402
@@ -12757,80 +12757,16 @@ def dispatch_command(
         )
         if page is not None:
             return page
-        advanced_preview = getattr(args, "advanced_query_preview", None)
-        if advanced_preview is not None:
-            root_conditions = (_prepare_root_field_conditions(args,args.advanced_waql,
-                connection=connection,detected_version=detected_version,dispatcher=dispatcher)
-                if args.query_field_conditions else None)
-            def related_advanced_preview(fields):
-                if root_conditions is not None:
-                    return root_conditions.preview(fields)
-                return build_advanced_object_get_query({"contract": ADVANCED_QUERY_CONTRACT,
-                    "waql": args.advanced_waql, "return": list(fields), "max_results": args.max_results},
-                    version=detected_version, platform=args.query_platform, language=args.query_language)
-            clarification = _prepare_query_related_outputs(args, build_preview=related_advanced_preview,
-                connection=connection, detected_version=detected_version, dispatcher=dispatcher)
-            if clarification is not None:
-                return {"ok": True, "status": "needs_clarification", **common, "query_layer": "advanced-native-waql", "agent_result": clarification}
-            advanced_preview = related_advanced_preview(args.query_return_fields)
-            envelope = advanced_preview.envelope
-            maximum_rows = int(
-                advanced_preview.envelope.metadata["query_bound"]["value"]
-            )
-            result = gateway_dispatch.dispatch(
-                dispatcher,
-                envelope.uri,
+        if getattr(args, "advanced_query_preview", None) is not None:
+            return dispatch_advanced_object_query(
+                args,
+                env=env,
                 connection=connection,
-                version=detected_version,
-                args=envelope.args,
-                options=envelope.options,
-                exact_object_lookup=False,
+                detected_version=detected_version,
+                live_info=live_info,
+                dispatcher=dispatcher,
+                common=common,
             )
-            rows = (
-                strict_object_get_rows(
-                    result,
-                    command="query-object --advanced-waql",
-                    maximum_rows=maximum_rows,
-                )
-                if result.get("ok")
-                else []
-            )
-            business_rows = (
-                _project_query_business_rows(args, rows) if result.get("ok") else []
-            )
-            mutation_selection = (
-                _query_mutation_selection(args, business_rows)
-                if result.get("ok")
-                else None
-            )
-            query_payload = {
-                "ok": bool(result.get("ok")),
-                "status": "ok" if result.get("ok") else "error",
-                **common,
-                "query_layer": "advanced-native-waql",
-                "query_contract": ADVANCED_QUERY_CONTRACT,
-                "semantic_preview": advanced_preview.as_dict(),
-                "query_bound": {
-                    "mode": "gateway-appended-take",
-                    "value": maximum_rows,
-                },
-                "call": dispatch_call_summary(result),
-                "count": len(rows) if result.get("ok") else None,
-                "limit_reached": (
-                    len(rows) == maximum_rows if result.get("ok") else None
-                ),
-                "objects": business_rows if result.get("ok") else None,
-                **_query_incomplete_identity_observation(result, business_rows),
-                **(
-                    {"mutation_selection": mutation_selection}
-                    if mutation_selection is not None
-                    else {}
-                ),
-                "agent_result": business_rows if result.get("ok") else None,
-            }
-            return _finish_object_query_result(args, query_payload, native=result,
-                env=env, connection=connection, detected_version=detected_version, dispatcher=dispatcher,
-                common=common, live_info=live_info)
         if original_file_reference_match_requested(args):
             return dispatch_original_file_reference_match(
                 args,
