@@ -2,37 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any
 
-from .business_declaration_state import BusinessDeclarationSession
 from .gateway_copy import operation_draft_prefix_copy_binding
+from .gateway_draft_binding import _object_lifecycle_handles_by_role
 from .gateway_draft_continuation import DraftContinuation
 from .platform_commands import GATEWAY_SHELL_TOOL_TIMEOUT_MS
-
-
-def _object_lifecycle_handles_by_role(
-    session: BusinessDeclarationSession,
-    roles: Sequence[str],
-) -> dict[str, str]:
-    """Return Draft-owned lifecycle handles without exposing them as inputs."""
-
-    object_rows = session.handles.as_dict()["objects"]
-    handles_by_role = {
-        row["role"]: row["handle"]
-        for row in object_rows
-        if isinstance(row, Mapping)
-        and isinstance(row.get("role"), str)
-        and isinstance(row.get("handle"), str)
-    }
-    if (
-        len(roles) == 1
-        and len(object_rows) == 1
-        and roles[0] not in handles_by_role
-        and isinstance(object_rows[0], Mapping)
-        and isinstance(object_rows[0].get("handle"), str)
-    ):
-        handles_by_role[roles[0]] = object_rows[0]["handle"]
-    return handles_by_role
 
 
 def lifecycle_next_action(context: DraftContinuation) -> dict[str, Any]:
