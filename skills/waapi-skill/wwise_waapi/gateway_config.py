@@ -4,15 +4,22 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
-from .config import ResolvedSkillConfig, load_effective_skill_config
+from .config import (
+    ResolvedSkillConfig,
+    SkillConfig,
+    load_effective_skill_config,
+    resolve_external_config_path,
+)
+from .gateway_contracts import GATEWAY_RESULT_CONTRACT
 from .gateway_errors import GatewayInputError
 from .host_paths import HostPathError, localize_waapi_host_path
 from .transactions import STATE_DIRECTORY_ENV, TransactionStore
 from .versions import SUPPORTED_WWISE_VERSION_KEYS
 
 
+GATEWAY_CONFIG_CONTRACT = "waapi-skill.config/v2"
 SKILL_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -163,4 +170,109 @@ def require_runtime_directory_outside_project(
     raise GatewayInputError(
         "Transaction state directory must be outside the live Wwise project: "
         f"{resolved_runtime}"
+    )
+
+
+def parse_config_set_changes(args: argparse.Namespace) -> dict[str, Any]:
+    """Normalize one explicit config update before any filesystem write."""
+
+    if args.wwise_version is not None and args.clear_wwise_version:
+        raise GatewayInputError("--wwise-version and --clear-wwise-version are mutually exclusive")
+    if args.waapi_port is not None and args.clear_waapi_port:
+        raise GatewayInputError("--waapi-port and --clear-waapi-port are mutually exclusive")
+
+    changes: dict[str, Any] = {}
+    if args.wwise_version is not None:
+        changes["wwise_version"] = args.wwise_version
+    elif args.clear_wwise_version:
+        changes["wwise_version"] = None
+    if args.waapi_host is not None:
+        changes["waapi_host"] = args.waapi_host
+    if args.waapi_port is not None:
+        try:
+            changes["waapi_port"] = int(args.waapi_port)
+        except (TypeError, ValueError) as exc:
+            raise GatewayInputError(f"waapi_port must be an integer, got {args.waapi_port!r}") from exc
+    elif args.clear_waapi_port:
+        changes["waapi_port"] = None
+    if args.project_modification_policy is not None:
+        changes["project_modification_policy"] = args.project_modification_policy
+    if args.source_control_profile is not None and args.clear_source_control_profile:
+        raise GatewayInputError("Choose a profile reference or clear it, not both")
+    if args.source_control_profile is not None:
+        changes["source_control_profile"] = args.source_control_profile
+    elif args.clear_source_control_profile:
+        changes["source_control_profile"] = None
+    if not changes and not args.reset:
+        raise GatewayInputError("config-set requires at least one public config change")
+    return changes
+
+
+def config_result_payload(
+    command: str,
+    resolution: ResolvedSkillConfig,
+    *,
+    changed_fields: Sequence[str] = (),
+    migrated_from_legacy: bool = False,
+    reset: bool = False,
+) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "contract": GATEWAY_RESULT_CONTRACT,
+        "config_contract": GATEWAY_CONFIG_CONTRACT,
+        "ok": True,
+        "status": "ok",
+        "command": command,
+        "offline": True,
+        "effective": resolution.config.as_dict(),
+        "source": resolution.source,
+        "external_path": str(resolution.external_path),
+        "legacy_fallback_used": resolution.legacy_fallback_used,
+    }
+    if command == "config-set":
+        payload.update(
+            {
+                "saved": True,
+                "changed_fields": list(changed_fields),
+                "migrated_from_legacy": migrated_from_legacy,
+                "reset": reset,
+            }
+        )
+    return payload
+
+
+def show_config(*, env: Mapping[str, str]) -> dict[str, Any]:
+    return config_result_payload("config-show", load_gateway_config(env))
+
+
+def set_config(args: argparse.Namespace, *, env: Mapping[str, str]) -> dict[str, Any]:
+    changes = parse_config_set_changes(args)
+    if args.reset:
+        try:
+            external_path = resolve_external_config_path(env, skill_root=SKILL_ROOT)
+        except ValueError as exc:
+            raise GatewayInputError(f"Public WAAPI Skill config path is invalid: {exc}") from exc
+        config = SkillConfig(SKILL_ROOT)
+        resolution = ResolvedSkillConfig(
+            config=config,
+            source="reset_defaults",
+            external_path=external_path,
+            legacy_path=config.config_path,
+            legacy_fallback_used=False,
+        )
+    else:
+        resolution = load_gateway_config(env)
+    config = resolution.config
+    for field, value in changes.items():
+        setattr(config, field, value)
+    try:
+        config.save(resolution.external_path)
+    except (OSError, ValueError) as exc:
+        raise GatewayInputError(f"Could not save public WAAPI Skill config: {exc}") from exc
+    saved = load_gateway_config(env)
+    return config_result_payload(
+        "config-set",
+        saved,
+        changed_fields=tuple(changes),
+        migrated_from_legacy=resolution.legacy_fallback_used,
+        reset=bool(args.reset),
     )

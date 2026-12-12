@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from wwise_waapi import gateway_schema_binding
 from wwise_waapi.schema_inventory import load_definition_graph
 from wwise_waapi.operation_composer import draft_operation_request_contract
 from wwise_waapi.typed_operations import TypedOperationInputError
@@ -156,7 +157,7 @@ def test_gateway_discloses_opaque_choice_for_exact_dynamic_key(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     rows = next(field for field in contract.fields if field.name == "rows")
 
     code, initial = gateway.execute_gateway(
@@ -197,6 +198,7 @@ def test_gateway_discloses_opaque_choice_for_exact_dynamic_key(
 def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     contract = compile_typed_request_contract(
         version="2025.1",
@@ -237,7 +239,7 @@ def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     matrix = next(field for field in contract.fields if field.name == "matrix")
 
     code, inner = gateway.execute_gateway(
@@ -251,7 +253,8 @@ def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
         client_factory=lambda _url: pytest.fail("offline"),
     )
     assert code == 0
-    code, row = gateway.execute_gateway(
+    monkeypatch.setenv("WAAPI_SKILL_CONFIG_PATH", str(tmp_path / "config.json"))
+    code = gateway.main(
         [
             "request-array-item", SYNTHETIC_URI,
             "--schema-digest", contract.schema_digest,
@@ -260,10 +263,13 @@ def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
             "--member-key", "v",
             "--parent-schema-token", inner["schema_lineage_token"],
         ],
-        env=_env(tmp_path, "2025.1"),
-        client_factory=lambda _url: pytest.fail("offline"),
     )
     assert code == 0
+    row = json.loads(capsys.readouterr().out)
+    assert list(row)[-1] == "response_end"
+    assert row["response_end"]["marker"] == "WAAPI_TYPED_CONTAINER_RESPONSE_END"
+    assert row["response_end"]["complete"] is True
+    assert row["response_end"]["truncated"] is False
     choices = row["child_contract"]["branch_choices"][0]["choices"]
     integer_choice = next(
         choice["handle"]
@@ -308,7 +314,7 @@ def test_anchored_regex_requires_exact_member_key_disclosure(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     rows = next(field for field in contract.fields if field.name == "rows")
     code, payload = gateway.execute_gateway(
         [
@@ -365,7 +371,7 @@ def test_nested_options_local_reference_keeps_its_origin_section(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     matrix = next(field for field in contract.fields if field.name == "matrix")
     assert matrix.section == "options"
     code, inner = gateway.execute_gateway(
