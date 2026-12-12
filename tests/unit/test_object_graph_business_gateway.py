@@ -2556,9 +2556,9 @@ def test_public_graph_preview_validates_reachable_native_definitions(
         # Test-only native output, never a caller-authored payload route. Legal
         # shapes stay stable across check and preview; faulty output is added
         # after the valid check to exercise the Preview gate itself.
-        import wwise_waapi.operation_registry as registry
+        from wwise_waapi import operation_graph_nodes
         if native_case in {"null", "empty-array", "malformed-object"}:
-            materialize = registry._materialize_canonical_object_node
+            materialize = operation_graph_nodes._materialize_canonical_object_node
 
             def injected_node(*args: Any, **kwargs: Any) -> dict[str, Any]:
                 node = materialize(*args, **kwargs)
@@ -2575,7 +2575,7 @@ def test_public_graph_preview_validates_reachable_native_definitions(
                 inject(node)
                 return node
 
-            monkeypatch.setattr(registry, "_materialize_canonical_object_node", injected_node)
+            monkeypatch.setattr(operation_graph_nodes, "_materialize_canonical_object_node", injected_node)
         elif native_case in {"missing-definition", "reference-cycle"}:
             import wwise_waapi.schema_inventory as inventory
             resolve = inventory.resolve_schema_reference

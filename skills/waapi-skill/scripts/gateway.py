@@ -6078,7 +6078,7 @@ def _compile_query_business_projection(args: argparse.Namespace, *, version: str
         bindings.append((kind, native or output, output))
 
     try:
-        requests = [parse_related_request(version, list(values), "--include-related") for values in related]
+        requests = [parse_related_request(version, list(values), "--include-related", root=True) for values in related]
         requests.extend(parse_related_request(version, list(values), option)
             for option, occurrences in related_custom for values in occurrences)
         from wwise_waapi.object_query_related import related_sequence_specs
@@ -6094,7 +6094,7 @@ def _compile_query_business_projection(args: argparse.Namespace, *, version: str
             raise ValueError("query-object related declarations must be unique")
         args.query_related_requests = tuple(requests)
         args.query_related_version = version
-        args.query_related_has_lists = any(kind in {"list", "sequence", "context"} for request in requests for kind, _ in request["hops"])
+        args.query_related_has_lists = any(kind in {"list", "sequence", "context", "guid"} for request in requests for kind, _ in request["hops"])
         args.query_related_preparation_required = any(request["option"] != "--include-related" or
             any(kind != "relation" for kind, _ in request["hops"]) for request in requests)
         if not args.query_related_has_lists:

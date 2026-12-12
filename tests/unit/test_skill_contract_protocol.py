@@ -316,10 +316,11 @@ def test_query_relationship_hops_reuse_returned_guids_without_weakening_guards()
     assert "canonical braced GUID" in section_flat
     assert "stop if missing or malformed" in section_flat
     assert "Query that GUID directly" in section_flat
-    assert "do not reread the current row or search by name or path" in section_flat
+    assert "Do not reread the current row or search by name or path" in section_flat
     assert "Gateway target/role revalidation still runs during preview/execute/verify" in section_flat
     assert "Preserve first-returned order" in section_flat
-    assert "de-duplicate the GUIDs" in section_flat
+    assert "--include-related output-bus identity" in section_flat
+    assert "For separate hops" in section_flat
     assert "query each distinct GUID exactly once" in section_flat
     assert "advanced-WAQL candidate" in section_flat
     assert "simple exact-id readback" in section_flat
