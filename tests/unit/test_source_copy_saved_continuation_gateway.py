@@ -1299,6 +1299,7 @@ def test_design_copy_stops_before_baseline_save(tmp_path):
         assert code == 0, result
         return result
 
+    submit('config-set', '--project-modification-policy', 'ask_before_changes')
     started = submit('draft-start', 'object.copy', '--design')
     owner = (started['draft']['draft_id'], '--task-authority', started['task_authority'])
     submit('draft-bind-object', *owner, '--expected-revision', '1', '--role', 'object', '--object-id', SOURCE)
@@ -1312,4 +1313,27 @@ def test_design_copy_stops_before_baseline_save(tmp_path):
     code, refused = task.run('continue-source-copy-proof', *owner, '--expected-revision', '5')
     assert code == 2 and 'Design Preview' in refused['message'], refused
     assert 'task_authority' not in refused
+    assert writes == []
+
+    def reject_upgrade(command):
+        submit('config-set', '--project-modification-policy', 'allow_changes')
+        code, blocked = task.run(*command['gateway_argv'])
+        assert code == 2 and 'Policy changed' in blocked['message'], blocked
+        assert 'transaction_id' not in blocked and 'next_command' not in blocked
+        submit('config-set', '--project-modification-policy', 'ask_before_changes')
+
+    pending = submit('draft-check', *owner, '--expected-revision', '5', '--request-change')
+    child = submit(*pending['next_command']['gateway_argv'])
+    reject_upgrade(child['next_command'])
+    checked_save = submit(*child['next_command']['gateway_argv'])
+    reject_upgrade(checked_save['next_command'])
+    save = submit(*checked_save['next_command']['gateway_argv'])
+    assert save['state'] == 'awaiting_confirmation'
+
+    declined = submit(*disclosed_decline(pending, 'baseline'))
+    reject_upgrade(declined['next_command'])
+    checked_copy = submit(*declined['next_command']['gateway_argv'])
+    reject_upgrade(checked_copy['next_command'])
+    copy = submit(*checked_copy['next_command']['gateway_argv'])
+    assert copy['state'] == 'awaiting_confirmation'
     assert writes == []
