@@ -504,6 +504,23 @@ def compile_monitored_topic_event_validator(
     return validate_event
 
 
+def subscription_timeout(args: argparse.Namespace, connection: GatewayConnection) -> dict[str, Any]:
+    """Describe the total wait policy on success, timeout or cancellation."""
+
+    unbounded = math.isinf(connection.timeout)
+    if args.command == "stream-topic" and args.timeout is None:
+        source = "default_continuous"
+    elif unbounded:
+        source = "explicit_no_timeout"
+    else:
+        source = "explicit" if args.timeout is not None else "default"
+    return {
+        "mode": "unbounded" if unbounded else "finite",
+        "seconds": None if unbounded else connection.timeout,
+        "source": source,
+    }
+
+
 def reserved_topic_wait_timeout(connection: GatewayConnection) -> float:
     """Leave bounded in-deadline time for unsubscribe, evidence, and close."""
 

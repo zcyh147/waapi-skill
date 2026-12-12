@@ -8,13 +8,11 @@ from typing import Any, Mapping
 from .builders.common import SemanticValidationError
 from .business_declarations import BusinessDeclarationError
 from .dispatcher import (
-    SUBSCRIPTION_CLEANUP_DETAILS_KEY,
-    SUBSCRIPTION_CLEANUP_FAILED,
     _normalize_exception as normalize_dispatcher_exception,
     _safe_exception_attribute as safe_exception_attribute,
     _safe_type_name as safe_type_name,
 )
-from .gateway_contracts import GATEWAY_DEADLINE_PROVENANCE, SUBSCRIPTION_CLEANUP_AFTER_RETRY
+from .gateway_contracts import GATEWAY_DEADLINE_PROVENANCE
 
 
 class GatewayInputError(ValueError):
@@ -177,59 +175,6 @@ def normalize_gateway_exception(exc: BaseException) -> dict[str, Any]:
             "error_code": "ERROR_NORMALIZATION_FAILED",
             "message": "The underlying error could not be normalized safely",
         }
-
-
-def attach_cleanup_failure(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
-    """Preserve one completed business result and append bounded close evidence."""
-
-    result = dict(payload)
-    current_details = result.get("details")
-    details = current_details.copy() if type(current_details) is dict else {}
-    details["cleanup_failure"] = cleanup_failure_evidence(exc)
-    result["details"] = details
-    return result
-
-
-def _finalize_timeout_cleanup(value: Any) -> None:
-    """Mark copied timeout evidence complete after transport.close succeeds."""
-
-    if isinstance(value, dict):
-        details = value.get("details")
-        if (
-            value.get("error_code") == "TIMEOUT"
-            and isinstance(details, dict)
-            and details.get("provenance") == GATEWAY_DEADLINE_PROVENANCE
-        ):
-            details["cleanup_pending"] = False
-        for item in value.values():
-            _finalize_timeout_cleanup(item)
-    elif isinstance(value, list):
-        for item in value:
-            _finalize_timeout_cleanup(item)
-
-
-def _finalize_subscription_cleanup_after_close(value: Any) -> None:
-    """Record that transport close explicitly cleaned a previously retained token."""
-
-    if isinstance(value, dict):
-        if value.get("cleanup") == SUBSCRIPTION_CLEANUP_FAILED:
-            value["cleanup"] = SUBSCRIPTION_CLEANUP_AFTER_RETRY
-        details = value.get("details")
-        cleanup = (
-            details.get(SUBSCRIPTION_CLEANUP_DETAILS_KEY)
-            if isinstance(details, dict)
-            else None
-        )
-        if (
-            isinstance(cleanup, dict)
-            and cleanup.get("status") == SUBSCRIPTION_CLEANUP_FAILED
-        ):
-            cleanup["status"] = SUBSCRIPTION_CLEANUP_AFTER_RETRY
-        for item in value.values():
-            _finalize_subscription_cleanup_after_close(item)
-    elif isinstance(value, list):
-        for item in value:
-            _finalize_subscription_cleanup_after_close(item)
 
 
 def require_mapping(value: Any, label: str) -> Mapping[str, Any]:

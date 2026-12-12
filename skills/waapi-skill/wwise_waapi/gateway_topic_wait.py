@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import math
 from typing import Any, Mapping
 
 from . import gateway_dispatch
@@ -16,7 +15,7 @@ from .dispatcher import (
 from .gateway_contracts import SUBSCRIPTION_CLEANUP_AFTER_RETRY
 from .gateway_errors import GatewayResultShapeError
 from .gateway_response import dispatch_call_summary
-from .gateway_topic_input import PreparedTopic, prepare_topic, reserved_topic_wait_timeout
+from .gateway_topic_input import PreparedTopic, prepare_topic, reserved_topic_wait_timeout, subscription_timeout
 from .gateway_transport import GatewayConnection
 
 
@@ -171,7 +170,6 @@ def dispatch_topic_wait(
         operation_timeout=reserved_topic_wait_timeout(connection),
         result_limit_bytes=prepared.result_limit_bytes,
     )
-    unbounded_timeout = math.isinf(connection.timeout)
     payload: dict[str, Any] = {
         "ok": bool(result.get("ok")),
         "status": "ok" if result.get("ok") else "error",
@@ -179,17 +177,7 @@ def dispatch_topic_wait(
         "topic": args.api,
         "topic_contract_digest": args.topic_contract_digest,
         "match": match or None,
-        "subscription_timeout": {
-            "mode": "unbounded" if unbounded_timeout else "finite",
-            "seconds": None if unbounded_timeout else connection.timeout,
-            "source": (
-                "explicit_no_timeout"
-                if unbounded_timeout
-                else "explicit"
-                if args.timeout is not None
-                else "default"
-            ),
-        },
+        "subscription_timeout": subscription_timeout(args, connection),
         "call": dispatch_call_summary(result),
     }
     cleanup = topic_subscription_cleanup_status(result)

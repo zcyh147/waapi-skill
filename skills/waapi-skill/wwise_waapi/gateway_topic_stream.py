@@ -34,9 +34,10 @@ from .gateway_topic_input import (
     SOUNDBANK_GENERATED_TOPIC_URI,
     prepare_topic,
     reserved_topic_wait_timeout,
+    subscription_timeout,
 )
 from .gateway_transport import GatewayConnection
-from .subscriptions import DEFAULT_LISTENER_QUEUE_SIZE, SubscriptionManager, payload_matches
+from .subscriptions import DEFAULT_LISTENER_QUEUE_SIZE, SubscriptionManager, TopicEventStream, payload_matches
 from .versions import version_key_from_get_info
 
 
@@ -113,15 +114,6 @@ def dispatch_topic_stream(
         ),
     }
     unbounded_timeout = math.isinf(connection.timeout)
-    timeout_policy = {
-        "mode": "unbounded" if unbounded_timeout else "finite",
-        "seconds": None if unbounded_timeout else connection.timeout,
-        "source": (
-            "default_continuous"
-            if args.timeout is None
-            else "explicit"
-        ),
-    }
     stream_common = {
         **dict(common),
         "contract": TOPIC_STREAM_RECORD_CONTRACT,
@@ -129,7 +121,7 @@ def dispatch_topic_stream(
         "topic": args.api,
         "topic_contract_digest": args.topic_contract_digest,
         "match": match or None,
-        "subscription_timeout": timeout_policy,
+        "subscription_timeout": subscription_timeout(args, connection),
         "idle_timeout": idle_policy,
     }
     started_record = attach_gateway_session_context(
@@ -153,8 +145,6 @@ def dispatch_topic_stream(
     event_count = 0
     agent_events: list[dict[str, Any]] = []
     primary_error: Exception | None = None
-    cleanup_status = "unknown"
-    cleanup_failure: dict[str, Any] | None = None
     streamed_output_bytes = 0
     completion_reason = "duration_elapsed"
     try:
@@ -257,23 +247,7 @@ def dispatch_topic_stream(
                 completion_reason = "event_count_reached"
                 break
     except KeyboardInterrupt as cancellation:
-        try:
-            cleanup_succeeded = event_stream.close()
-        except BaseException as cleanup_exc:  # noqa: BLE001 - cancellation preserves cleanup truth
-            cleanup_status = SUBSCRIPTION_CLEANUP_FAILED
-            cleanup_failure = cleanup_failure_evidence(cleanup_exc)
-        else:
-            cleanup_status = (
-                SUBSCRIPTION_CLEANUP_UNSUBSCRIBED
-                if cleanup_succeeded
-                else SUBSCRIPTION_CLEANUP_FAILED
-            )
-            if not cleanup_succeeded:
-                cleanup_failure = {
-                    "error_code": "SUBSCRIPTION_CLEANUP_FAILED",
-                    "message": "Subscription cleanup returned false and remains active",
-                    "details": {"reason": "unsubscribe_returned_false"},
-                }
+        cleanup_status, cleanup_failure = _close_subscription(event_stream, cancelling=True)
         raise TopicStreamCancelled(
             event_count=event_count,
             elapsed_seconds=max(0.0, time.monotonic() - stream_started_at),
@@ -283,24 +257,7 @@ def dispatch_topic_stream(
     except Exception as exc:  # noqa: BLE001 - terminal record preserves the structured error
         primary_error = exc
 
-    try:
-        cleanup_succeeded = event_stream.close()
-    except Exception as exc:  # noqa: BLE001 - cleanup is reported separately
-        cleanup_status = SUBSCRIPTION_CLEANUP_FAILED
-        cleanup_failure = cleanup_failure_evidence(exc)
-    else:
-        cleanup_status = (
-            SUBSCRIPTION_CLEANUP_UNSUBSCRIBED
-            if cleanup_succeeded
-            else SUBSCRIPTION_CLEANUP_FAILED
-        )
-        if not cleanup_succeeded:
-            cleanup_failure = {
-                "error_code": "SUBSCRIPTION_CLEANUP_FAILED",
-                "message": "Subscription cleanup returned false and remains active",
-                "details": {"reason": "unsubscribe_returned_false"},
-            }
-
+    cleanup_status, cleanup_failure = _close_subscription(event_stream)
     terminal: dict[str, Any] = {
         **stream_common,
         "record_type": "terminal",
@@ -362,6 +319,26 @@ def dispatch_topic_stream(
             "events": agent_events,
         }
     return terminal
+
+
+def _close_subscription(
+    event_stream: TopicEventStream, *, cancelling: bool = False,
+) -> tuple[str, dict[str, Any] | None]:
+    """A second interrupt during cancellation must not replace the first."""
+
+    try:
+        succeeded = event_stream.close()
+    except BaseException as exc:  # noqa: BLE001 - keep cancellation and cleanup distinct
+        if not cancelling and not isinstance(exc, Exception):
+            raise
+        return SUBSCRIPTION_CLEANUP_FAILED, cleanup_failure_evidence(exc)
+    if succeeded:
+        return SUBSCRIPTION_CLEANUP_UNSUBSCRIBED, None
+    return SUBSCRIPTION_CLEANUP_FAILED, {
+        "error_code": "SUBSCRIPTION_CLEANUP_FAILED",
+        "message": "Subscription cleanup returned false and remains active",
+        "details": {"reason": "unsubscribe_returned_false"},
+    }
 
 
 def require_topic_stream_health(

@@ -24,11 +24,13 @@ SKILL_ROOT = Path(__file__).resolve().parents[1]
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
-from wwise_waapi import gateway_config  # noqa: E402
-from wwise_waapi import gateway_copy  # noqa: E402
-from wwise_waapi import gateway_dispatch  # noqa: E402
+from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_cleanup import (  # noqa: E402
+    cancel_live_command,
+    close_after_error,
+    close_after_result,
+)
 from wwise_waapi.gateway_topic_stream import (  # noqa: E402
-    TopicStreamCancelled,
     dispatch_topic_stream,
     mark_stream_terminal,
     require_stream_sink,
@@ -137,9 +139,6 @@ from wwise_waapi.gateway_errors import (  # noqa: E402
     GatewayInputError,
     GatewayResultShapeError,
     GatewayTimeoutError,
-    _finalize_subscription_cleanup_after_close,
-    _finalize_timeout_cleanup,
-    attach_cleanup_failure,
     cleanup_failure_evidence,
     normalize_gateway_exception,
     require_mapping,
@@ -3133,7 +3132,6 @@ def _execute_gateway_unconstrained(
         )
 
     cleanup_failure: BaseException | None = None
-    post_result_cleanup_failed = False
     try:
         if args.version is not None and args.command not in OFFLINE_CATALOG_COMMANDS:
             raise GatewayInputError(
@@ -3262,92 +3260,12 @@ def _execute_gateway_unconstrained(
             if payload.get("ok"):
                 connection.deadline.require_remaining(f"finalize {args.command}")
         except KeyboardInterrupt as cancellation:
-            cancellation_cleanup: dict[str, Any]
-            try:
-                transport.close()
-            except BaseException as cleanup_exc:  # noqa: BLE001 - cancellation must report cleanup truthfully
-                cancellation_cleanup = {
-                    "status": "cleanup_failed",
-                    "failure": cleanup_failure_evidence(cleanup_exc),
-                }
-            else:
-                cancellation_cleanup = {"status": "transport_closed"}
-            cancelled_payload: dict[str, Any] = {
-                "contract": GATEWAY_RESULT_CONTRACT,
-                "ok": False,
-                "status": "cancelled",
-                "command": args.command,
-                "error_code": "CANCELLED",
-                "message": (
-                    "Gateway command was cancelled; transport cleanup was attempted."
-                ),
-                "cleanup": cancellation_cleanup,
-            }
-            if args.command in {"wait-topic", "stream-topic"}:
-                unbounded_timeout = math.isinf(connection.timeout)
-                cancelled_payload.update(
-                    {
-                        "topic": args.api,
-                        "subscription_timeout": {
-                            "mode": (
-                                "unbounded" if unbounded_timeout else "finite"
-                            ),
-                            "seconds": (
-                                None if unbounded_timeout else connection.timeout
-                            ),
-                            "source": (
-                                "default_continuous"
-                                if args.command == "stream-topic"
-                                and args.timeout is None
-                                else "explicit_no_timeout"
-                                if unbounded_timeout
-                                else "explicit"
-                                if args.timeout is not None
-                                else "default"
-                            ),
-                        },
-                    }
-                )
-            if isinstance(cancellation, TopicStreamCancelled):
-                cancelled_payload.update(
-                    {
-                        "contract": TOPIC_STREAM_RECORD_CONTRACT,
-                        "record_type": "terminal",
-                        "topic_contract_digest": args.topic_contract_digest,
-                        "match": dict(args.typed_topic_input.match) or None,
-                        "event_count": cancellation.event_count,
-                        "elapsed_seconds": cancellation.elapsed_seconds,
-                        "cleanup": cancellation.cleanup,
-                        "transport_cleanup": cancellation_cleanup,
-                    }
-                )
-                if cancellation.cleanup_failure is not None:
-                    cancelled_payload["details"] = {
-                        "cleanup_failure": cancellation.cleanup_failure,
-                    }
-            return finish(130, cancelled_payload)
+            return finish(130, cancel_live_command(args, connection, transport, cancellation))
         except Exception as primary_exc:
-            try:
-                transport.close()
-                if isinstance(primary_exc, GatewayTimeoutError):
-                    primary_exc.cleanup_pending = False
-            except BaseException as cleanup_exc:  # noqa: BLE001 - cleanup never masks the primary error
-                cleanup_failure = cleanup_exc
-                if isinstance(primary_exc, GatewayTimeoutError):
-                    primary_exc.mark_cleanup_pending(
-                        abort_requested=isinstance(cleanup_exc, GatewayTimeoutError)
-                        and cleanup_exc.abort_requested
-                    )
+            cleanup_failure = close_after_error(transport, primary_exc)
             raise
         else:
-            try:
-                transport.close()
-            except BaseException as cleanup_exc:  # noqa: BLE001 - preserve completed business facts
-                payload = attach_cleanup_failure(payload, cleanup_exc)
-                post_result_cleanup_failed = True
-            else:
-                _finalize_timeout_cleanup(payload)
-                _finalize_subscription_cleanup_after_close(payload)
+            payload, post_result_cleanup_failed = close_after_result(transport, payload)
         if (
             args.command == "verify"
             and not post_result_cleanup_failed
