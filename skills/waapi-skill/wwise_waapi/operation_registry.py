@@ -55,6 +55,7 @@ from . import (
     operation_lua,
     operation_project_files,
     operation_replay_guard,
+    operation_tone,
     operation_ui_capture,
     operation_ui_command_workflow,
     operation_graph_guard,
@@ -177,7 +178,6 @@ from .operation_ui_commands import (
     MAX_COMMANDS_PER_PLAN as UI_COMMAND_MAX_COMMANDS,
     USER_SUPPLIED_SOURCE_AUTHORITY as UI_COMMAND_SOURCE_AUTHORITY,
 )
-from .operation_tone import TONE_URI, prepare_tone_verification, validate_tone_binding, verify_tone_output_file
 from .operation_soundbank import (
     SoundBankContractError,
 )
@@ -2358,11 +2358,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             preview, verification = operation_project_files.prepare(
                 api, call_args, execution_contract, request.version, preview, verification, metadata,
             )
-        if api == TONE_URI:
-            try:
-                verification = prepare_tone_verification(call_args, execution_contract['io_audit'], request.version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+        if api == operation_tone.TONE_URI:
+            verification = operation_tone.prepare(
+                call_args=call_args, execution_contract=execution_contract, request=request,
+            )
         if api in MODEL_OPERATIONS:
             verification = operation_authoring_model.prepare(
                 api=api, request=request, arguments=arguments, call_args=call_args, metadata=metadata, read=read,
@@ -2970,12 +2969,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", "Provider profile recipe changed after Preview")
         if api in operation_project_files.PREPARED_URIS:
             operation_project_files.guard(api, call_args, execution_contract, version, prepared)
-        if api == TONE_URI:
-            plan = prepared.get('verification_plan', {})
-            try:
-                validate_tone_binding(plan, call_args, execution_contract['io_audit'], version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+        if api == operation_tone.TONE_URI:
+            operation_tone.guard(
+                prepared=prepared, call_args=call_args, execution_contract=execution_contract, version=version,
+            )
         if api in LAYOUT_MUTATION_URIS:
             operation_authoring_layout.guard(
                 api=api, arguments=arguments, prepared=prepared, call_args=call_args, read_call=read_call, readbacks=readbacks,
@@ -3685,18 +3682,9 @@ def verify_prepared_operation(
                 observed["changed"] and observed["nonempty"], observed)
             business_state_verified = all(item.get("passed") is True for item in assertions)
     elif kind == 'tone-wav-artifact':
-        check_result_schema(TONE_URI, plan['version'])
-        business_state_verified = False
-        verification_strength = 'tone_file_creation'
-        try:
-            observed = verify_tone_output_file(plan)
-        except SoundBankContractError as exc:
-            check('Requested owned Tone output file was created or rewritten', False,
-                {'code': exc.error_code, 'message': str(exc), **exc.details})
-        else:
-            readbacks.append(observed)
-            check('Requested owned Tone output file was created or rewritten', True, observed)
-            business_state_verified = all(item.get('passed') is True for item in assertions)
+        success_status, verification_strength, business_state_verified = operation_tone.verify(
+            plan, check_result_schema=check_result_schema, check=check, assertions=assertions, readbacks=readbacks,
+        )
     elif kind == 'console-project-open':
         success_status, verification_strength, business_state_verified = operation_project_files.verify_open(
             plan, check_result_schema=check_result_schema, readbacks=readbacks,
@@ -4340,12 +4328,7 @@ def verify_prepared_operation(
             message + "Native capture format validity, capture-data completeness, and unrelated file preservation remain unverified.",
             outcome.verification_strength, outcome.business_state_verified, plan["verification_scope"])
     if kind == 'tone-wav-artifact':
-        message = ('The requested Tone output file creation could not be verified; do not retry execution.'
-            if outcome.status == 'verification_failed' else
-            'The exact owned Tone output file was created or rewritten. File contents and audio quality were not checked.')
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            plan['verification_scope'])
+        return operation_tone.artifact_outcome(outcome, plan)
     if kind == "authoring-project-create":
         return operation_project_files.authoring_creation_outcome(outcome)
     if kind == "transport-action-state":

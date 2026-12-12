@@ -8,6 +8,8 @@ from typing import Any, Mapping
 from .filesystem_security import metadata_is_link_or_reparse
 from .builders.schema import SemanticSchemaValidator
 from .canonical import canonical_sha256
+from .operation_contracts import OperationContractError
+from .operation_verification import VerificationResult
 from .operation_soundbank import (
     MAX_TREE_FILE_BYTES, SoundBankContractError, capture_file_proof,
     prove_artifact_path,
@@ -143,3 +145,45 @@ def tone_artifact_budget(effective: Mapping[str, Any]) -> dict[str, Any]:
             'Requested Tone WAV exceeds the 512 MiB Gateway artifact budget including format/marker resource reservations before dispatch.',
             details={'artifact_budget': budget})
     return budget
+
+
+def prepare(*, call_args, execution_contract, request):
+    try:
+        verification = prepare_tone_verification(call_args, execution_contract['io_audit'], request.version)
+    except SoundBankContractError as exc:
+        raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+    return verification
+
+
+def guard(*, prepared, call_args, execution_contract, version):
+    plan = prepared.get('verification_plan', {})
+    try:
+        validate_tone_binding(plan, call_args, execution_contract['io_audit'], version)
+    except SoundBankContractError as exc:
+        raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+
+
+def verify(plan, *, check_result_schema, check, assertions, readbacks) -> tuple[str, str, bool]:
+    success_status = 'verified'
+    check_result_schema(TONE_URI, plan['version'])
+    business_state_verified = False
+    verification_strength = 'tone_file_creation'
+    try:
+        observed = verify_tone_output_file(plan)
+    except SoundBankContractError as exc:
+        check('Requested owned Tone output file was created or rewritten', False,
+            {'code': exc.error_code, 'message': str(exc), **exc.details})
+    else:
+        readbacks.append(observed)
+        check('Requested owned Tone output file was created or rewritten', True, observed)
+        business_state_verified = all(item.get('passed') is True for item in assertions)
+    return success_status, verification_strength, business_state_verified
+
+
+def artifact_outcome(outcome: VerificationResult, plan) -> VerificationResult:
+    message = ('The requested Tone output file creation could not be verified; do not retry execution.'
+        if outcome.status == 'verification_failed' else
+        'The exact owned Tone output file was created or rewritten. File contents and audio quality were not checked.')
+    return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
+        outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
+        plan['verification_scope'])
