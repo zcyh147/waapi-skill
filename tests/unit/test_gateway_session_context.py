@@ -88,13 +88,20 @@ def configured_env(
 
 def expected_context(
     *,
-    version: str = "2022.1",
+    version: str | None = "2022.1",
     host: str = "127.0.0.1",
     port: int = 8080,
     policy: str = "ask_before_changes",
     source: str = "configured",
     available: bool = True,
+    **version_facts: Any,
 ) -> dict[str, Any]:
+    introduction = expected_introduction(
+        endpoint_url=f"ws://{host}:{port}/waapi",
+        version=version,
+        policy=policy,
+    )
+    introduction["facts"].update(version_facts)
     return {
         "contract": "waapi-skill.session-context/v2",
         "available": available,
@@ -107,11 +114,7 @@ def expected_context(
         "adapter_version_source": source,
         "project_modification_policy": policy,
         "available_project_modification_policies": POLICIES,
-        "one_time_introduction": expected_introduction(
-            endpoint_url=f"ws://{host}:{port}/waapi",
-            version=version,
-            policy=policy,
-        ),
+        "one_time_introduction": introduction,
     }
 
 
@@ -131,20 +134,36 @@ def test_offline_command_returns_session_context_without_opening_waapi(tmp_path:
 
     assert exit_code == 0
     assert called is False
-    assert payload["session_context"] == expected_context()
+    assert payload["session_context"] == expected_context(
+        configured_version="2022.1",
+        catalog_versions=["2021.1", "2022.1", "2023.1", "2024.1", "2025.1"],
+        catalog_version_source="all_versions",
+    )
 
 
 def test_single_version_offline_command_reports_its_resolved_adapter_version(tmp_path: Path) -> None:
+    factory_calls: list[str] = []
+
+    def fail_if_connected(url: str) -> FakeClient:
+        factory_calls.append(url)
+        raise AssertionError(url)
+
     exit_code, payload = waapi_gateway.execute_gateway(
         ["describe", "ak.soundengine.getState"],
         env=configured_env(tmp_path, version=None),
-        client_factory=lambda url: (_ for _ in ()).throw(AssertionError(url)),
+        client_factory=fail_if_connected,
     )
 
     assert exit_code == 0
+    assert factory_calls == []
     assert payload["versions"] == ["2022.1"]
     assert payload["session_context"] == expected_context(
-        source="command_resolution",
+        version=None,
+        source="unavailable",
+        available=False,
+        configured_version=None,
+        catalog_versions=["2022.1"],
+        catalog_version_source="default",
     )
 
 
@@ -172,30 +191,30 @@ def test_incomplete_config_marks_session_context_unavailable_without_guessing(tm
 
 
 def test_live_result_uses_the_actual_endpoint_and_detected_adapter_version(tmp_path: Path) -> None:
-    client = FakeClient(
-        {
-            "ak.wwise.core.getInfo": {
-                "displayName": "Wwise",
-                "isCommandLine": False,
-                "version": {
-                    "year": 2023,
-                    "major": 1,
-                    "minor": 5,
-                    "build": 1,
-                    "displayName": "v2023.1.5",
-                },
-            },
-            "ak.wwise.core.getProjectInfo": {
-                "id": PROJECT_GUID,
-                "name": "SampleProject",
-                "type": "Project",
-                "path": "/tmp/SampleProject.wproj",
-            },
-        }
-    )
+    info = {
+        "displayName": "Wwise",
+        "isCommandLine": False,
+        "version": {
+            "year": 2023,
+            "major": 1,
+            "minor": 5,
+            "build": 1,
+            "displayName": "v2023.1.5",
+        },
+    }
+    selected_object = {
+        "id": PROJECT_GUID,
+        "name": "Selected Sound",
+        "type": "Sound",
+        "path": r"\Actor-Mixer Hierarchy\Default Work Unit\Selected Sound",
+    }
+    client = FakeClient({
+        "ak.wwise.core.getInfo": info,
+        "ak.wwise.ui.getSelectedObjects": {"objects": [selected_object]},
+    })
 
     exit_code, payload = waapi_gateway.execute_gateway(
-        ["status"],
+        ["selected"],
         env=configured_env(tmp_path, version="2023.1", host="localhost", port=31337),
         client_factory=lambda url: client,
     )
@@ -206,11 +225,14 @@ def test_live_result_uses_the_actual_endpoint_and_detected_adapter_version(tmp_p
         host="localhost",
         port=31337,
         source="live_detection",
+        configured_version="2023.1",
+        detected_version="2023.1",
     )
+    assert list(payload)[-1] == "agent_result"
+    assert payload["agent_result"] == [selected_object]
     assert client.calls == [
         "ak.wwise.core.getInfo",
-        "ak.wwise.core.getInfo",
-        "ak.wwise.core.getProjectInfo",
+        "ak.wwise.ui.getSelectedObjects",
     ]
 
 
@@ -267,6 +289,8 @@ def test_post_detection_failure_keeps_live_endpoint_and_adapter_version(tmp_path
         host="localhost",
         port=31337,
         source="live_detection",
+        configured_version="2023.1",
+        detected_version="2023.1",
     )
     assert client.calls == [
         "ak.wwise.core.getInfo",
@@ -282,22 +306,28 @@ def test_offline_version_selection_preserves_configured_endpoint_without_connect
         called = True
         raise AssertionError(url)
 
+    env = configured_env(tmp_path, version="2025.1")
+    config_path = Path(env["WAAPI_SKILL_CONFIG_PATH"])
+    saved_config = config_path.read_bytes()
     exit_code, payload = waapi_gateway.execute_gateway(
         [
             "--version",
-            "2024.1",
+            "2022.1",
             "query-schema",
         ],
-        env=configured_env(tmp_path),
+        env=env,
         client_factory=fail_if_connected,
     )
 
     assert exit_code == 0
     assert called is False
+    assert config_path.read_bytes() == saved_config
+    assert payload["versions"] == ["2022.1"]
     assert payload["session_context"] == expected_context(
-        version="2024.1",
-        host="127.0.0.1",
-        port=8080,
+        version="2025.1",
+        configured_version="2025.1",
+        catalog_versions=["2022.1"],
+        catalog_version_source="explicit_override",
     )
 
 
