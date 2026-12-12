@@ -263,7 +263,8 @@ def test_related_points_reject_incompatible_values_at_existing_singleton_and_mem
     assert code == 2 and result['error_code'] == 'RELATED_QUERY_CURVE_POINTS', result
     assert result.get('agent_result') is None
     recorded = [json.loads(path.read_text()) for path in packets.glob('*.json')]
-    assert len(originals) == 1
+    # List reads repeat the observation to verify the scope before projection.
+    assert len(originals) == (2 if layout == 'list' else 1)
     assert [packet['result'] for packet in recorded
             if packet['api'].endswith('object.get') and 'Bogus' in json.dumps(packet['result'])] == originals
 
