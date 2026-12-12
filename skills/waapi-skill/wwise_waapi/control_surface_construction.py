@@ -25,7 +25,7 @@ FIELDS = [*PEER_FIELDS, 'GroupType']
 
 
 def fail(message, code='CONTROL_SURFACE_ROLE_BOUNDARY'):
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     raise OperationContractError(code, message)
 
 

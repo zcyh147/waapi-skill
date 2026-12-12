@@ -100,7 +100,7 @@ def local_reference_value(spec, name, value):
     """
     if local_reference_field(spec, name) != '@' + name or not isinstance(value, list):
         return value
-    from .operation_registry import _reference_value_is_observed
+    from .operation_field_values import _reference_value_is_observed
     if (len(value) == 1 and isinstance(value[0], Mapping)
             and _reference_value_is_observed(value[0]) and UUID(value[0]['id']).int != 0):
         return value[0]

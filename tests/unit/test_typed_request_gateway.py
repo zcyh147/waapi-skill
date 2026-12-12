@@ -510,3 +510,34 @@ def test_parameterized_fixed_routes_disclose_no_typed_request_escape(
     assert "schema_digest" not in payload
     assert "fields" not in payload
     assert "typed-call" not in json.dumps(payload)
+
+
+def test_typed_design_describes_capture_without_starting_it(tmp_path: Path) -> None:
+    api = "ak.wwise.core.profiler.startCapture"
+    env = _env(tmp_path, "2025.1")
+    client = FakeClient({
+        "ak.wwise.core.getInfo": _live_info("2025.1"),
+        "ak.wwise.core.getProjectInfo": {
+            "id": "{00000000-0000-0000-0000-000000000001}",
+            "name": "SampleProject", "path": str(tmp_path / "project" / "SampleProject.wproj"),
+        },
+    })
+
+    def submit(*argv):
+        return waapi_gateway.execute_gateway(
+            ["--state-dir", str(tmp_path / "state"), *argv], env=env, client_factory=lambda _url: client,
+        )
+
+    code, schema = submit("request-schema", api, "--design")
+    assert code == 0, schema
+    argv = schema["continuation"]["gateway_argv"]
+    assert "--design" in argv and "--apply" not in argv
+    code, result = submit(*argv)
+    assert code == 0, result
+    assert list(result)[-1] == "agent_result" and result["agent_result"] == result["design_preview"]
+    assert result["design_preview"]["operation"] == api
+    assert "Starts the profiler capture" in result["design_preview"]["effect"]
+    assert result["executed"] is False
+    for forbidden in ("confirmation_token", "next_command", "transaction_id", "native_request", "authorization"):
+        assert forbidden not in json.dumps(result)
+    assert all(uri != api for uri, *_ in client.calls)
