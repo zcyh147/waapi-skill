@@ -9,24 +9,13 @@ from typing import Any, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-if os.getenv("WWISE_LIVE") != "1":
+if os.getenv("WWISE_LIVE") != "1" and os.getenv("WWISE_STRICT_REAL") != "1":
     pytest.skip("WWISE_LIVE=1 is required for live object/topic sandbox tests", allow_module_level=True)
 
-from wwise_waapi.headless import HeadlessLifecycleError, default_waapi_client_factory  # pyright: ignore[reportMissingImports]
-from tests.destructive.support.live_environment import (  # pyright: ignore[reportMissingImports]
-    LiveEnvironmentError,
-    path_is_under,
-    resolve_sample_project_source,
-)
-from tests.destructive.support.sandbox_fixture import (  # pyright: ignore[reportMissingImports]
-    LiveSandboxLock,
-    SandboxFixtureError,
-    cleanup_sandbox,
-    hash_project,
-    launch_sandboxed_wwise,
-    prepare_sample_project_sandbox,
-    shutdown_sandboxed_wwise,
-)
+from wwise_waapi.headless import HeadlessLifecycleError
+from tests.destructive.support.live_environment import LiveEnvironmentError, require_live_environment
+from tests.destructive.support.sandbox_fixture import DEFAULT_SANDBOX_ROOT, SandboxFixtureError
+from tests.live.read_only import read_only_sandbox
 from tests.support.active_gate_failures import fail_if_active_runtime_failure, skip_or_fail_strict_real
 from tests.support.runtime_evidence_paths import (  # pyright: ignore[reportMissingImports]
     localize_runtime_evidence_path,
@@ -52,43 +41,29 @@ EVIDENCE_ROOT = REPO_ROOT / ".waapi-skill-state" / "evidence" / "wwise-waapi-liv
 @pytest.mark.live
 def test_live_object_reads_and_deterministic_topics_against_sandbox() -> None:
     """Task 6 records five reads and Topic deferrals. Task 91 owns active object events."""
-    env = dict(os.environ)
-    if env.get("WWISE_VERSION") != VERSION:
+    if os.getenv("WWISE_LIVE") != "1":
+        skip_or_fail_strict_real("WWISE_LIVE=1 is required for the Task 6 diagnostic")
+    if os.getenv("WWISE_VERSION") != VERSION:
         skip_or_fail_strict_real(f"WWISE_VERSION={VERSION} is required for the Task 6 diagnostic")
     plan = _plan()
     assert plan["metadata"]["version"] == VERSION
-    sandbox = None
-    lifecycle = None
-    client = None
-    failed = True
+    connected = False
 
     try:
-        with LiveSandboxLock(_safe_lock_root(env)):
-            sandbox = prepare_sample_project_sandbox(env, hash_strategy="bounded")
-            source_mtime_before = sandbox.source_project.stat().st_mtime
-            source_hash_before = hash_project(sandbox.source_root, preferred_strategy="bounded")
-            lifecycle = launch_sandboxed_wwise(sandbox, env)
-            client = default_waapi_client_factory(lifecycle.waapi_url)
-
+        contract = require_live_environment()
+        with read_only_sandbox(contract, contract.sandbox_root or REPO_ROOT / DEFAULT_SANDBOX_ROOT) as (client, _):
+            connected = True
             type_index = _run_object_read_cases(client, plan["object_read_cases"])
             assert "Project" in type_index
 
             _run_topic_cases(client, plan["topic_cases"])
 
-            assert sandbox.source_project.stat().st_mtime == source_mtime_before
-            assert hash_project(sandbox.source_root, preferred_strategy="bounded").digest == source_hash_before.digest
-            failed = False
     except (LiveEnvironmentError, SandboxFixtureError, HeadlessLifecycleError, OSError) as exc:
         _write_blocker_evidence(exc)
+        if connected:
+            raise
         fail_if_active_runtime_failure(exc, "live object/topic sandbox environment blocked execution")
-        pytest.skip(f"live object/topic sandbox environment blocked execution: {type(exc).__name__}: {exc}")
-    finally:
-        if client is not None:
-            client.disconnect()
-        if lifecycle is not None and sandbox is not None:
-            shutdown_sandboxed_wwise(lifecycle, sandbox)
-        if sandbox is not None:
-            cleanup_sandbox(sandbox, failed=failed)
+        skip_or_fail_strict_real(f"live object/topic sandbox environment blocked execution: {type(exc).__name__}: {exc}")
 
 
 def _run_object_read_cases(client: Any, cases: list[Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
@@ -139,7 +114,7 @@ def _run_live_topic_case(client: Any, case: Mapping[str, Any]) -> None:
         )
     except SubscriptionTimeout as exc:
         _write_topic_blocker(case, exc)
-        pytest.skip(f"deterministic topic publisher did not produce {case['uri']}: {exc}")
+        skip_or_fail_strict_real(f"deterministic topic publisher did not produce {case['uri']}: {exc}")
     finally:
         thread.join(1.0)
 
@@ -228,18 +203,6 @@ def _return_values(result: Any) -> list[Any]:
 
 def _plan() -> Mapping[str, Any]:
     return json.loads(PLAN_PATH.read_text(encoding="utf-8"))
-
-
-def _safe_lock_root(env: Mapping[str, str]) -> Path:
-    raw_root = env.get("WWISE_SANDBOX_ROOT")
-    root = Path(raw_root).expanduser() if raw_root else REPO_ROOT / ".waapi-skill-state" / "runtime" / "wwise-waapi-sandboxes"
-    root = root.resolve(strict=False)
-    source_project = resolve_sample_project_source(env)
-    if source_project is not None:
-        source_root = source_project.parent.resolve(strict=False)
-        if root == source_root or path_is_under(root, source_root) or path_is_under(source_root, root):
-            raise SandboxFixtureError("sandbox lock root must not overlap the immutable SampleProject source")
-    return root
 
 
 def _safe_evidence_path(

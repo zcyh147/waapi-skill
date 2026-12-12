@@ -113,6 +113,27 @@ def test_2022_waql_timeout_fails_after_cleanup_and_records_blocker(tmp_path, mon
     assert "tests/live/test_2022_waql_live_matrix.py::" in blocked["test"]
 
 
+def test_unclean_shutdown_retains_live_copy_and_checks_source(tmp_path, monkeypatch):
+    launches = _console(tmp_path, monkeypatch, 2022)
+    contract = prerequisites_22.require_2022_live_environment()
+    monkeypatch.setattr(read_only, "default_waapi_client_factory", lambda url: SimpleNamespace(disconnect=lambda: None))
+    with pytest.raises(sandbox_fixture.SandboxFixtureError, match="residual processes") as caught:
+        with read_only.read_only_sandbox(contract, tmp_path / "copies") as (_, project):
+            launch, = launches
+
+            def shutdown(**kwargs):
+                launch.cleanup_report = CleanupReport(123, None, False)
+
+            launch.shutdown = shutdown
+            (tmp_path / "source" / "drift.wproj").write_text("changed")
+
+    assert project.is_file()
+    metadata = json.loads((project.parent / "sandbox-metadata.json").read_text())
+    assert metadata["process_cleanup_result"] == "residual-processes"
+    assert any(str(project) in note for note in caught.value.__notes__)
+    assert any("source hash" in note for note in caught.value.__notes__)
+
+
 def _reflection_client(monkeypatch, display="v2021.1.14", branch="wwise_v2021.1"):
     reflection = FakeReflectionCaller(
         [{"uri": "ak.wwise.core.object.get"}], [{"uri": "ak.wwise.core.object.created"}],

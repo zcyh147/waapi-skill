@@ -1231,18 +1231,88 @@ def test_tone_workflow_records_requested_file_creation_only(tmp_path, workflow, 
     assert tone["status"] == "PASS" and tone["verifier_strength"] == "tone_file_creation"
 
 
-@pytest.mark.parametrize("version,fail", [
-    pytest.param("2021.1", False, id="2021.1"),
-    pytest.param("2022.1", False, id="2022.1"),
-    pytest.param("2022.1", True, id="assignment-failure"),
-])
-def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, version, fail):
-    """Simulate completed Gateway operations, retaining real input files and readback oracles."""
-    from tests.unit import test_workflow_evidence as evidence
+def _soundbank_runtime(tmp_path, workflow, monkeypatch, client):
+    sandbox = SimpleNamespace(sandbox_root=client.io_root, sandbox_project=client.project_file,
+                              sandbox_path=client.project_file.parent)
+    endpoint = SimpleNamespace(host="127.0.0.1", port=31337, waapi_url="ws://127.0.0.1:31337/waapi")
+    execute = workflow.waapi_gateway.execute_gateway
+    monkeypatch.setattr(workflow.waapi_gateway, "execute_gateway",
+                        lambda argv, **kwargs: execute(argv, **kwargs, client_factory=lambda _: client))
+    return workflow._WorkflowSandboxRuntime(client.version, sandbox, endpoint, tmp_path / "state",
+                                            client.env, "a" * 40, [])
 
-    root = tmp_path / "owned"
-    project = root / "project"
-    project.mkdir(parents=True)
+
+def test_cli_soundbank_workflow_generates_all_banks_in_sandbox(tmp_path, workflow, monkeypatch):
+    from tests.unit.test_soundbank_business_gateway import GenerationPlatformFlow
+
+    generated = []
+
+    class Client(GenerationPlatformFlow):
+        def call(self, uri, args=None, options=None):
+            if uri == "ak.wwise.cli.generateSoundbank":
+                generated.append(args)
+                assert args["project"] == str(self.project_file) and "bank" not in args
+                assert args["platform"] == ["Windows"] and args["soundbank-path"] == ["Windows", str(output)]
+                (output / "Gameplay.bnk").write_bytes(b"BKHD")
+                return {"result": 0}
+            return super().call(uri, args, options)
+
+    client = Client(tmp_path, version="2022.1")
+    output = client.io_root / "cli-console-generated" / "Windows"
+    runtime = _soundbank_runtime(tmp_path, workflow, monkeypatch, client)
+    node = workflow.test_cli_console_business_soundbank_generate
+    node(runtime)
+    assert len(generated) == 1
+    category, = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node,
+                                          states=["result_schema_checked"])
+    assert category["category"] == "cli-console-soundbank-generate"
+
+
+@pytest.mark.parametrize("version,fault", [
+    pytest.param("2021.1", None, id="2021.1"),
+    pytest.param("2022.1", None, id="2022.1"),
+    pytest.param("2022.1", "assignment", id="assignment-failure"),
+    pytest.param("2022.1", "missing-wem", id="missing-wem"),
+])
+def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, version, fault):
+    """Run the file transactions through Gateway and simulate unrelated object operations."""
+    import xml.etree.ElementTree as ET
+    from tests.unit import test_workflow_evidence as evidence
+    from tests.unit.test_operation_registry_soundbank import _row
+    from tests.unit.test_soundbank_business_gateway import GenerationPlatformFlow
+
+    class Client(GenerationPlatformFlow):
+        def call(self, uri, args=None, options=None):
+            if uri == "ak.wwise.core.object.get":
+                if args.get("waql") == f'from type SoundBank where name = "{bank["name"]}" take 2':
+                    return {"return": [bank]}
+                if args.get("from", {}).get("id") == [evidence.BANK_ID]:
+                    return {"return": [bank]}
+            if uri == "ak.wwise.core.soundbank.generate":
+                selected, = args["soundbanks"]
+                assert selected["name"] == bank["name"] and args["writeToDisk"]
+                output = project / "GeneratedSoundBanks" / "Windows" / (bank["name"] + ".bnk")
+                output.parent.mkdir(parents=True, exist_ok=True)
+                output.write_bytes(b"BKHD")
+                return {}
+            if uri == "ak.wwise.core.soundbank.convertExternalSources":
+                source, = args["sources"]
+                assert version == "2022.1"
+                assert Path(source["input"]) == root / "gateway-external.wsources"
+                assert Path(source["output"]) == root / "external-output"
+                row, = ET.parse(source["input"]).findall("Source")
+                output = Path(source["output"]) / Path(row.attrib["Destination"]).with_suffix(".wem")
+                output.parent.mkdir(parents=True, exist_ok=True)
+                if fault != "missing-wem":
+                    output.write_bytes(b"WEM!")
+                return {}
+            return super().call(uri, args, options)
+
+    client = Client(tmp_path, version)
+    files = _soundbank_runtime(tmp_path, workflow, monkeypatch, client)
+    root, project = client.io_root, client.project_file.parent
+    complete = workflow._complete_transaction
+    bank = {}
     calls, deleted = [], []
     mixers = iter([evidence.INCLUDED_ID, evidence.OTHER_ID])
     roles = {"SoundBank": evidence.BANK_ID, "SwitchContainer": evidence.CONTAINER_ID,
@@ -1253,6 +1323,8 @@ def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, ver
 
     def create(runtime, *, object_type, name, parent):
         calls.append(object_type)
+        if object_type == "SoundBank":
+            bank.update(_row(evidence.BANK_ID, name, object_type, parent + "\\" + name))
         return next(mixers) if object_type == "ActorMixer" else roles[object_type]
 
     def query(argv, *, live):
@@ -1290,22 +1362,18 @@ def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, ver
                 "uri": "ak.wwise.core.soundbank.getInclusions", "args": {"soundbank": evidence.BANK_ID},
                 "result": {"inclusions": [{"object": key, "filter": value} for key, value in inclusions.items()]},
             }])}
-        if operation == "soundbank.generate":
-            assert arguments["write_to_disk"] and Path(arguments["io_root"]) == root
-        if operation == "soundbank.convertExternalSources":
-            assert version != "2021.1"
-            source, = arguments["sources"]
-            assert Path(source["input"]) == root / "gateway-external.wsources"
-            assert Path(source["output"]) == root / "external-output"
+        if operation in {"soundbank.generate", "soundbank.convertExternalSources"}:
+            assert Path(arguments["io_root"]) == root
+            return complete(files, operation=operation, arguments=arguments)
         if operation.startswith("switchContainer."):
-            if fail:
+            if fault == "assignment":
                 raise RuntimeError("assignment refused")
             return {"verification_evidence": evidence._switch_verification(
                 should_exist=operation == "switchContainer.addAssignment")}
 
     def delete(runtime, identity):
         deleted.append(identity)
-        if fail and identity == evidence.BANK_ID:
+        if fault == "assignment" and identity == evidence.BANK_ID:
             raise RuntimeError("bank cleanup refused")
 
     monkeypatch.setattr(workflow, "_create_object", create)
@@ -1313,17 +1381,26 @@ def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, ver
     monkeypatch.setattr(workflow, "_save_sandbox_project", lambda runtime: calls.append("save"))
     monkeypatch.setattr(workflow, "_delete_if_present_via_transaction", delete)
     runtime = SimpleNamespace(version=version, category_results=[], gateway=query,
-        packaged_status=lambda: calls.append("status"), sandbox=SimpleNamespace(sandbox_root=root, sandbox_path=project))
+        packaged_status=lambda: calls.append("status"), sandbox=files.sandbox)
     node = workflow.test_closed_gateway_workflows_across_selected_version
     cleanup_order = [*imported, evidence.BANK_ID, evidence.INCLUDED_ID, evidence.OTHER_ID,
                      evidence.CHILD_ID, evidence.CONTAINER_ID]
-    if fail:
+    if fault == "missing-wem":
+        with pytest.raises(AssertionError, match="verification_failed"):
+            node(runtime)
+        assert calls[-1] == "soundbank.convertExternalSources"
+        assert deleted == cleanup_order[:-2]
+        _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node,
+                                  failed=True, states=["verified", "verification_failed"])
+        return
+    if fault == "assignment":
         with pytest.raises(RuntimeError, match="assignment refused") as caught:
             node(runtime)
         assert calls[-1] == "switchContainer.addAssignment"
         assert deleted == cleanup_order
         assert "bank cleanup refused" in caught.value.__notes__[0]
-        assert runtime.category_results == []
+        _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node,
+                                  failed=True, states=["verified", "verified"])
         return
     node(runtime)
     external = version == "2022.1"
@@ -1339,7 +1416,8 @@ def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, ver
     assert (root / "external-media").exists() is external
     assert len(list((root / "external-media").glob("*.wav"))) == int(external)
     assert not list(root.rglob("*.tsv"))
-    categories = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node)
+    categories = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node,
+                                          states=["verified", "verified"] if external else ["verified"])
     assert [row["category"] for row in categories] == [
         "object-topology", "scalar-reference-link", "relationship", "soundbank-file-artifact",
     ]
@@ -1347,14 +1425,20 @@ def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, ver
                                              if external else ["soundbank.generate"])
 
 
-def _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node):
+def _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node, *, failed=False, states=()):
     from tests.unit.test_exact_real_evidence import _Lock, _request, _sandbox
 
     target = tmp_path / "category.jsonl"
     monkeypatch.setenv("WWISE_CATEGORY_EVIDENCE_PATH", str(target))
-    monkeypatch.setattr(exact_real_evidence, "cleanup_sandbox", lambda sandbox, **kwargs: sandbox.sandbox_path)
+    quarantine = tmp_path / "quarantine"
+
+    def retain(sandbox, *, keep, failed):
+        assert keep
+        return sandbox.sandbox_path.rename(quarantine)
+
+    monkeypatch.setattr(exact_real_evidence, "cleanup_sandbox", retain)
     module = Path(workflow.__file__)
-    request = _request(module)
+    request = _request(module, call="failed" if failed else "passed")
     request.session.items[0].nodeid = f"tests/destructive/{module.name}::{node.__name__}"
     error = exact_real_evidence.finalize_exact_real_evidence(
         repo_root=tmp_path, candidate="a" * 40, version=runtime.version, request=request, module_file=module,
@@ -1365,8 +1449,17 @@ def _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node):
     )
     assert error is None
     final = json.loads(target.read_text().splitlines()[-1])
-    assert final["invocation"]["phase"] == "final" and final["invocation"]["outcome"] == "PASS"
-    assert all(row["status"] == "PASS" for row in final["categories"])
+    outcome = "FAIL" if failed else "PASS"
+    assert final["invocation"]["phase"] == "final" and final["invocation"]["outcome"] == outcome
+    assert final["invocation"]["node_outcomes"] == [{"nodeid": request.session.items[0].nodeid, "outcome": outcome}]
+    assert sorted(row["state"] for row in final["transactions"]) == sorted(states)
+    if failed:
+        assert final["categories"] == []
+        assert final["residual_state"]["sandbox"] == "quarantined"
+        assert final["residual_state"]["quarantine_path"] == str(quarantine) and quarantine.is_dir()
+    else:
+        assert final["residual_state"]["sandbox"] == "deleted" and not quarantine.exists()
+        assert all(row["status"] == "PASS" for row in final["categories"])
     return final["categories"]
 
 
@@ -1449,6 +1542,8 @@ def test_definition_diagnostic_requires_exact_inclusion(tmp_path, workflow, monk
     assert (root / "gateway-banks.tsv").read_bytes() == (
         f'{reader.target["name"]}\t{identity}\tEvent\tStructure\tMedia\n'.encode()
     )
+    categories = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node,
+                                           failed=silent, states=["verification_failed" if silent else "verified"])
     if not silent:
-        category, = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node)
+        category, = categories
         assert category["category"] == "soundbank-definition"

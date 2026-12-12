@@ -503,9 +503,17 @@ def test_five_native_lanes_use_existing_preflight_and_authoritative_cleanup(chec
     shutil.copy(ROOT / native.split('::')[0], checkout / native.split('::')[0])
     # Only the child-process boundary is substituted. The developer driver,
     # readiness checks, finite selection, category writer and result reader run.
-    from ci.test_batch import COLLECTOR_PREFLIGHT
-    for node in COLLECTOR_PREFLIGHT:
-        shutil.copy(ROOT / node.split('::')[0], checkout / node.split('::')[0])
+    prefix = 'tests/unit/test_console_runtime_read_batch.py::'
+    grouped = prefix + 'test_grouped_console_reads_reach_final_writer_at_one_numeric_position'
+    meter = 'tests/unit/test_meter_runtime_read_evidence.py::test_meter_cardinality_and_missing_notes_survive_retained_pages'
+    expected_preflight = [
+        *(f'{grouped}[{v}]' for v in ('2021.1', '2022.1', '2023.1', '2024.1', '2025.1')),
+        prefix + 'test_grouped_reader_failure_preserves_sibling_facts_after_final_cleanup[invalid-busses-busses]',
+        prefix + 'test_grouped_shared_failure_stops_dependents_and_cleanup_cannot_create_pass[cleanup]',
+        meter,
+    ]
+    for test_file in {node.split('::')[0] for node in expected_preflight}:
+        shutil.copy(ROOT / test_file, checkout / test_file)
     collector = 'tests/destructive/support/console_profiler_probe.py'
     (checkout / 'tests/destructive/support').mkdir()
     shutil.copy(ROOT / collector, checkout / collector)
@@ -536,11 +544,7 @@ def test_five_native_lanes_use_existing_preflight_and_authoritative_cleanup(chec
         order.append(version)
         args = list(command); nodes = [n for n in args if n.startswith('tests/')]
         if version == 'none':
-            # The batch must request every lane explicitly, even if a test's
-            # parameter table shrinks. The child never invents missing IDs.
-            grouped = ('tests/unit/test_console_runtime_read_batch.py::'
-                       'test_grouped_console_reads_reach_final_writer_at_one_numeric_position')
-            assert {f'{grouped}[{v}]' for v in SUPPORTED_VERSIONS} <= set(nodes)
+            assert nodes == expected_preflight
         failed = version == '2022.1'; code = int(failed)
         path = Path(env['WAAPI_TEST_BATCH_RESULT']); path.parent.mkdir(parents=True, exist_ok=True)
         phases = {n: {'setup': 'passed', 'call': 'failed' if failed else 'passed', 'teardown': 'passed'} for n in nodes}
@@ -599,6 +603,23 @@ def test_five_native_lanes_use_existing_preflight_and_authoritative_cleanup(chec
         assert reused['outcome'] == 'REUSED' and reused['executed'] is False
         assert reused['original_result']['artifact'] == str(root / 'groups/collector-preflight/result.json')
         native_plan = json.loads(plan.read_bytes())
+        # A complete summary cannot replace a missing node in the original
+        # terminal receipt, even when both file digests match.
+        incomplete = tmp_path / 'incomplete-result.json'
+        receipt = json.loads(Path(reused['original_result']['artifact']).read_bytes())
+        receipt['node_outcomes'] = [row for row in receipt['node_outcomes'] if row['nodeid'] != meter]
+        del receipt['phase_reports'][meter]
+        incomplete.write_text(json.dumps(receipt))
+        partial = tmp_path / 'incomplete-summary.json'
+        summary['groups'][0]['node_results'][meter] = {
+            'artifact': str(incomplete), 'sha256': hashlib.sha256(incomplete.read_bytes()).hexdigest()}
+        partial.write_text(json.dumps(summary))
+        plan.write_text(json.dumps({**native_plan, 'root': str(tmp_path / 'incomplete-preflight'),
+            'preflight_evidence': {'artifact': str(partial), 'sha256': hashlib.sha256(partial.read_bytes()).hexdigest()}}))
+        order.clear()
+        assert main(['--batch-plan', str(plan)], repo_root=checkout, python_executable=sys.executable,
+            command_runner=external, environment={**os.environ, 'WWISE_TEST_CONFIG': str(config)}) == 2
+        assert order == []
         native_plan['previous'] = str(successor / 'summary.json')
         native_plan['root'] = str(tmp_path / 'unchanged-native')
         plan.write_text(json.dumps(native_plan)); order.clear()

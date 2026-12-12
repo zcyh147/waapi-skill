@@ -602,6 +602,18 @@ def _business_copy_binding_was_used(
         suffix = list(command[len(gateway_prefix) :])
         if command[0] == "draft-declare-soundbank-plan":
             contract = binding.get("business_contract")
+            # A compact object receipt keeps the operation in the Draft
+            # binding and omits the repeated business contract.
+            integrity = draft.get("response_integrity")
+            if (
+                "business_contract" not in binding
+                and payload.get("command") == "draft-bind-object"
+                and isinstance(integrity, Mapping)
+                and integrity.get("complete") is True
+                and integrity.get("truncated") is False
+                and integrity.get("projection") == "bound_object_and_copy_ready_continuation"
+            ):
+                contract = draft.get("binding")
             operation = (
                 contract.get("operation")
                 if isinstance(contract, Mapping)
