@@ -8,7 +8,9 @@ from .builders.identity import OBJECT_GET_URI
 from .builders.metadata import GET_PROPERTY_INFO_URI, parse_get_property_info_result
 from .canonical import canonical_json_bytes, canonical_sha256
 from .metadata_restrictions import condition_values_equal, is_master_bus_visibility_dependency
-from .operation_contracts import OperationContractError
+from .object_inline_curve import observe_inline_curve_proof
+from .operation_contracts import OperationContractError, ReadCall
+from .operation_effect_placement import _effect_shareset_placement_assertions
 from .operation_field_metadata import (
     _read_property_info,
     _read_property_info_cached,
@@ -21,6 +23,7 @@ from .operation_field_values import (
 )
 from .operation_languages import _read_import_language_inventory, _select_construction_language
 from .operation_object_reads import (
+    OBJECT_GET_TYPES_URI,
     _bounded_multi_identity_read,
     _read_direct_children,
     _read_object_id_rows,
@@ -388,3 +391,64 @@ def guard_class_defaults(*, pre_state, read_call, readbacks, assertions):
                     from .new_object_defaults import structural_bus_proof_current
                     assertions.append({"name": "new non-master bus class/source/parent proof unchanged",
                         "passed": structural_bus_proof_current(rule["proof"], read=read_call), "evidence": rule["proof"]})
+
+
+def check_related(pre_state, *, read_call: ReadCall, assertions, readbacks) -> None:
+    related = pre_state.get("related_conditions", []) if isinstance(pre_state, Mapping) else []
+    related_assertions, related_reads = _related_condition_assertions(related, read=read_call)
+    assertions.extend(related_assertions)
+    readbacks.extend(related_reads)
+
+
+def check_fields(
+    pre_state, *, read_call: ReadCall, assertions, readbacks, after_write=False,
+    deferred_render_chains=(), compound_path_context=None,
+) -> ReadCall:
+    """Check shared proofs in order and keep platform reads local to this phase."""
+    from .edit_history_business import cache_field_project_info, observe_field_read_platform
+
+    field_platform_read = cache_field_project_info(read_call)
+    assertions.extend(_condition_metadata_assertions(
+        pre_state, read=field_platform_read, after_write=after_write,
+        deferred_render_chains=deferred_render_chains, compound_path_context=compound_path_context,
+    ))
+    assertions.extend(_effect_shareset_placement_assertions(pre_state, read=read_call, after_write=after_write))
+    platform_observation = observe_field_read_platform(pre_state or {}, read=field_platform_read)
+    if platform_observation is not None:
+        readbacks.extend(platform_observation["readbacks"])
+        assertions.append({
+            "name": "source field original read-platform binding unchanged",
+            "passed": platform_observation["matches"],
+            "evidence": {key: value for key, value in platform_observation.items() if key != "readbacks"},
+        })
+    return field_platform_read
+
+
+def check_curves(curves, *, read_call: ReadCall, assertions, readbacks, after_write: bool) -> None:
+    curve_type_cache = {}
+
+    def curve_read(uri, args, options):
+        if uri == OBJECT_GET_TYPES_URI and uri in curve_type_cache:
+            return curve_type_cache[uri]
+        result = read_call(uri, args, options)
+        readbacks.append({
+            "role": "inline-curve-field-metadata", "uri": uri,
+            "args": dict(args), "options": dict(options), "result": dict(result),
+        })
+        if uri == OBJECT_GET_TYPES_URI:
+            curve_type_cache[uri] = result
+        return result
+
+    name = "inline curve field and class evidence unchanged"
+    if after_write:
+        name += " after execution"
+    for expected in curves:
+        try:
+            actual = observe_inline_curve_proof(expected, read=curve_read)
+        except (ValueError, TypeError) as exc:
+            actual = {"error": str(exc)}
+        assertions.append({
+            "name": name,
+            "passed": _native_snapshot_equal(actual, expected),
+            "evidence": {"expected": expected, "actual": actual},
+        })

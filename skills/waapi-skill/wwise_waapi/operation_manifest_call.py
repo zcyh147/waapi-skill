@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping, TypeVar
 
 from . import (
+    operation_role_guard,
     operation_authoring_layout,
     operation_authoring_model,
     operation_blend_assignment,
@@ -24,7 +25,6 @@ from . import (
 from .authoring_layout_business import LAYOUT_MUTATION_URIS
 from .authoring_model_business import MODEL_OPERATIONS
 from .builders.common import SemanticEnvelope, SemanticPreview
-from .builders.identity import OBJECT_GET_URI
 from .console_project_operations import CLI_PROJECT_FILE_URIS
 from .operation_contracts import (
     OperationContractError,
@@ -34,7 +34,6 @@ from .operation_contracts import (
     json_mapping as _json_mapping,
     object_contract as _object_contract,
 )
-from .operation_object_reads import _bounded_multi_identity_read
 from .operation_readbacks import identity_key as _identity_key, same_identity as _same_identity
 from .operation_remote import REMOTE_DISCONNECT_URI
 from .profiler_capture_artifact import SAVE_CAPTURE_URI
@@ -381,57 +380,19 @@ def guard(
 
 
 def _guard_roles(*, prepared, roles, source_guard, call_args, read_call: ReadCall, assertions, readbacks) -> bool:
-    role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
-    for role, snapshot_value in roles.items():
-        if not isinstance(snapshot_value, Mapping):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"Resolved role {role!r} is malformed.",
-            )
-        object_id = snapshot_value.get("object")
-        expected_row = snapshot_value.get("row")
-        if object_id is None or not isinstance(expected_row, Mapping):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"Resolved role {role!r} lacks object/row evidence.",
-            )
-        _identity_key(object_id)
-        role_snapshots.append((str(role), object_id, expected_row))
+    role_snapshots = operation_role_guard.snapshots(roles)
     if not role_snapshots:
         if source_guard is not None:
             raise OperationContractError("INVALID_PREVIEW", "Active source binding lacks resolved roles.")
         return True
 
-    role_batch = _bounded_multi_identity_read(
-        [object_id for _, object_id, _ in role_snapshots],
-        fields=operation_project_setting.role_fields(prepared),
-        read=read_call,
+    role_batch = operation_role_guard.read_batch(
+        role_snapshots, fields=operation_project_setting.role_fields(prepared),
+        read_call=read_call, assertions=assertions, readbacks=readbacks,
         context="Prepared waapi.call business role validation",
-    )
-    readbacks.append(
-        {
-            "role": "resolved-roles",
-            "roles": [role for role, _, _ in role_snapshots],
-            "uri": OBJECT_GET_URI,
-            "args": role_batch["args"],
-            "options": role_batch["options"],
-            "result": role_batch["result"],
-        }
+        assertion_name="waapi.call resolved role GUID batch is exact",
     )
     passed = role_batch["exact"]
-    assertions.append(
-        {
-            "name": "waapi.call resolved role GUID batch is exact",
-            "passed": role_batch["exact"],
-            "evidence": {
-                "requested_unique_ids": role_batch["args"]["from"]["id"],
-                "missing_ids": role_batch["missing_ids"],
-                "duplicate_ids": role_batch["duplicate_ids"],
-                "extra_rows": role_batch["extra_rows"],
-                "malformed_rows": role_batch["malformed_rows"],
-            },
-        }
-    )
     for role, object_id, expected_row in role_snapshots:
         rows = role_batch["rows_by_key"].get(_identity_key(object_id), [])
         role_passed = len(rows) == 1
