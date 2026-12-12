@@ -69,6 +69,7 @@ closed rather than falling through to another location.
 
 ## Version selection
 
+- Use `session_context.one_time_introduction.facts` for the first reply. On offline catalog results, report `configured_version` as saved, or as unconfigured when null. Attribute `catalog_versions` to that lookup and use `catalog_version_source` to distinguish an override, a default, the saved value, and an all-version lookup. For config-only replies, `adapter_version` is the saved value. Say connected only when the Gateway supplies `detected_version`.
 - Save the user-provided expected version with `config-set --wwise-version`; live operations require a configured version and port.
 - Use root `--version` only for offline catalog/schema inspection; it cannot select the connection used by a Draft or live command.
 - The Gateway compares live `ak.wwise.core.getInfo` with the configured version and rejects mismatches before business dispatch.
