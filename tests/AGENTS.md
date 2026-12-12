@@ -18,10 +18,29 @@ selected the Store Python alias". Select the exact complete developer
 interpreter through `WAAPI_TEST_PYTHON`; the launcher must pass its locked
 runtime preflight before a test-context header or Wwise startup.
 
-## Common commands
+## Everyday verification
+
+For behavior changes, select exact pytest function nodes or parameter instances:
+
+- `ci/test.sh --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode -q`
+- `ci\test.bat --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode -q`
+
+Use static checks for prose, formatting, and link edits that leave behavior,
+executable examples, and documentation contracts intact. Keep the selected
+nodes and elapsed time, including reruns, in the work record.
+
+The former `focused` mode is retired. For targeted non-live tests, pass exact
+node IDs after `--mode nonlive --`.
+
+## Explicit gates
+
+Select and authorize full suites, fixed preflights, real Wwise runs, and Fresh
+campaigns separately. Use the following launcher modes for the corresponding
+gate:
 
 - `ci/test.sh --mode program`
 - `ci/test.sh --mode nonlive`
+- `ci/test.sh --mode notice-fast`
 - `ci/test.sh --version all --mode all -- -q -ra`
 - `ci/test.sh --version all --mode matrix -- -q -ra`
 - `ci/test.sh --version 2021.1 --mode live -- -q -ra`
@@ -32,7 +51,10 @@ Positional form is still supported, for example `ci/test.sh 2021.1 live`.
 
 ## Pure program gate
 
-Use `ci/test.sh --mode program` for the five-version public-route expansion. This mode is deliberately narrower than `nonlive`: it selects only the packaged public-route coverage, program matrix, negative gateway contracts, isolated-I/O policy tests, optional registry-integrity test, and the generic transaction full-chain test under `tests/unit`.
+The explicit `program` gate covers the five-version public-route contract. It
+selects the packaged public-route coverage, program matrix, negative gateway
+contracts, isolated-I/O policy tests, optional registry-integrity test, and the
+generic transaction full-chain test under `tests/unit`.
 
 The program gate forces `WWISE_LIVE=0`, `WWISE_DESTRUCTIVE=0`, and `WWISE_STRICT_REAL=0`; clears inherited Wwise executable, project, endpoint, and pytest-addopts settings; and uses injected fake clients. It never collects `tests/semantic`, `tests/live`, or `tests/destructive`, and it must not start Codex, WwiseConsole, or a network client.
 
@@ -107,9 +129,9 @@ a version string:
    mutation-isolation negatives whenever either query layer changes. Native
    advanced syntax is accepted or rejected
    by the matching live Wwise version; program tests must not claim otherwise.
-5. Run focused tests and extend `ci/test.sh --mode program` to prove the new
-   supported-version matrix. Then run the matching smoke/live and destructive
-   sandbox lanes sequentially.
+5. Run affected exact nodes and extend the Program gate. For supported-version
+   acceptance, explicitly select and authorize the Program gate and matching
+   smoke/live and destructive sandbox lanes. Run the real lanes sequentially.
 6. Update README inventories and `tests/TEST_INVENTORY.md` only after the
    corresponding generation or run. Use a targeted fresh-Codex semantic case
    for changed routing or agent behavior; do not spend a broad semantic matrix

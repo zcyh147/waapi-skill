@@ -269,7 +269,7 @@ def _program_manifest_nodes() -> list[str]:
     (
         (("--mode", "program"), ("none", "program", ())),
         (("--mode", "all", "--", "-q", "-ra"), ("all", "all", ("-q", "-ra"))),
-        (("all", "focused", "--", "-k", "gateway or lock"), ("all", "focused", ("-k", "gateway or lock"))),
+        (("all", "matrix", "--", "-k", "gateway or lock"), ("all", "matrix", ("-k", "gateway or lock"))),
         (("2024.1", "live"), ("2024.1", "live", ())),
     ),
 )
@@ -697,7 +697,8 @@ def test_ci_test_bat_help_matches_shell_parity_surface() -> None:
 
     assert result.returncode == 0
     assert "2021.1 | 2022.1 | 2023.1 | 2024.1 | 2025.1 | all | none" in result.stdout
-    assert "nonlive      Run default non-live test suite" in result.stdout
+    assert "ci\\test.bat --mode nonlive -- path/to/test_file.py::test_function" in result.stdout
+    assert "The former focused mode has been retired." in result.stdout
     assert "all          Run non-live suite first, then strict real matrix" in result.stdout
     assert "smoke        Run focused WAAPI getInfo smoke via HeadlessLifecycle" in result.stdout
     assert "ci\\test.bat all matrix" in result.stdout
@@ -907,10 +908,10 @@ def test_ci_test_bat_nonlive_defaults_to_none_and_stops_before_live_on_failure(t
     assert _pytest_argv(calls[0])[:4] == ["-m", "pytest", "-m", "not live and not destructive"]
 
 
-def test_ci_test_bat_supports_positional_matrix_alias(tmp_path: Path) -> None:
+def test_ci_test_bat_supports_positional_matrix_mode(tmp_path: Path) -> None:
     env, log_path = _base_env(tmp_path)
 
-    result = _run_ci_test(env, "all", "focused", "--", "-q")
+    result = _run_ci_test(env, "all", "matrix", "--", "-q")
 
     assert result.returncode == 0, result.stderr
     calls = _load_calls(log_path)
@@ -933,7 +934,7 @@ def test_ci_test_bat_rejects_invalid_mode_version_combinations_and_missing_real_
 
     wrong_matrix = _run_ci_test(env, "--version", "2024.1", "--mode", "matrix")
     assert wrong_matrix.returncode == 1
-    assert "matrix/focused mode requires version 'all'" in wrong_matrix.stderr
+    assert "matrix mode requires version 'all'" in wrong_matrix.stderr
 
     supported_2022_live = _run_ci_test(env, "--version", "2022.1", "--mode", "live")
     assert supported_2022_live.returncode == 0, supported_2022_live.stderr

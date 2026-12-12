@@ -152,11 +152,12 @@ it supported without proving the reflected and executable surfaces:
 4. Update README coverage and test-inventory documentation only from generated
    inventories and completed runs; distinguish a reflected route, a
    program-tested route, and real execution evidence.
-5. Run focused tests and extend the full supported-version program gate first,
-   then run the matching live and destructive lanes. Add a targeted fresh-Codex
-   semantic case only where routing, prompt behavior, or a new integration
-   boundary needs agent evidence. Run real versions sequentially and record
-   blocked prerequisites instead of treating them as passes.
+5. Select exact test nodes for the affected behavior and extend the
+   supported-version program gate. For version acceptance, select and
+   authorize the full Program gate and matching live and destructive lanes
+   separately. Use targeted Fresh Codex evidence where routing, prompt
+   behavior, or a new integration boundary requires it. Run real versions
+   sequentially and record blocked prerequisites.
 
 ## Configuration and local state
 
@@ -281,51 +282,56 @@ user's approval.
 - Fresh Codex campaign and matrix runners are the only agent-semantic test lane.
   Do not add a second harness or mix evidence from unrelated agent runtimes.
 
-## Testing ladder
+## Choosing verification
 
-Start with the cheapest lane that proves the change. Expand only when the
-changed behavior requires it.
+For prose, formatting, and link edits, use static checks when the edit leaves
+behavior, executable examples, and documentation contracts intact. For a
+behavior change, select the exact pytest function or parameter instance that
+exercises the changed path and its affected callers.
 
 Repository development and ordinary test execution use the Poetry environment:
-invoke `ci/test.sh`, which delegates to Poetry, rather than installing project
-test dependencies into the Skill environment. The packaged Skill runtime and
-formal semantic campaigns instead use `skills/waapi-skill/.venv`; do not replace
-that interpreter with Poetry or a global Python. This keeps developer tooling
-independent from the minimal environment shipped to Skill users.
+invoke `ci/test.sh` or `ci\test.bat`, which delegates to Poetry. The packaged
+Skill runtime and formal semantic campaigns use `skills/waapi-skill/.venv`.
 
-### 1. Focused program tests
+### 1. Exact pytest nodes
 
-Run the directly affected pytest files while iterating. Then run the fixed
-five-version program gate from the repository root:
+```bash
+ci/test.sh --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode -q
+```
+
+```bat
+ci\test.bat --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode -q
+```
+
+Use the exact `file.py::test_function[parameter-id]` for a specific parameter
+instance. The former `focused` mode is retired. Use `--mode nonlive --` with
+the intended node for a targeted non-live check.
+
+### 2. Explicit development gates
+
+Select and authorize a full Program gate, full Non-live run, or fixed preflight
+separately when the work calls for it. The launcher provides these entry points:
 
 ```bash
 ci/test.sh --mode program -- -q -ra
-```
-
-This gate uses fake clients and must not start Codex, WwiseConsole, or
-a network client. For ordinary API-surface expansion, this is the required main
-gate; do not spend tokens on a full semantic matrix merely because rows were
-added to the same established mechanism. For the business query compiler,
-five-version Python validation, compiler goldens, gateway fake-dispatch tests,
-and fail-closed negatives prove the closed declaration contract. They do not
-prove that a newly added advanced WAQL construct has been accepted by a real
-Wwise process.
-
-### 2. Broad non-live regression
-
-Before merging a substantial runtime, contract, or documentation change, run:
-
-```bash
 ci/test.sh --mode nonlive -- -q -ra
+ci/test.sh --mode notice-fast -- -q -ra
 ```
+
+The fixed five-version Program gate uses fake clients and must not start Codex,
+WwiseConsole, or a network client. Compiler goldens, gateway fake-dispatch
+tests, and fail-closed negatives prove the closed business query contract.
+An advanced WAQL construct requires matching real-Wwise evidence for a claim
+that Wwise accepts it.
 
 Use `tests/TEST_INVENTORY.md` for the current scope and last recorded results.
 
 ### 3. Real Wwise validation
 
-Real modes require a matching WwiseConsole and SampleProject configured in the
-ignored `tests/fixtures/local/live-environment.json` (copy the committed example
-first). Run only the version and risk level needed by the change:
+Explicitly select and authorize each real Wwise run. Real modes require a
+matching WwiseConsole and SampleProject configured in the ignored
+`tests/fixtures/local/live-environment.json` (copy the committed example first).
+Select only the version and risk level the change needs:
 
 ```bash
 ci/test.sh --version 2022.1 --mode smoke
@@ -334,18 +340,18 @@ ci/test.sh --version 2022.1 --mode destructive -- -q -ra
 ```
 
 Use `--version all --mode matrix` only for an explicitly requested cross-version
-release gate. Versions run sequentially; never launch the real matrix in
-parallel. Destructive tests must use sandbox projects and the existing lifecycle
-manager, never a user's authoring project. See `tests/AGENTS.md` for prerequisites
-and evidence rules. A successful macOS run is not Windows validation; claim
-Windows support evidence only from an actual Windows host. A missing prerequisite,
-skip, or blocked lane is not passing evidence; report it explicitly and fail
-closed where the contract requires proof.
+release gate. The `all` mode explicitly requests both the full Non-live run
+and the real matrix. Run versions sequentially. Destructive tests must use
+sandbox projects and the existing lifecycle manager, never a user's authoring
+project. See `tests/AGENTS.md` for prerequisites and evidence rules.
+Claim Windows support evidence only from an actual Windows host. Report
+missing prerequisites, skips, and blocked lanes explicitly and fail closed
+where the contract requires proof.
 
 ### 4. Real Authoring reflection maintenance
 
-Refresh the fixed UI-command supplement only against an already-running,
-matching Wwise Authoring process, one version at a time:
+When explicitly requested, refresh the fixed UI-command supplement against an
+already-running, matching Wwise Authoring process, one version at a time:
 
 ```bash
 skills/waapi-skill/.venv/bin/python \
@@ -367,11 +373,13 @@ detection.
 
 ### 5. Fresh Codex CLI semantic validation
 
-Use this lane for changes to `SKILL.md`, routing, first-use behavior, exact output
-handling, or no-code/no-bypass behavior. Do not evaluate from an existing Codex
-app conversation. The formal campaign creates a fresh CLI process, thread, and
-turn for every phase; uses disposable `HOME` and `CODEX_HOME`; links only the
-selected `auth.json`; injects exactly one Skill; and audits memory isolation.
+When Fresh Codex validation is explicitly selected and authorized, use the
+targeted cases relevant to `SKILL.md`, routing, first-use behavior, exact output
+handling, or no-code/no-bypass behavior. Do not evaluate from an existing
+Codex app conversation. The formal campaign creates a fresh CLI process,
+thread, and turn for every phase. It uses disposable `HOME` and
+`CODEX_HOME`, links only the selected `auth.json`, injects exactly one Skill,
+and audits memory isolation.
 
 Prepare the pinned local interpreter if needed:
 
@@ -518,9 +526,12 @@ Before handing off a change:
 
 1. Confirm the public gateway route and version scope are explicit.
 2. Confirm no model-authored code or direct client fallback was introduced.
-3. Run focused tests and the appropriate gate from the ladder above.
-4. Record exactly what was and was not tested; distinguish program-tested,
-   fresh-Codex-tested, and live-Wwise-tested claims.
+3. For behavior changes, run the affected exact pytest nodes. Use static checks
+   for edits limited to non-executable prose, formatting, or links outside
+   documentation contracts. Run broader and real gates only with explicit
+   selection and authorization.
+4. Record the selected nodes, elapsed time including reruns, any failures, and
+   unverified scope. Distinguish program, Fresh Codex, and live Wwise evidence.
 5. Run `git diff --check`, inspect `git status`, and leave unrelated files alone.
 6. Do not delete ignored runtime data or campaign evidence as incidental cleanup;
    present a deletion list to the user first.
