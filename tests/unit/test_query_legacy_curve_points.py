@@ -5,6 +5,9 @@ from pathlib import Path
 
 import pytest
 
+from wwise_waapi.object_query_local_lists import validate_curve_points
+from wwise_waapi.object_query_related_runtime import RelatedQueryError
+
 from tests.unit.test_object_query_result_pages import QueryTask, VERSIONS
 
 CURVE = '{0B357DC6-5FE7-4E50-9C31-23CDE7F34307}'
@@ -85,22 +88,33 @@ def test_curve_candidate_preserves_missing_and_null_without_inventing_empty_poin
     else: assert row['curve_points'] is None
 
 
+# 2022/23 inline the shape enum and 2024/25 reference curveShape.
+@pytest.mark.parametrize('version', ['2022.1', '2025.1'])
+@pytest.mark.parametrize('value', [
+    pytest.param('points', id='text'),
+    pytest.param([dict(POINTS[0], unit='invented')], id='extra-field'),
+    pytest.param([{'x': 0, 'shape': 'Linear'}], id='missing-coordinate'),
+    pytest.param([dict(POINTS[0], x=False)], id='boolean-coordinate'),
+    pytest.param([dict(POINTS[0], shape='unknown')], id='unknown-shape'),
+])
+def test_invalid_curve_points_fail_against_matching_definition(version, value):
+    with pytest.raises(RelatedQueryError) as rejected:
+        validate_curve_points(version, value, RelatedQueryError)
+    assert rejected.value.code == 'RELATED_QUERY_CURVE_POINTS'
+
+
 @pytest.mark.parametrize('version', VERSIONS[1:])
-@pytest.mark.parametrize('fault', ['text', 'extra-field', 'missing-coordinate', 'boolean-coordinate', 'unknown-shape'])
-def test_root_points_require_ordered_typed_values_and_keep_original_packet(tmp_path, version, fault):
+def test_root_points_require_ordered_typed_values_and_keep_original_packet(tmp_path, version):
     task = curve_task(tmp_path, version)
-    if fault == 'text': task.row['points'] = 'points'
-    elif fault == 'extra-field': task.row['points'][0]['unit'] = 'invented'
-    elif fault == 'missing-coordinate': task.row['points'][0].pop('y')
-    elif fault == 'boolean-coordinate': task.row['points'][0]['x'] = False
-    else: task.row['points'][0]['shape'] = 'unknown'
+    task.row['points'][0]['shape'] = 'unknown'
+    original = copy.deepcopy(task.row)
     packets = tmp_path / 'native'; task.env['WWISE_EVIDENCE_DIR'] = str(packets)
     code, result = task.run('query-object', '--exact-id', CURVE, '--include', 'curve-points')
     assert code == 2 and result['error_code'] == 'RELATED_QUERY_CURVE_POINTS', result
-    assert not result.get('agent_result')
+    assert result.get('agent_result') is None
     recorded = [json.loads(path.read_text()) for path in packets.glob('*.json')]
     value_packets = [packet for packet in recorded if packet['api'].endswith('object.get')]
-    assert len(value_packets) == 1 and value_packets[0]['result']['return'][0]['points'] == task.row['points']
+    assert [packet['result'] for packet in value_packets] == [{'return': [original]}]
 
 
 @pytest.mark.parametrize('source', [ ['--kind', 'all-sounds', '--max-results', '1'],
