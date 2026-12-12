@@ -393,6 +393,44 @@ def _bind_project_setting_role(
     return payload
 
 
+def test_range_design_keeps_both_bounds_and_terminal_result_after_close_failure(tmp_path):
+    class Client(_ProjectSettingDraftClient):
+        fail_close = False
+
+        def disconnect(self):
+            if self.fail_close:
+                raise RuntimeError("close failed after design")
+
+    client = Client(tmp_path)
+    state = tmp_path / "state"
+
+    def run(*args):
+        return gateway.execute_gateway(["--state-dir", str(state), *args], env=_env(tmp_path),
+                                       client_factory=lambda _: client)
+
+    code, started = run("draft-start", GAME_PARAMETER_SET_RANGE_URI, "--design")
+    assert code == 0, started
+    draft_id = started["draft"]["draft_id"]
+    authority = started["task_authority"]
+    bound = _bind_project_setting_role(
+        tmp_path, state_dir=state, client=client, draft_id=draft_id, authority=authority,
+        revision=started["draft"]["revision"], role="game_parameter", object_id=client.game_parameter_id,
+    )
+    code, declared = run("draft-declare-project-setting-plan", draft_id, "--task-authority", authority,
+                         "--expected-revision", str(bound["draft"]["revision"]),
+                         "--game-parameter-handle", bound["bound_object"]["handle"],
+                         "--minimum", "-10", "--maximum", "100", "--curve-update-outcome", "stretch")
+    assert code == 0, declared
+    client.fail_close = True
+    code, result = run("draft-check", draft_id, "--task-authority", authority,
+                       "--expected-revision", str(declared["draft"]["revision"]))
+    assert code == 2 and result["ok"] and result["details"]["cleanup_failure"], result
+    expected = result["design_preview"]["expected"]
+    assert expected["expected_minimum"] == -10 and expected["expected_maximum"] == 100
+    assert result["agent_result"] == result["design_preview"]
+    assert list(result)[-1] == "agent_result" and not result["executed"]
+
+
 def test_game_parameter_exact_name_binding_resolves_inside_the_draft(
     tmp_path: Path,
 ) -> None:

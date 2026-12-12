@@ -175,12 +175,7 @@ class GatewayCommand:
             enriched, policy=recovery_policy, command_routing_started=self.command_routing_started,
         )
         if recovery is not None:
-            if "agent_result" in enriched:
-                agent_result = enriched.pop("agent_result")
-                enriched["recovery"] = recovery
-                enriched["agent_result"] = agent_result
-            else:
-                enriched["recovery"] = recovery
+            enriched["recovery"] = recovery
         if args.command == "stream-topic":
             mark_stream_terminal(enriched)
         if self.runtime_endpoint is not None and "endpoint" not in enriched:
@@ -189,8 +184,8 @@ class GatewayCommand:
             enriched["detected_version"] = self.runtime_detected_version
         if self.runtime_is_command_line is not None and "is_command_line" not in enriched:
             enriched["is_command_line"] = self.runtime_is_command_line
-            if "agent_result" in enriched:
-                enriched["agent_result"] = enriched.pop("agent_result")
+        if "agent_result" in enriched:
+            enriched["agent_result"] = enriched.pop("agent_result")
         if (
             (args.command.startswith("draft-") and args.command != "draft-start")
             or args.command == "transaction-show"
