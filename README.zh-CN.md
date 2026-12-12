@@ -140,6 +140,19 @@ python skills/waapi-skill/scripts/run.py gateway.py status
 不同的 `WAAPI_SKILL_CONFIG_PATH`，再通过 `config-set` 配置。仅复制 Skill 目录
 仍会共享用户配置。
 
+**对象查询脚本迁移。** `query-schema` 现在默认返回标有 `"view": "summary"` 的版本目录。
+目录省略的详情不代表该版本缺少相应能力。原来依赖完整业务说明的脚本请改用
+`query-schema --full`。例如，审计 2025.1 时运行以下命令。
+
+```bash
+python skills/waapi-skill/scripts/run.py gateway.py --version 2025.1 query-schema --full
+```
+
+只需局部详情时，按目录的 `details` 选择同一版本下的 `--output NAME`、
+`--section related-outputs` 或 `--section field-conditions`，每次只选一项。
+高级只读查询仍用 `query-schema --advanced`。即使退出码为零，JSON 不完整也必须停止。
+`query-object` 的请求方式和末尾的 `agent_result` 保持不变。
+
 首次调用会自动准备 Skill 自带的 Python 环境。如果 Windows 中的 Python 命令是
 `py`，将上面的 `python` 替换为 `py` 即可。
 

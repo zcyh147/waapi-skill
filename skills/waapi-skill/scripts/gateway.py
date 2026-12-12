@@ -2381,9 +2381,7 @@ def build_parser() -> argparse.ArgumentParser:
     operation_schema.add_argument("operation")
     query_schema = subparsers.add_parser(
         "query-schema",
-        help=(
-            "Describe the closed business object-query declaration offline"
-        ),
+        help="Browse the offline object query directory (summary by default)",
     )
     query_schema.add_argument("--all-versions", action="store_true")
     query_view = query_schema.add_mutually_exclusive_group()
@@ -10311,7 +10309,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                 version,
                 advanced=args.advanced,
                 output=args.output,
-                view=args.schema_view or "full",
+                view=args.schema_view or "summary",
             )
             for version in versions
         }
