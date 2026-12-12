@@ -79,8 +79,10 @@ def test_new_file_with_an_explicit_choice_preserves_child_selection_and_exit(tmp
     result = _preflight(root)
     assert result.returncode == 7, result.stdout + result.stderr
     arguments = json.loads((root / 'dispatch.json').read_text())
-    assert arguments[:3] == ['--mode', 'nonlive', '--']
-    assert 'tests/unit/test_public_route_program_matrix.py' in arguments
+    from ci.preflight import NODES
+    assert arguments[:4] == ['--mode', 'nonlive', '--full-suite', '--']
+    assert tuple(arguments[4:-2]) == NODES
+    assert 'tests/unit/test_public_route_program_matrix.py' in NODES
     assert arguments[-2:] == ['-q', '-ra']
 
 

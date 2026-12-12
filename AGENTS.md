@@ -303,9 +303,11 @@ ci/test.sh --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_hel
 ci\test.bat --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode -q
 ```
 
-Use the exact `file.py::test_function[parameter-id]` for a specific parameter
-instance. The former `focused` mode is retired. Use `--mode nonlive --` with
-the intended node for a targeted non-live check.
+For `nonlive` and its alias `default`, select a function or a parameter ID.
+Add `--collect-only -q` after the function to list its IDs. Quote the exact
+`file.py::test_function[parameter-id]` to select a version. Leave launcher
+`--version` unset. Filters alone, whole files, empty matches and executions
+above 10 expanded cases are rejected. The former `focused` mode is retired.
 
 ### 2. Explicit development gates
 
@@ -314,7 +316,7 @@ separately when the work calls for it. The launcher provides these entry points:
 
 ```bash
 ci/test.sh --mode program -- -q -ra
-ci/test.sh --mode nonlive -- -q -ra
+ci/test.sh --mode nonlive --full-suite -- -q -ra
 ci/test.sh --mode notice-fast -- -q -ra
 ```
 

@@ -29,8 +29,14 @@ Use static checks for prose, formatting, and link edits that leave behavior,
 executable examples, and documentation contracts intact. Keep the selected
 nodes and elapsed time, including reruns, in the work record.
 
-The former `focused` mode is retired. For targeted non-live tests, pass exact
-node IDs after `--mode nonlive --`.
+The former `focused` mode is retired. For `nonlive` or `default`, give a
+function after `--` and append `--collect-only -q` to discover parameter IDs.
+Select the version by quoting its exact `file.py::test_function[parameter-id]`
+instead of passing `--version`. A targeted run requires at least one matching
+test. Its 10-case execution limit includes parameter expansion across pending
+Non-live groups in a batch. Collection alone can list more IDs. The launcher
+clears inherited pytest options and plugin settings. Use `-k` only to narrow
+an explicit selection. Keep the fixed preflight separate.
 
 ## Explicit gates
 
@@ -39,7 +45,7 @@ campaigns separately. Use the following launcher modes for the corresponding
 gate:
 
 - `ci/test.sh --mode program`
-- `ci/test.sh --mode nonlive`
+- `ci/test.sh --mode nonlive --full-suite`
 - `ci/test.sh --mode notice-fast`
 - `ci/test.sh --version all --mode all -- -q -ra`
 - `ci/test.sh --version all --mode matrix -- -q -ra`

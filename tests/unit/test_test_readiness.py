@@ -173,7 +173,7 @@ def test_full_nonlive_blocks_absent_static_fixture_before_pytest(tmp_path, capsy
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', '-q'), repo_root=tmp_path,
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', '-q'), repo_root=tmp_path,
                              command_runner=lambda *args, **kwargs: calls.append(args))
     assert result == 1
     assert calls == []
@@ -231,7 +231,7 @@ def test_complete_nonlive_static_readiness_controls_child_dispatch(tmp_path, mon
     snapshot = json.dumps([{'ProcessId': 999999, 'CommandLine': command}]) if os.name == 'nt' else command
     monkeypatch.setattr(test_readiness, 'scoped_process_snapshot', lambda: snapshot if fault == 'process' else '')
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', '-q'), repo_root=tmp_path,
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', '-q'), repo_root=tmp_path,
         environment={'WWISE_TEST_CONFIG': '/missing/unrelated/live.json'},
         command_runner=lambda command, **kwargs: (calls.append((command, kwargs)) or subprocess.CompletedProcess(command, 7)))
     assert result == (7 if fault == 'ready' else 1)
@@ -244,7 +244,9 @@ def test_focused_fake_nonlive_does_not_require_static_fixtures(tmp_path):
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', 'tests/unit/fake.py', '-q'), repo_root=tmp_path,
+    (tmp_path / 'tests/unit').mkdir(parents=True)
+    (tmp_path / 'tests/unit/fake.py').touch()
+    result = developer_launch(('--mode', 'nonlive', '--', 'tests/unit/fake.py::test_fake', '-q'), repo_root=tmp_path,
         command_runner=lambda command, **kwargs: (calls.append(command) or subprocess.CompletedProcess(command, 7)))
     assert result == 7
     assert len(calls) == 1
@@ -337,7 +339,7 @@ def test_explicit_broad_or_static_selection_blocks_missing_fixture_before_child(
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', selection, '-q'), repo_root=tmp_path,
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', selection, '-q'), repo_root=tmp_path,
         command_runner=lambda command, **kwargs: (calls.append(command) or subprocess.CompletedProcess(command, 7)))
     assert result == 1
     assert calls == []
@@ -369,6 +371,8 @@ def test_explicit_static_node_checks_only_its_version_before_child(tmp_path, mon
         'test_2024_cross_version_audit.py': 'test_default_dispatcher_remains_2022_1_and_explicit_2024_1_dispatch_succeeds',
     }
     selector = str(tmp_path / 'tests' / 'unit' / filename) + '::' + fixture_nodes[filename]
+    (tmp_path / 'tests/unit').mkdir()
+    (tmp_path / 'tests/unit' / filename).touch()
     calls = []
     result = developer_launch(('--mode', 'nonlive', '--', selector, '-q'), repo_root=tmp_path,
         environment={'WWISE_TEST_CONFIG': '/missing/unrelated/live.json'},
@@ -385,7 +389,7 @@ def test_explicit_absolute_tests_root_still_requires_all_static_versions(tmp_pat
     _static_checkout(tmp_path, versions=('2022.1',))
     monkeypatch.setattr(test_readiness, 'scoped_process_snapshot', lambda: '')
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', str(tmp_path / 'tests'), '-q'),
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', str(tmp_path / 'tests'), '-q'),
         repo_root=tmp_path, command_runner=lambda command, **kwargs: calls.append(command))
     assert result == 1
     assert calls == []
@@ -399,6 +403,8 @@ def test_known_fixture_free_node_preserves_unrelated_fixture_independence(tmp_pa
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
+    (tmp_path / 'tests/unit').mkdir(parents=True)
+    (tmp_path / selection.partition('::')[0]).touch()
     result = developer_launch(('--mode', 'nonlive', '--', selection, '-q'), repo_root=tmp_path,
         command_runner=lambda command, **kwargs: (calls.append(command) or subprocess.CompletedProcess(command, 7)))
     assert result == 7
@@ -421,7 +427,7 @@ def test_option_operands_do_not_become_positive_static_selectors(tmp_path, optio
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
     pytest_args = ('tests/semantic/test_codex_harness.py', *option_args, '-q')
-    result = developer_launch(('--mode', 'nonlive', '--', *pytest_args), repo_root=tmp_path,
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', *pytest_args), repo_root=tmp_path,
         command_runner=lambda command, **kwargs: (calls.append((command, kwargs)) or subprocess.CompletedProcess(command, 7)))
     assert result == 7
     assert len(calls) == 1
@@ -441,7 +447,7 @@ def test_positive_root_or_static_selector_still_controls_readiness(tmp_path, pos
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', positive_selection, *option_args, '-q'),
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', positive_selection, *option_args, '-q'),
         repo_root=tmp_path, command_runner=lambda command, **kwargs: calls.append(command))
     assert result == 1
     assert calls == []
@@ -451,7 +457,7 @@ def test_nonselection_option_operand_does_not_hide_default_complete_selection(tm
     repo = Path(__file__).resolve().parents[2]
     (tmp_path / 'pyproject.toml').write_bytes((repo / 'pyproject.toml').read_bytes())
     calls = []
-    result = developer_launch(('--mode', 'nonlive', '--', '--basetemp', 'tests/unit', '-q'),
+    result = developer_launch(('--mode', 'nonlive', '--full-suite', '--', '--basetemp', 'tests/unit', '-q'),
         repo_root=tmp_path, command_runner=lambda command, **kwargs: calls.append(command))
     assert result == 1
     assert calls == []

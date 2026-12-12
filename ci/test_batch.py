@@ -7,6 +7,12 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
+
+if __package__:
+    from .test_readiness import targeted_nodes
+else:
+    from test_readiness import targeted_nodes
 
 
 CONTRACT = 'waapi-skill.test-batch/v1'
@@ -22,7 +28,7 @@ COLLECTOR_PREFLIGHT = (
 # Gateway assertion, native fake, evidence writer or ordinary consumer.
 PREFLIGHT_WRAPPER_PATHS = {'ci/test_driver.py', 'ci/test_batch.py', 'tests/unit/test_ci_batch.py',
                            'tests/support/test_run_result.py'}
-BATCH_SOURCE_FILES = {'ci/test_driver.py', 'ci/test_batch.py', 'ci/test_readiness.py',
+BATCH_SOURCE_FILES = {'ci/test_driver.py', 'ci/test_batch.py', 'ci/test_readiness.py', 'ci/targeted.py',
     'ci/run_live_test_command.py', 'ci/resolve_live_test_config.py', 'tests/conftest.py',
     'tests/support/test_run_result.py', 'tests/support/exact_evidence_finalization.py'}
 
@@ -114,6 +120,8 @@ def validate_plan(plan, repo):
             raise BatchError('Batch nodes must be explicit repository tests')
         for node in nodes:
             relative_file(repo, node.split('::')[0])
+        if group['mode'] == 'nonlive' and not plan.get('recover_from'):
+            targeted_nodes(repo, tuple(nodes))
         if not isinstance(group['sources'], list) or not group['sources']:
             raise BatchError('Each group needs its finite relevant source map')
         for name in group['sources']:
@@ -578,6 +586,27 @@ def execute_batch(driver, plan, root):
         write_json(root / 'summary.json', summary)
         print(json.dumps({'outcome': 'BLOCKED', 'unknown_impact': unknown, 'summary': str(root / 'summary.json')}))
         return 2
+    pending = [g for g in plan['groups'] if g['mode'] == 'nonlive' and g['id'] not in retained]
+    for group in pending:
+        selected = tuple(selections[group['id']])
+        if (targeted_nodes(driver.repo_root, selected) != selected
+                or any(not any(matches_node(n, s) for s in group['nodes']) for n in selected)):
+            raise BatchError('Invalid Non-live retry selection')
+    # A single group already checks its final collection in the execution process.
+    # For split selections check the union before dispatching even the first group.
+    scope = None
+    if len(pending) > 1:
+        union = dict.fromkeys(n for g in pending for n in selections[g['id']])
+        previous = driver.environment
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'selection.json'
+            driver.environment = {**previous, 'WAAPI_TEST_BATCH_COLLECT': str(path)}
+            try:
+                if driver.run(TestRequest('none', 'nonlive', (*union, '--collect-only', '-q'))) or not path.is_file():
+                    raise BatchError('Batch Non-live selection did not pass collection')
+                scope = path.read_text(encoding='utf-8')
+            finally:
+                driver.environment = previous
     stopped = False
     for group in plan['groups']:
         blocked = [name for name in group['depends_on'] if not any(
@@ -625,6 +654,8 @@ def execute_batch(driver, plan, root):
                               'WAAPI_TEST_BATCH_DUPLICATES': str(len(nodes) - len(set(nodes))),
                               'PYTEST_ADDOPTS': ''}
         driver.environment.pop('PYTEST_PLUGINS', None)
+        if scope and group['mode'] == 'nonlive':
+            driver.environment['WAAPI_TEST_BATCH_SCOPE'] = scope
         category_path = destination / 'category.jsonl'
         if group['mode'] != 'nonlive':
             driver.environment.update(WWISE_CATEGORY_EVIDENCE_PATH=str(category_path),
@@ -633,9 +664,10 @@ def execute_batch(driver, plan, root):
         write_json(root / 'dispatch.json', dispatch)
         try:
             try:
+                options = () if group['mode'] == 'nonlive' else (
+                    '--basetemp', str(destination / 'pytest'), '-o', 'addopts=')
                 code = driver.run(TestRequest(group['version'], group['mode'],
-                    (*dict.fromkeys(nodes), '--basetemp', str(destination / 'pytest'),
-                     '-o', 'addopts=', '-q', '-ra')))
+                    (*dict.fromkeys(nodes), *options, '-q', '-ra')))
             except KeyboardInterrupt:
                 code = 130
         finally:
