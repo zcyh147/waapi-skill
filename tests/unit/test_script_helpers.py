@@ -31,6 +31,7 @@ def _write_executable_test_python(venv_root: Path) -> Path:
     python.parent.mkdir(parents=True, exist_ok=True)
     python.write_text("fake interpreter", encoding="utf-8")
     python.chmod(0o755)
+    (venv_root / "pyvenv.cfg").write_text(f"home = {Path(sys.executable).parent}\n", encoding="utf-8")
     return python
 
 
@@ -660,12 +661,25 @@ def test_setup_environment_run_rejects_symlinked_allowlisted_target(
 
 def test_setup_environment_main_check_branch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(setup_script, "VENV_DIR", tmp_path / ".venv")
-    _write_executable_test_python(setup_script.VENV_DIR)
+    python = _write_executable_test_python(setup_script.VENV_DIR)
     script_config.write_environment_ready_marker(
         setup_script.VENV_DIR,
         setup_script.SKILL_DIR,
     )
     assert setup_script.main(["--check"]) == 0
+    python.write_bytes(b"")
+    assert setup_script.main(["--check"]) == 1
+    python.write_bytes(b"python")
+    cfg = setup_script.VENV_DIR / "pyvenv.cfg"
+    cfg.write_text("home = relative\n", encoding="utf-8")
+    assert setup_script.main(["--check"]) == 1
+    outside = tmp_path / "outside.cfg"
+    outside.write_text(f"home = {tmp_path}\n", encoding="utf-8")
+    cfg.unlink()
+    create_symlink_or_skip(cfg, outside)
+    assert setup_script.main(["--check"]) == 1
+    assert setup_script.main([]) == 1
+    assert outside.read_text(encoding="utf-8") == f"home = {tmp_path}\n"
 
 
 def test_setup_environment_check_rejects_partial_existing_venv(
@@ -732,6 +746,8 @@ def test_launcher_checks_and_repairs_skill_interpreter(
     python = _test_venv_python(venv_root)
     python.parent.mkdir(parents=True)
     external_python = tmp_path / "external-python"
+    cfg = venv_root / "pyvenv.cfg"
+    cfg.write_text(f"home = {Path(sys.executable).parent}\n", encoding="utf-8")
     if scenario == "healthy":
         if os.name == "nt":
             _write_executable_test_python(venv_root)
@@ -768,7 +784,8 @@ def test_launcher_checks_and_repairs_skill_interpreter(
             if exit_code:
                 raise subprocess.CalledProcessError(exit_code, command)
         else:
-            assert command == [str(python), "-m", "pip", "install", "-r", str(requirements)]
+            assert command == [str(python), "-m", "pip", "--require-virtualenv", "install", "-r", str(requirements)]
+            assert cfg.is_file()
             assert not marker.exists()
             if scenario == "failed":
                 raise subprocess.CalledProcessError(7, command)
@@ -805,6 +822,12 @@ def test_launcher_checks_and_repairs_skill_interpreter(
         assert capsys.readouterr().out == ""
         assert setup_script.main(["--check"]) == 0
         assert len(children) == (1 if scenario == "healthy" else 3)
+        if scenario == "recovered":
+            cfg.unlink()
+            assert setup_script.main(["--check"]) == 1
+            assert run_script.main(["gateway.py", "config-show"]) == 0
+            assert setup_script.main(["--check"]) == 0
+            assert len(children) == 6
     assert config_path.read_text(encoding="utf-8") == "saved config"
     assert evidence.read_text(encoding="utf-8") == "retained evidence"
 

@@ -21,7 +21,7 @@ try:  # pragma: no cover - import path differs between CLI and tests
         VENV_DIR,
         environment_is_ready,
         environment_python,
-        interpreter_is_usable,
+        environment_interpreter_is_usable,
         resolve_packaged_script,
         write_environment_ready_marker,
     )
@@ -34,7 +34,7 @@ except ImportError:  # pragma: no cover
         VENV_DIR,
         environment_is_ready,
         environment_python,
-        interpreter_is_usable,
+        environment_interpreter_is_usable,
         resolve_packaged_script,
         write_environment_ready_marker,
     )
@@ -60,6 +60,9 @@ class SkillEnvironment:
 
     def _check_write_locations(self) -> None:
         root = self.venv_dir
+        config = root / "pyvenv.cfg"
+        if config.exists() and (not config.is_file() or config.stat().st_nlink != 1):
+            raise ValueError(f"Expected a plain Skill-local configuration file: {config}")
         venv_vars = {"base": str(root), "platbase": str(root)}
         for path in (
             root,
@@ -86,7 +89,7 @@ class SkillEnvironment:
             names.update(("python3", f"python3.{sys.version_info.minor}"))
         for name in names:
             path = python.with_name(name)
-            if path.is_symlink() or (path.is_file() and not interpreter_is_usable(path)):
+            if path.is_symlink() or path.is_file():
                 path.unlink(missing_ok=True)
         venv.create(self.venv_dir, with_pip=True, upgrade=True)
 
@@ -99,14 +102,14 @@ class SkillEnvironment:
         self._check_write_locations()
         (self.venv_dir / ENVIRONMENT_READY_MARKER_NAME).unlink(missing_ok=True)
         python = self.python_executable
-        if not interpreter_is_usable(python):
+        if not environment_interpreter_is_usable(self.venv_dir):
             self._repair_interpreter(python)
-            if not interpreter_is_usable(python):
+            if not environment_interpreter_is_usable(self.venv_dir):
                 raise ValueError(f"Setup did not create a usable interpreter at {python}")
 
         if self.requirements_file.exists():
             subprocess.run(
-                [str(python), "-m", "pip", "install", "-r", str(self.requirements_file)],
+                [str(python), "-m", "pip", "--require-virtualenv", "install", "-r", str(self.requirements_file)],
                 check=True,
             )
         write_environment_ready_marker(self.venv_dir, self.skill_dir)
