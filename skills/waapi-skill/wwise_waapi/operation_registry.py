@@ -18,7 +18,6 @@ import os
 import re
 import time
 import stat
-from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PureWindowsPath
 from typing import Any, Callable, Mapping, NoReturn, Sequence
@@ -44,7 +43,7 @@ from .object_inline_curve import InlineCurveError, prepare_inline_curve, observe
 from .source_copy_observations import capture_source_copy, source_copy_scope, verify_source_copy
 from .object_lifecycle_graph import LifecycleGraphError, capture_lifecycle_graph, lifecycle_graph_matches, lifecycle_snapshot_equal
 from .business_adapters import business_adapter
-from .builders.identity import OBJECT_GET_URI, ObjectIdentity, ResolvedObject, plan_object_resolution
+from .builders.identity import OBJECT_GET_URI, ObjectIdentity, ResolvedObject
 from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
@@ -73,6 +72,31 @@ from .builders.debug_lua import (
 from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
 from .builders.soundbank import SoundBankBuilder
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
+from . import operation_object_text
+from .operation_identity import (
+    _require_exact_keys,
+    _resolve_identity,
+    _validate_identity_payload_shape,
+    IDENTITY_ARGUMENT_SCHEMA,
+    IDENTITY_RETURN_FIELDS,
+)
+from .operation_object_reads import (
+    _bounded_multi_identity_read,
+    _dedupe_fields,
+    _import_object_get_options,
+    _object_type_token,
+    _ordinary_object_type_matches,
+    _PLUGIN_GUID,
+    _prove_omitted_object_list_empty,
+    _read_direct_children,
+    _read_object_id_rows,
+    _read_object_path_rows,
+    _valid_object_id,
+)
+from .operation_object_text import (
+    _inner_name_scope_assertion,
+    _reject_non_intrinsic_object_name_operation,
+)
 from . import operation_switch_assignment as switch_assignment
 from .operation_switch_assignment import SWITCH_GROUP_REFERENCE
 from .switch_assignment_business_contracts import SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS
@@ -229,13 +253,11 @@ from .operation_soundbank import (
 from .object_capabilities import (
     OBJECT_CREATE_SPECIALIZED_CHILD_TYPES_BY_PARENT,
     object_child_capability,
-    object_identity_semantics,
 )
 from .platform_paths import WWISE_WIRE_PATH_INPUT_AUDIT_CONTRACT
 from .transaction_cleanup import build_transaction_cleanup_spec, persistent_project_cleanup
 from .versions import SUPPORTED_WWISE_VERSION_KEYS
 from .owned_control_inputs import OwnedControlInputDescriptor, CONTROL_INPUT_CLASSES, CONTROL_INPUT_VERSIONS
-from .waql import quote_waql_literal
 
 
 OPERATION_REQUEST_CONTRACT = "waapi-skill.operation-request/v1"
@@ -385,7 +407,6 @@ UNDO_GROUP_INNER_URIS_BY_VERSION: Mapping[str, frozenset[str]] = {
     "2024.1": frozenset(_UNDO_GROUP_2024_INNER_URIS),
     "2025.1": frozenset(_UNDO_GROUP_2024_INNER_URIS),
 }
-IDENTITY_RETURN_FIELDS = ("id", "name", "type", "path", "parent", "notes")
 OBJECT_REPLACE_SNAPSHOT_FIELDS = ("id", "path")
 OBJECT_REPLACE_MAX_SUBTREE_NODES = 128
 OBJECT_LIST_SNAPSHOT_FIELDS = (
@@ -423,10 +444,6 @@ _REFERENCE_ACTIVATION_DEPENDENCY_FIELDS = frozenset(
     {"action", "context", "property", "type"}
 )
 _REFERENCE_ACTIVATION_FIELD_NAME = re.compile(r"^[:_a-zA-Z0-9]+$")
-_PLUGIN_GUID = re.compile(
-    r"^\{[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
-    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\}$"
-)
 INCLUSION_FILTERS = frozenset({"events", "structures", "media"})
 IMPORT_WRITABLE_PARENT_TYPES = frozenset(
     {
@@ -502,148 +519,6 @@ FORBIDDEN_MODEL_AUTHORED_COMMAND_FIELDS: Mapping[str, frozenset[str]] = {
     ),
 }
 
-DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH = 4096
-DIRECT_CHILD_MAX_TYPE_LENGTH = 128
-EXACT_TYPE_NAME_MAX_NAME_LENGTH = 255
-_EXACT_TYPE_NAME_TYPE_TOKEN = re.compile(r"^[A-Za-z0-9_.]+$")
-
-
-_ID_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["kind", "value"],
-    "additionalProperties": False,
-    "properties": {"kind": {"const": "id"}, "value": {"type": ["string", "integer"]}},
-}
-_PATH_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["kind", "value"],
-    "additionalProperties": False,
-    "properties": {"kind": {"const": "path"}, "value": {"type": "string", "pattern": r"^\\"}},
-}
-_EXACT_TYPE_NAME_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["kind", "type", "name"],
-    "additionalProperties": False,
-    "properties": {
-        "kind": {"const": "exact-type-name"},
-        "type": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": DIRECT_CHILD_MAX_TYPE_LENGTH,
-            "pattern": _EXACT_TYPE_NAME_TYPE_TOKEN.pattern,
-            "description": "Exact Wwise type token used in a Gateway-owned WAQL source.",
-        },
-        "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": EXACT_TYPE_NAME_MAX_NAME_LENGTH,
-            "description": "Exact global object name; live resolution must return exactly one row.",
-        },
-    },
-    "description": (
-        "Resolve exactly one globally named object of one exact type. "
-        "The Gateway constructs the bounded WAQL selector; caller-authored WAQL is not accepted."
-    ),
-}
-_DIRECT_CHILD_PARENT_ID_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["kind", "value"],
-    "additionalProperties": False,
-    "properties": {
-        "kind": {"const": "id"},
-        "value": {
-            "oneOf": [
-                {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH,
-                },
-                {"type": "integer"},
-            ]
-        },
-    },
-}
-_DIRECT_CHILD_PARENT_PATH_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["kind", "value"],
-    "additionalProperties": False,
-    "properties": {
-        "kind": {"const": "path"},
-        "value": {
-            "type": "string",
-            "pattern": r"^\\",
-            "maxLength": DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH,
-        },
-    },
-}
-_DIRECT_CHILD_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["kind", "parent", "type"],
-    "additionalProperties": False,
-    "properties": {
-        "kind": {"const": "direct-child"},
-        "parent": {
-            "description": (
-                "Closed id or path identity. The Gateway resolves it live, "
-                "then constructs the bounded direct-child selector."
-            ),
-            "oneOf": [
-                _DIRECT_CHILD_PARENT_ID_SCHEMA,
-                _DIRECT_CHILD_PARENT_PATH_SCHEMA,
-            ],
-        },
-        "type": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": DIRECT_CHILD_MAX_TYPE_LENGTH,
-            "description": "Exact Wwise type token for the one required direct child.",
-        },
-    },
-    "description": (
-        "Resolve exactly one direct child of the closed parent by exact type. "
-        "No caller-authored WAQL is accepted by this identity kind."
-    ),
-}
-IDENTITY_ARGUMENT_SCHEMA: Mapping[str, Any] = {
-    "oneOf": [
-        _ID_IDENTITY_SCHEMA,
-        _PATH_IDENTITY_SCHEMA,
-        _EXACT_TYPE_NAME_IDENTITY_SCHEMA,
-        _DIRECT_CHILD_IDENTITY_SCHEMA,
-        {
-            "type": "object",
-            "required": ["kind", "name", "type", "parent"],
-            "additionalProperties": False,
-            "properties": {
-                "kind": {"const": "scoped-name"},
-                "name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": EXACT_TYPE_NAME_MAX_NAME_LENGTH,
-                    "description": "Exact object name below the one closed parent.",
-                },
-                "type": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": DIRECT_CHILD_MAX_TYPE_LENGTH,
-                    "pattern": _EXACT_TYPE_NAME_TYPE_TOKEN.pattern,
-                    "description": "Exact Wwise type token below the one closed parent.",
-                },
-                "parent": {
-                    "description": "Closed id or path identity; live-resolved before preview.",
-                    "oneOf": [
-                        _DIRECT_CHILD_PARENT_ID_SCHEMA,
-                        _DIRECT_CHILD_PARENT_PATH_SCHEMA,
-                    ],
-                },
-            },
-            "description": (
-                "Resolve exactly one direct child by exact type and name below one closed parent. "
-                "The Gateway constructs the bounded selector; caller-authored WAQL is not accepted."
-            ),
-        },
-    ]
-}
 
 PLATFORM_ARGUMENT_SCHEMA: Mapping[str, Any] = {
     "type": "string",
@@ -2411,47 +2286,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
             ),
         ),
     ),
-    "object.setName": OperationSpec(
-        "object.setName",
-        "ak.wwise.core.object.setName",
-        "property-reference",
-        "Rename one live-resolved object and verify its actual name on the same GUID.",
-        ("object", "value"),
-        argument_contract=_object_contract(
-            ("object", "value"),
-            {"object": IDENTITY_ARGUMENT_SCHEMA, "value": {"type": "string", "minLength": 1}},
-        ),
-        identity_arguments=("object",),
-        constraints=(
-            "object types with source-proven non-mutable derived or embedded-value names fail before preview instead of dispatching setName",
-            "exact 2025 PlaylistSlot and MetadataSlot attempts retain class, owner, ordered List, references and display path; native acknowledgment alone never verifies a rename",
-            "2025.1 PlaylistSlot class 5636096 renaming is blocked before Preview from representative Console 2025.1.7.9143 native rejection; other hosts/builds are unobserved; other classes retain their contracts",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=("Exactly one existing object receives only a rename.",),
-            avoid_when=("The rename is one part of a multi-field or multi-object atomic change.",),
-            preferred_over=(("object.set", "the request is only one isolated rename"),),
-            choose_instead=(("object.set", "several changes must remain in one batch"),),
-        ),
-    ),
-    "object.setNotes": OperationSpec(
-        "object.setNotes",
-        "ak.wwise.core.object.setNotes",
-        "property-reference",
-        "Set notes on one live-resolved object and verify exact text.",
-        ("object", "value"),
-        argument_contract=_object_contract(
-            ("object", "value"),
-            {"object": IDENTITY_ARGUMENT_SCHEMA, "value": {"type": "string"}},
-        ),
-        identity_arguments=("object",),
-        selection_guidance=_selection_guidance(
-            use_when=("Exactly one existing object receives only a notes change.",),
-            avoid_when=("The notes edit is one part of a multi-field or multi-object atomic change.",),
-            preferred_over=(("object.set", "the request is only one isolated notes edit"),),
-            choose_instead=(("object.set", "several changes must remain in one batch"),),
-        ),
-    ),
+    **operation_object_text.operation_specs(OperationSpec),
     "object.setProperty": OperationSpec(
         "object.setProperty",
         "ak.wwise.core.object.setProperty",
@@ -3857,7 +3692,6 @@ def operation_request_schema_digest(name: str, version: str) -> str:
     return canonical_sha256(operation_request_machine_contract(name, version))
 
 
-
 def validate_operation_identity_fragment(
     operation: str,
     version: str,
@@ -3883,8 +3717,6 @@ def validate_operation_identity_fragment(
     if len(descriptors) != 1:  # pragma: no cover - normalizer invariant
         raise RuntimeError("one operation identity fragment did not normalize once")
     return descriptors[0].target.as_dict()
-
-
 
 
 def parse_operation_request(payload: Mapping[str, Any], *, expected_version: str | None = None) -> OperationRequest:
@@ -10877,10 +10709,6 @@ def _materialize_canonical_object_node(
     return payload
 
 
-def _object_type_token(value: Any) -> str:
-    return "".join(character for character in str(value).casefold() if character.isalnum())
-
-
 def _require_object_class_id(value: Any) -> None:
     if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:
         raise OperationContractError("INVALID_READBACK", "Object class identity must be a live unsigned 32-bit integer.")
@@ -10910,19 +10738,6 @@ def _object_type_matches(actual: Any, spec: Mapping[str, Any], *, actual_class_i
 def _object_spec_row_matches(row: Mapping[str, Any], spec: Mapping[str, Any], object_id: str) -> bool:
     return (_same_identity(row.get("id"), object_id)
         and _object_type_matches(row.get("type"), spec, actual_class_id=row.get("classId")))
-
-
-def _ordinary_object_type_matches(actual: Any, spec: Mapping[str, Any]) -> bool:
-    if not isinstance(actual, str) or not actual:
-        return False
-    token = _object_type_token(actual)
-    expected = {_object_type_token(value) for value in (spec.get("requested_type"), spec.get("canonical_type"))
-        if isinstance(value, str) and _object_type_token(value)}
-    if not token:
-        return False
-    if expected & {"actormixer", "propertycontainer"}:
-        expected.update({"actormixer", "propertycontainer"})
-    return token in expected
 
 
 def _child_path(parent_path: Any, name: Any, *, field: str) -> str:
@@ -10979,204 +10794,6 @@ def _localized_import_read_language(value: Any) -> str | None:
     if isinstance(value, str) and value.casefold() != "sfx":
         return value
     return None
-
-
-def _import_object_get_options(
-    fields: Sequence[str],
-    *,
-    language: str | None = None,
-    platform: str | None = None,
-) -> dict[str, Any]:
-    options: dict[str, Any] = {"return": list(fields)}
-    if language is not None:
-        options["language"] = language
-    if platform is not None:
-        options["platform"] = platform
-    return options
-
-
-def _read_object_path_rows(
-    path: str,
-    *,
-    fields: Sequence[str],
-    read: ReadCall,
-    language: str | None = None,
-    platform: str | None = None,
-) -> list[dict[str, Any]]:
-    return _rows(
-        read(
-            OBJECT_GET_URI,
-            {"from": {"path": [path]}},
-            _import_object_get_options(
-                fields,
-                language=language,
-                platform=platform,
-            ),
-        )
-    )
-
-
-def _read_object_id_rows(object_id: Any, *, fields: Sequence[str], read: ReadCall, platform: str | None = None) -> list[dict[str, Any]]:
-    return _rows(read(OBJECT_GET_URI, {"from": {"id": [object_id]}}, {"return": list(fields), **({"platform": platform} if platform is not None else {})}))
-
-
-def _bounded_multi_identity_read(
-    object_ids: Sequence[Any],
-    *,
-    fields: Sequence[str],
-    read: ReadCall,
-    context: str,
-    platform: str | None = None,
-) -> dict[str, Any]:
-    """Read one unique bounded GUID set and classify every returned row."""
-
-    unique_ids: list[Any] = []
-    expected_by_key: dict[str, Any] = {}
-    for object_id in object_ids:
-        key = _identity_key(object_id)
-        if key not in expected_by_key:
-            expected_by_key[key] = object_id
-            unique_ids.append(object_id)
-    if not unique_ids:
-        return {
-            "args": {"from": {"id": []}},
-            "options": _import_object_get_options(
-                _dedupe_fields(["id", *fields]),
-                platform=platform,
-            ),
-            "result": {"return": []},
-            "rows_by_key": {},
-            "missing_ids": [],
-            "duplicate_ids": [],
-            "extra_rows": [],
-            "malformed_rows": [],
-            "exact": True,
-        }
-    if len(unique_ids) > MULTI_IDENTITY_READ_MAX_IDS:
-        raise OperationContractError(
-            "IDENTITY_READ_LIMIT_EXCEEDED",
-            f"{context} exceeds the bounded multi-identity read limit.",
-            details={
-                "count": len(unique_ids),
-                "limit": MULTI_IDENTITY_READ_MAX_IDS,
-            },
-        )
-
-    args = {"from": {"id": unique_ids}}
-    options = _import_object_get_options(
-        _dedupe_fields(["id", *fields]),
-        platform=platform,
-    )
-    result = read(OBJECT_GET_URI, args, options)
-    if not isinstance(result, Mapping):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"{context} readback must be a JSON object.",
-            details={"actual_type": type(result).__name__},
-        )
-    rows = _rows(result)
-    if len(rows) > MULTI_IDENTITY_READ_MAX_IDS:
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"{context} returned more rows than the bounded identity-read limit.",
-            details={
-                "count": len(rows),
-                "limit": MULTI_IDENTITY_READ_MAX_IDS,
-            },
-        )
-
-    rows_by_key: dict[str, list[dict[str, Any]]] = {}
-    malformed_rows: list[dict[str, Any]] = []
-    extra_rows: list[dict[str, Any]] = []
-    for index, row in enumerate(rows):
-        object_id = row.get("id")
-        if not _valid_object_id(object_id):
-            malformed_rows.append({"index": index, "row": row})
-            continue
-        key = _identity_key(object_id)
-        rows_by_key.setdefault(key, []).append(row)
-        if key not in expected_by_key:
-            extra_rows.append({"index": index, "row": row})
-
-    missing_ids = [
-        object_id
-        for key, object_id in expected_by_key.items()
-        if key not in rows_by_key
-    ]
-    duplicate_ids = [
-        expected_by_key.get(key, values[0].get("id"))
-        for key, values in rows_by_key.items()
-        if len(values) != 1
-    ]
-    exact = not (missing_ids or duplicate_ids or extra_rows or malformed_rows)
-    return {
-        "args": args,
-        "options": options,
-        "result": dict(result),
-        "rows_by_key": rows_by_key,
-        "missing_ids": missing_ids,
-        "duplicate_ids": duplicate_ids,
-        "extra_rows": extra_rows,
-        "malformed_rows": malformed_rows,
-        "exact": exact,
-    }
-
-
-def _prove_omitted_object_list_empty(
-    object_id: Any,
-    list_name: str,
-    *,
-    read: ReadCall,
-    platform: str | None = None,
-    documented_list: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Prove absence independently of a missing owner return projection.
-
-    Only fixed operation-owned lists or exact certified Inner/Marker/legacy
-    reference-Playlist profiles enter this compatibility path. WAQL list selection is distinct from the legacy transform.select relationship enum.
-    One returned member is sufficient to disprove emptiness; never enumerate
-    an unbounded list or treat a failed/malformed query as an empty result.
-    """
-    from .documented_list_fields import owned_inner_identity, is_manual_marker_list_source, legacy_playlist_authority
-    certified_legacy_playlist = (list_name == "Playlist" and isinstance(documented_list, Mapping)
-        and documented_list.get("scope", {}).get("scope_kind") == "object"
-        and documented_list["scope"].get("scope_value") == object_id
-        and legacy_playlist_authority(documented_list) is not None)
-    from .metadata_plugin_placement import direct_metadata_list_authority
-    certified_direct_metadata = (list_name == "Metadata" and isinstance(documented_list, Mapping)
-        and documented_list.get("scope", {}).get("scope_value") == object_id
-        and direct_metadata_list_authority(documented_list))
-    certified_metadata = (list_name in {"Metadata", "Playlist"} and isinstance(documented_list, Mapping)
-        and documented_list.get("scope", {}).get("scope_kind") == "object"
-        and documented_list["scope"].get("scope_value") == object_id
-        and owned_inner_identity(documented_list, {"Metadata": 5570560, "Playlist": 5636096}[list_name]) is not None)
-    certified_marker = (list_name == "Markers" and isinstance(documented_list, Mapping)
-        and documented_list.get("scope", {}).get("scope_value") == object_id
-        and is_manual_marker_list_source(documented_list))
-    if (
-        (list_name not in {"RTPC", "Effects"} and not certified_metadata and not certified_direct_metadata and not certified_marker and not certified_legacy_playlist)
-        or not isinstance(object_id, str)
-        or not _PLUGIN_GUID.fullmatch(object_id)
-    ):
-        raise OperationContractError(
-            "INVALID_READBACK", "Empty-list proof requires a fixed list and canonical owner GUID.",
-        )
-    args = {"waql": f'from object "{object_id}" select @{list_name} take 1'}
-    options = _import_object_get_options(("id",), platform=platform)
-    result = read(OBJECT_GET_URI, args, options)
-    evidence = {
-        "uri": OBJECT_GET_URI,
-        "args": args,
-        "options": options,
-        "result": dict(result) if isinstance(result, Mapping) else result,
-    }
-    if not isinstance(result, Mapping) or set(result) != {"return"} or result.get("return") != []:
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "An omitted object-list field requires an independently empty list readback.",
-            details={"object_id": object_id, "field": f"@{list_name}", "emptiness_readback": evidence},
-        )
-    return evidence
 
 
 def _read_object_list_rows_with_evidence(
@@ -11375,16 +10992,6 @@ def _read_object_list_rows_with_evidence(
             details={"rows": rows},
         )
     return rows, readbacks
-
-
-def _read_direct_children(object_id: Any, *, fields: Sequence[str], read: ReadCall) -> list[dict[str, Any]]:
-    return _rows(
-        read(
-            OBJECT_GET_URI,
-            {"from": {"id": [object_id]}, "transform": [{"select": ["children"]}]},
-            {"return": list(fields)},
-        )
-    )
 
 
 def _read_object_list(
@@ -11676,14 +11283,6 @@ def _object_spec_return_fields(spec: Mapping[str, Any]) -> list[str]:
             ),
         ]
     )
-
-
-def _dedupe_fields(fields: Sequence[Any]) -> list[str]:
-    result: list[str] = []
-    for field_name in fields:
-        if isinstance(field_name, str) and field_name and field_name not in result:
-            result.append(field_name)
-    return result
 
 
 def _compound_business_outcome_key(plan: Mapping[str, Any]) -> str:
@@ -12823,39 +12422,9 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             "source_snapshot": dict(source.row),
         }
     elif request.operation in {"object.setName", "object.setNotes"}:
-        target = _resolve_identity(arguments["object"], role="object", read=read)
-        roles["object"] = target
-        value = arguments["value"]
-        if not isinstance(value, str) or (request.operation == "object.setName" and not value.strip()):
-            raise OperationContractError("INVALID_ARGUMENT", "value must be a non-empty string for setName and a string for setNotes.")
-        if request.operation == "object.setName":
-            _reject_non_intrinsic_object_name_operation(
-                target,
-                operation=request.operation,
-                version=request.version,
-            )
-            if target.row.get("name") == value:
-                raise OperationContractError("NO_OP", "setName value already matches the live object name.")
-            preview = PropertyReferenceBuilder(version=request.version).set_name(object=target, value=value)
-            verification = {
-                "kind": "same-guid-renamed",
-                "object_id": target.object,
-                "expected_name": value,
-                "old_path": target.row.get("path"),
-                "old_parent": _parent_value(target.row.get("parent")),
-            }
-            inner_scope = (_observe_inner_name_scope(request.version, target.object, read=read)
-                if target.row.get("type") == "PluginInnerObject" else None)
-            if inner_scope is not None:
-                selected = next(row for row in inner_scope["list_guard"]["members"] if _same_identity(row["id"], target.object))
-                if any(selected.get(field) != target.row.get(field) for field in IDENTITY_RETURN_FIELDS):
-                    raise OperationContractError("INVALID_READBACK", "Inner rename target changed during preparation.")
-                metadata["inner_name_scope"] = {"before": inner_scope, "expected_name": value}
-                verification["inner_name_scope"] = True
-        else:
-            preview = PropertyReferenceBuilder(version=request.version).set_notes(object=target, value=value)
-            verification = {"kind": "same-guid-notes", "object_id": target.object, "expected_notes": value}
-        cleanup = {"kind": "restore-pre-state", "snapshot": dict(target.row)}
+        preview, roles, metadata, verification, cleanup = operation_object_text.prepare(
+            request, arguments=arguments, read=read,
+        )
     elif request.operation in {"object.setProperty", "object.setReference"}:
         source = _resolve_identity(arguments["object"], role="object", read=read)
         context_binding = arguments.get("switch_child_context")
@@ -24576,32 +24145,7 @@ def verify_prepared_operation(
                     plan.get("verification_scope") if plan.get("source_copy_live_fields") is True else None,
                 )
     elif kind == "same-guid-renamed":
-        object_id = plan.get("object_id")
-        if plan.get("inner_name_scope") is True:
-            inner_scope = (pre_state or {}).get("inner_name_scope")
-            check("Inner rename retains its sealed exact target and requested name scope",
-                isinstance(inner_scope, Mapping) and isinstance(inner_scope.get("before"), Mapping)
-                and inner_scope["before"].get("version") == "2025.1"
-                and _same_identity(inner_scope["before"].get("object_id"), object_id)
-                and inner_scope.get("expected_name") == plan.get("expected_name"), inner_scope)
-        rows = read_object(object_id=object_id, fields=("id", "name", "type", "path", "parent"))
-        check("renamed GUID resolves exactly once", len(rows) == 1, rows)
-        if len(rows) == 1:
-            row = rows[0]
-            check("renamed object keeps GUID", _same_identity(row.get("id"), object_id), row.get("id"))
-            check("new name matches", row.get("name") == plan.get("expected_name"), row.get("name"))
-            path = row.get("path")
-            if plan.get("inner_name_scope") is not True:
-                check("new path ends with name", isinstance(path, str) and path.rstrip("\\").endswith("\\" + str(plan.get("expected_name"))), path)
-            check(
-                "parent is unchanged",
-                _same_identity(_parent_value(row.get("parent")), plan.get("old_parent")),
-                {"actual": _parent_value(row.get("parent")), "expected": plan.get("old_parent")},
-            )
-        old_path = plan.get("old_path")
-        if plan.get("inner_name_scope") is not True and isinstance(old_path, str) and old_path:
-            old_rows = read_object(path=old_path, fields=("id", "path"))
-            check("old path no longer resolves to GUID", not any(_same_identity(row.get("id"), object_id) for row in old_rows), old_rows)
+        operation_object_text.verify_name(plan=plan, pre_state=pre_state, check=check, read_object=read_object)
     elif kind == "history-result-schema-only":
         from .edit_history_business import resolved_prepared_history
         try:
@@ -24626,11 +24170,7 @@ def verify_prepared_operation(
                   {"error": str(exc), "stack_head_observed": False})
         verification_strength = "scoped_history_effect_readback"
     elif kind == "same-guid-notes":
-        rows = read_object(object_id=plan.get("object_id"), fields=("id", "notes", "path", "type"))
-        check("notes target resolves exactly once", len(rows) == 1, rows)
-        if len(rows) == 1:
-            check("notes target keeps GUID", _same_identity(rows[0].get("id"), plan.get("object_id")), rows[0].get("id"))
-            check("notes match exactly", rows[0].get("notes") == plan.get("expected_notes"), rows[0].get("notes"))
+        operation_object_text.verify_notes(plan=plan, check=check, read_object=read_object)
     elif kind == "same-guid-property":
         field_name = str(plan.get("field"))
         platform = plan.get("observation_platform", plan.get("platform"))
@@ -26941,215 +26481,6 @@ def _verification(
     )
 
 
-def _resolve_identity(
-    payload: Any,
-    *,
-    role: str,
-    read: ReadCall,
-    identity_cache: dict[bytes, ResolvedObject] | None = None,
-) -> ResolvedObject:
-    if not isinstance(payload, Mapping):
-        raise OperationContractError("INVALID_IDENTITY", f"{role} identity must be a JSON object.")
-    cache_key: bytes | None = None
-    if identity_cache is not None:
-        try:
-            cache_key = canonical_json_bytes(dict(payload))
-        except (TypeError, ValueError) as exc:
-            raise OperationContractError(
-                "INVALID_IDENTITY",
-                f"{role} identity is not canonical JSON.",
-            ) from exc
-        cached = identity_cache.get(cache_key)
-        if cached is not None:
-            return cached
-    kind = payload.get("kind")
-    direct_child_parent: ResolvedObject | None = None
-    direct_child_type: str | None = None
-    scoped_name_parent: ResolvedObject | None = None
-    if kind == "id":
-        _require_exact_keys(payload, required=("kind", "value"), context=f"{role} identity")
-        value = payload.get("value")
-        if isinstance(value, bool) or not isinstance(value, (str, int)) or (isinstance(value, str) and not value.strip()):
-            raise OperationContractError("INVALID_IDENTITY", f"{role} id value must be a non-empty string or integer.")
-        identity = ObjectIdentity(id=value)
-        args = {"from": {"id": [value]}}
-    elif kind == "path":
-        _require_exact_keys(payload, required=("kind", "value"), context=f"{role} identity")
-        value = payload.get("value")
-        if not isinstance(value, str) or not value.startswith("\\"):
-            raise OperationContractError("INVALID_IDENTITY", f"{role} path must start with a backslash.")
-        identity = ObjectIdentity(path=value)
-        args = {"from": {"path": [value]}}
-    elif kind == "exact-type-name":
-        _validate_exact_type_name_identity_payload(payload, role=role)
-        object_type = str(payload["type"])
-        name = str(payload["name"])
-        query = (
-            f"from type {object_type} where name = "
-            f"{quote_waql_literal(name)} take 2"
-        )
-        identity = ObjectIdentity(waql=query)
-        args = {"waql": query}
-    elif kind == "direct-child":
-        _validate_direct_child_identity_payload(payload, role=role)
-        parent_payload = payload["parent"]
-        assert isinstance(parent_payload, Mapping)
-        direct_child_parent = _resolve_identity(
-            parent_payload,
-            role=f"{role}.parent",
-            read=read,
-            identity_cache=identity_cache,
-        )
-        direct_child_type = str(payload["type"])
-        parent_literal = str(parent_payload["value"])
-        try:
-            query = (
-                f"from object {quote_waql_literal(parent_literal)} "
-                f"select children where type = "
-                f"{quote_waql_literal(direct_child_type)} take 2"
-            )
-        except ValueError as exc:
-            raise OperationContractError(
-                "INVALID_IDENTITY",
-                f"{role} direct-child identity contains an unsupported WAQL literal.",
-                details={
-                    "role": role,
-                    "boundary": "packaged-waql-literal-evidence",
-                },
-            ) from exc
-        identity = ObjectIdentity(waql=query)
-        args = {"waql": query}
-    elif kind == "scoped-name":
-        _validate_scoped_name_identity_payload(payload, role=role)
-        parent_payload = payload["parent"]
-        assert isinstance(parent_payload, Mapping)
-        scoped_name_parent = _resolve_identity(
-            parent_payload,
-            role=f"{role}.parent",
-            read=read,
-            identity_cache=identity_cache,
-        )
-        name = str(payload["name"])
-        object_type = str(payload["type"])
-        identity = ObjectIdentity(
-            name=name,
-            type=object_type,
-            parent=str(scoped_name_parent.object),
-        )
-        planned = plan_object_resolution(identity, destructive_use=True)
-        args = dict(planned.readback_plan.args)  # type: ignore[union-attr]
-        scoped_query = args.get("waql")
-        if not isinstance(scoped_query, str) or not scoped_query:
-            raise OperationContractError(
-                "INVALID_IDENTITY",
-                f"{role} scoped-name identity did not produce a bounded selector.",
-            )
-        args["waql"] = f"{scoped_query} take 2"
-    else:
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} identity kind must be id, path, exact-type-name, direct-child, or scoped-name.",
-            details={"kind": kind},
-        )
-    result = read(OBJECT_GET_URI, args, {"return": list(IDENTITY_RETURN_FIELDS)})
-    rows = _rows(result)
-    if len(rows) != 1:
-        raise OperationContractError(
-            "AMBIGUOUS_IDENTITY",
-            f"{role} identity must resolve live to exactly one object.",
-            details={"role": role, "identity": dict(payload), "row_count": len(rows), "rows": rows},
-        )
-    row = rows[0]
-    object_id = row.get("id")
-    if isinstance(object_id, bool) or not isinstance(object_id, (str, int)):
-        raise OperationContractError("INVALID_READBACK", f"{role} live row must contain a canonical id.", details={"row": row})
-    if kind == "id" and not _same_identity(object_id, payload.get("value")):
-        raise OperationContractError("IDENTITY_MISMATCH", f"{role} live GUID does not match the request.", details={"row": row})
-    if kind == "path" and row.get("path") != payload.get("value"):
-        raise OperationContractError("IDENTITY_MISMATCH", f"{role} live path does not match the request.", details={"row": row})
-    if kind == "exact-type-name" and (
-        row.get("name") != payload.get("name")
-        or row.get("type") != payload.get("type")
-    ):
-        raise OperationContractError(
-            "IDENTITY_MISMATCH",
-            f"{role} live name/type does not exactly match the request.",
-            details={
-                "expected_name": payload.get("name"),
-                "expected_type": payload.get("type"),
-                "actual_name": row.get("name"),
-                "actual_type": row.get("type"),
-                "row": row,
-            },
-        )
-    if kind == "scoped-name":
-        assert scoped_name_parent is not None
-        if (
-            row.get("name") != payload.get("name")
-            or row.get("type") != payload.get("type")
-        ):
-            raise OperationContractError(
-                "IDENTITY_MISMATCH",
-                f"{role} live scoped name/type does not exactly match the request.",
-                details={
-                    "expected_name": payload.get("name"),
-                    "expected_type": payload.get("type"),
-                    "actual_name": row.get("name"),
-                    "actual_type": row.get("type"),
-                    "row": row,
-                },
-            )
-        parent_match = _direct_child_parent_relationship_matches(
-            row,
-            scoped_name_parent,
-        )
-        if parent_match is not True:
-            raise OperationContractError(
-                "IDENTITY_MISMATCH",
-                f"{role} live scoped object is not proven to be a direct child of the resolved parent.",
-                details={
-                    "expected_parent": scoped_name_parent.as_dict(),
-                    "actual_parent": row.get("parent"),
-                    "row": row,
-                },
-            )
-    if kind == "direct-child":
-        assert direct_child_type is not None and direct_child_parent is not None
-        if row.get("type") != direct_child_type:
-            raise OperationContractError(
-                "IDENTITY_MISMATCH",
-                f"{role} live direct child type does not exactly match the request.",
-                details={
-                    "expected_type": direct_child_type,
-                    "actual_type": row.get("type"),
-                    "row": row,
-                },
-            )
-        parent_match = _direct_child_parent_relationship_matches(
-            row,
-            direct_child_parent,
-        )
-        if parent_match is False:
-            raise OperationContractError(
-                "IDENTITY_MISMATCH",
-                f"{role} live object is not a direct child of the resolved parent.",
-                details={
-                    "expected_parent": direct_child_parent.as_dict(),
-                    "actual_parent": row.get("parent"),
-                    "row": row,
-                },
-            )
-    resolved = ResolvedObject(
-        identity=identity,
-        object=object_id,
-        resolution=f"live-{kind}",
-        row=row,
-    )
-    if identity_cache is not None and cache_key is not None:
-        identity_cache[cache_key] = resolved
-    return resolved
-
-
 def _mapping_sequence(value: Any, *, field: str) -> list[Mapping[str, Any]]:
     if not isinstance(value, list):
         raise OperationContractError("INVALID_ARGUMENT", f"{field} must be a JSON array.")
@@ -27920,261 +27251,6 @@ def _validate_nested_request_shape(
         for field_name in switch_assignment.ROLES:
             _validate_identity_payload_shape(arguments.get(field_name), role=field_name)
         return
-
-
-def _validate_identity_payload_shape(payload: Any, *, role: str) -> None:
-    if not isinstance(payload, Mapping):
-        raise OperationContractError("INVALID_IDENTITY", f"{role} identity must be a JSON object.")
-    kind = payload.get("kind")
-    if kind in {"id", "path"}:
-        _require_exact_keys(payload, required=("kind", "value"), context=f"{role} identity")
-        return
-    if kind == "exact-type-name":
-        _validate_exact_type_name_identity_payload(payload, role=role)
-        return
-    if kind == "direct-child":
-        _validate_direct_child_identity_payload(payload, role=role)
-        return
-    if kind == "scoped-name":
-        _validate_scoped_name_identity_payload(payload, role=role)
-        return
-    raise OperationContractError(
-        "INVALID_IDENTITY",
-        f"{role} identity kind must be id, path, exact-type-name, direct-child, or scoped-name.",
-        details={"kind": kind},
-    )
-
-
-def _validate_exact_type_name_identity_payload(
-    payload: Mapping[str, Any],
-    *,
-    role: str,
-) -> None:
-    _require_exact_keys(
-        payload,
-        required=("kind", "type", "name"),
-        context=f"{role} identity",
-    )
-    object_type = payload.get("type")
-    if (
-        not isinstance(object_type, str)
-        or not object_type
-        or object_type != object_type.strip()
-        or len(object_type) > DIRECT_CHILD_MAX_TYPE_LENGTH
-        or _EXACT_TYPE_NAME_TYPE_TOKEN.fullmatch(object_type) is None
-    ):
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} exact-type-name type must be one bounded Wwise type token.",
-            details={
-                "role": role,
-                "limit": DIRECT_CHILD_MAX_TYPE_LENGTH,
-                "accepted": _EXACT_TYPE_NAME_TYPE_TOKEN.pattern,
-            },
-        )
-    name = payload.get("name")
-    if (
-        not isinstance(name, str)
-        or not name
-        or name != name.strip()
-        or len(name) > EXACT_TYPE_NAME_MAX_NAME_LENGTH
-        or "\\" in name
-    ):
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} exact-type-name name must be one bounded exact object name.",
-            details={
-                "role": role,
-                "limit": EXACT_TYPE_NAME_MAX_NAME_LENGTH,
-            },
-        )
-    try:
-        quote_waql_literal(name)
-    except ValueError as exc:
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} exact-type-name name is outside the packaged WAQL literal boundary.",
-            details={
-                "role": role,
-                "boundary": "packaged-waql-literal-evidence",
-            },
-        ) from exc
-
-
-def _validate_scoped_name_identity_payload(
-    payload: Mapping[str, Any],
-    *,
-    role: str,
-) -> None:
-    _require_exact_keys(
-        payload,
-        required=("kind", "name", "type", "parent"),
-        context=f"{role} identity",
-    )
-    object_type = payload.get("type")
-    if (
-        not isinstance(object_type, str)
-        or not object_type
-        or object_type != object_type.strip()
-        or len(object_type) > DIRECT_CHILD_MAX_TYPE_LENGTH
-        or _EXACT_TYPE_NAME_TYPE_TOKEN.fullmatch(object_type) is None
-    ):
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} scoped-name type must be one bounded Wwise type token.",
-            details={
-                "role": role,
-                "limit": DIRECT_CHILD_MAX_TYPE_LENGTH,
-                "accepted": _EXACT_TYPE_NAME_TYPE_TOKEN.pattern,
-            },
-        )
-    name = payload.get("name")
-    if (
-        not isinstance(name, str)
-        or not name
-        or name != name.strip()
-        or len(name) > EXACT_TYPE_NAME_MAX_NAME_LENGTH
-        or "\\" in name
-    ):
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} scoped-name name must be one bounded exact object name.",
-            details={
-                "role": role,
-                "limit": EXACT_TYPE_NAME_MAX_NAME_LENGTH,
-            },
-        )
-    parent = payload.get("parent")
-    if not isinstance(parent, Mapping) or parent.get("kind") not in {"id", "path"}:
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} scoped-name parent must be an id or path identity.",
-        )
-    _require_exact_keys(
-        parent,
-        required=("kind", "value"),
-        context=f"{role}.parent identity",
-    )
-    parent_value = parent.get("value")
-    if parent.get("kind") == "id":
-        if (
-            isinstance(parent_value, bool)
-            or not isinstance(parent_value, (str, int))
-            or (
-                isinstance(parent_value, str)
-                and (
-                    not parent_value.strip()
-                    or len(parent_value) > DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH
-                )
-            )
-        ):
-            raise OperationContractError(
-                "INVALID_IDENTITY",
-                f"{role} scoped-name parent id must be a bounded non-empty string or integer.",
-                details={"limit": DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH},
-            )
-    elif (
-        not isinstance(parent_value, str)
-        or not parent_value.startswith("\\")
-        or len(parent_value) > DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH
-    ):
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} scoped-name parent path must be a bounded absolute Wwise path.",
-            details={"limit": DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH},
-        )
-    try:
-        quote_waql_literal(name)
-        quote_waql_literal(str(parent_value))
-    except ValueError as exc:
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} scoped-name identity contains an unsupported WAQL literal.",
-            details={
-                "role": role,
-                "boundary": "packaged-waql-literal-evidence",
-            },
-        ) from exc
-
-
-def _validate_direct_child_identity_payload(
-    payload: Mapping[str, Any],
-    *,
-    role: str,
-) -> None:
-    _require_exact_keys(
-        payload,
-        required=("kind", "parent", "type"),
-        context=f"{role} identity",
-    )
-    parent = payload.get("parent")
-    if not isinstance(parent, Mapping) or parent.get("kind") not in {"id", "path"}:
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} direct-child parent must be an id or path identity.",
-        )
-    _require_exact_keys(
-        parent,
-        required=("kind", "value"),
-        context=f"{role}.parent identity",
-    )
-    parent_value = parent.get("value")
-    if parent.get("kind") == "id":
-        if (
-            isinstance(parent_value, bool)
-            or not isinstance(parent_value, (str, int))
-            or (
-                isinstance(parent_value, str)
-                and (
-                    not parent_value.strip()
-                    or len(parent_value) > DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH
-                )
-            )
-        ):
-            raise OperationContractError(
-                "INVALID_IDENTITY",
-                f"{role} direct-child parent id must be a bounded non-empty string or integer.",
-                details={
-                    "limit": DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH,
-                },
-            )
-    else:
-        if (
-            not isinstance(parent_value, str)
-            or not parent_value.startswith("\\")
-            or len(parent_value) > DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH
-        ):
-            raise OperationContractError(
-                "INVALID_IDENTITY",
-                f"{role} direct-child parent path must be a bounded absolute Wwise path.",
-                details={
-                    "limit": DIRECT_CHILD_MAX_PARENT_LITERAL_LENGTH,
-                },
-            )
-    object_type = payload.get("type")
-    if (
-        not isinstance(object_type, str)
-        or not object_type
-        or object_type != object_type.strip()
-        or len(object_type) > DIRECT_CHILD_MAX_TYPE_LENGTH
-    ):
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} direct-child type must be one bounded exact Wwise type token.",
-            details={"limit": DIRECT_CHILD_MAX_TYPE_LENGTH},
-        )
-    try:
-        quote_waql_literal(str(parent_value))
-        quote_waql_literal(object_type)
-    except ValueError as exc:
-        raise OperationContractError(
-            "INVALID_IDENTITY",
-            f"{role} direct-child identity contains an unsupported WAQL literal.",
-            details={
-                "role": role,
-                "boundary": "packaged-waql-literal-evidence",
-            },
-        ) from exc
 
 
 def _canonical_import_target_paths(object_path: str, *, version: str) -> tuple[str, str]:
@@ -29014,10 +28090,6 @@ def _require_reference_clear_allowed(
             )
 
 
-def _valid_object_id(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, (str, int)) and value != ""
-
-
 def _valid_transport_id(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= 0xFFFFFFFF
 
@@ -29028,122 +28100,6 @@ def _transport_list_rows(result: Mapping[str, Any]) -> tuple[list[dict[str, Any]
         return [], False
     rows = [dict(item) for item in value]
     return rows, all(_valid_transport_id(row.get("transport")) for row in rows)
-
-
-def _observe_inner_name_scope(version, object_id, *, read):
-    """Bind the two exact 2025 Inner classes without inferring name support.
-
-    setName's generic native contract owns the attempt. Its empty result never
-    establishes an effect; the selected name and complete retained scope do.
-    """
-    if version != "2025.1":
-        return None
-    fields = [*IDENTITY_RETURN_FIELDS, "classId", "owner"]
-    batch = _bounded_multi_identity_read([object_id], fields=fields, read=read, context="Inner rename target")
-    if not batch["exact"]:
-        raise OperationContractError("INVALID_READBACK", "Inner rename requires its exact selected GUID once.")
-    selected = batch["result"]["return"][0]
-    profiles = {5636096: ("Playlist", "PlaylistObject"), 5570560: ("Metadata", "@Metadata")}
-    if selected.get("type") != "PluginInnerObject" or type(selected.get("classId")) is not int or selected["classId"] not in profiles:
-        if selected.get("name") == "":
-            raise OperationContractError("INVALID_READBACK", "Unnamed Inner rename requires its exact supported class.")
-        return None
-    from .object_lifecycle_business_contracts import object_name_native_limitations
-    for limitation in object_name_native_limitations(version):
-        if selected["classId"] == limitation["class_id"]:
-            raise OperationContractError(
-                "PLAYLIST_SLOT_RENAME_NATIVE_BOUNDARY",
-                "PlaylistSlot intrinsic-name changes are blocked in this version lane: representative Console 2025.1.7.9143 returned 'Can't rename this object.'; other hosts and builds remain unobserved. Leave the name unchanged; do not retry or substitute another mutation API. Existing notes, reference and List outcomes retain their own contracts.",
-                details={"operation": "object.setName", "object_id": object_id, "native_boundary": limitation},
-            )
-    from .documented_list_fields import resolve_live_list_evidence, observe_list_binding, owned_inner_identity
-    collection, reference = profiles[selected["classId"]]
-    owner_id = _reference_identity(selected.get("owner"))
-    if not isinstance(owner_id, str) or not _PLUGIN_GUID.fullmatch(owner_id):
-        raise OperationContractError("INVALID_READBACK", "Inner rename requires an exact owner GUID.")
-    try:
-        evidence = resolve_live_list_evidence(version, owner_id, collection, read=read)
-        if owned_inner_identity(evidence, selected["classId"]) is None:
-            raise ValueError("Inner rename owner/List does not match its pinned exact class")
-        guard = observe_list_binding(evidence, read=read)
-        members = [row for row in guard["members"] if _same_identity(row["id"], object_id)]
-        if len(members) != 1 or members[0] != selected:
-            raise ValueError("Inner rename selected GUID differs from its complete owner List")
-        refs = _bounded_multi_identity_read([row["id"] for row in guard["members"]], fields=("id", reference),
-            read=read, context="Inner rename retained references")
-        if not refs["exact"]:
-            raise ValueError("Inner rename needs every member reference once")
-        targets = []
-        for member in guard["members"]:
-            row, = refs["rows_by_key"][_identity_key(member["id"])]
-            value = row.get(reference)
-            # R89 source-certified local Metadata singleton. Keep raw evidence.
-            if reference == "@Metadata" and isinstance(value, list) and len(value) == 1:
-                value = value[0]
-            target_id = _reference_identity(value)
-            if not isinstance(target_id, str) or not _PLUGIN_GUID.fullmatch(target_id):
-                raise ValueError("Inner rename needs each required reference's exact GUID")
-            targets.append(target_id)
-        retained = _bounded_multi_identity_read([owner_id, *targets], fields=fields, read=read,
-            context="Inner rename retained owner and targets")
-        if not retained["exact"]:
-            raise ValueError("Inner rename needs its exact owner and targets once")
-        return {"version": version, "object_id": object_id, "list_guard": guard,
-            "references": [refs["rows_by_key"][_identity_key(row["id"])][0] for row in guard["members"]],
-            "retained_objects": [retained["rows_by_key"][_identity_key(identity)][0]
-                for identity in retained["args"]["from"]["id"]]}
-    except (ValueError, TypeError, KeyError) as exc:
-        raise OperationContractError("INVALID_READBACK", str(exc)) from exc
-
-
-def _inner_name_scope_assertion(proof, *, read, after_write):
-    before = proof["before"]
-    expected = deepcopy(before)
-    if after_write:
-        for row in expected["list_guard"]["members"]:
-            if _same_identity(row["id"], before["object_id"]):
-                row["name"] = proof["expected_name"]
-    try:
-        actual = _observe_inner_name_scope(before["version"], before["object_id"], read=read)
-        passed = actual == expected
-    except (OperationContractError, ValueError, TypeError, KeyError) as exc:
-        actual, passed = {"error": str(exc)}, False
-    return {"name": "Inner rename exact class, owner, ordered peers, display path and references remain bound",
-        "passed": passed, "evidence": {"expected": expected, "actual": actual}}
-
-
-def _reject_non_intrinsic_object_name_operation(
-    target: ResolvedObject,
-    *,
-    operation: str,
-    version: str,
-) -> None:
-    """Fail when rename or collision proof needs a mutable intrinsic name."""
-
-    object_type = target.row.get("type")
-    from .object_capabilities import display_identity_requires_name_boundary
-    if display_identity_requires_name_boundary(version=version, object_type=object_type,
-            name=target.row.get("name"), path=target.row.get("path")):
-        raise OperationContractError("DISPLAY_IDENTITY_NAME_BOUNDARY",
-            f"{operation} requires name/topology authority not established by exact display-identity admission.")
-    semantics = (
-        object_identity_semantics(object_type)
-        if isinstance(object_type, str)
-        else None
-    )
-    if semantics is not None and not semantics.mutable_intrinsic_name:
-        raise OperationContractError(
-            "DERIVED_OBJECT_NAME_BOUNDARY",
-            f"{operation} cannot target {object_type} because that Wwise object type has no mutable intrinsic name.",
-            details={
-                "operation": operation,
-                "object_id": target.object,
-                "object_type": object_type,
-                "name_mode": semantics.name_mode,
-                "display_identity_source": semantics.display_identity_source,
-                "path": target.row.get("path"),
-            },
-        )
 
 
 def _reject_protected_delete(target: ResolvedObject) -> None:
@@ -29322,72 +28278,10 @@ def _execution_result_id(result: Mapping[str, Any]) -> Any:
     return None
 
 
-def _require_exact_keys(
-    payload: Mapping[str, Any],
-    *,
-    required: Sequence[str],
-    optional: Sequence[str] = (),
-    context: str,
-) -> None:
-    actual = set(payload)
-    required_set = set(required)
-    allowed = required_set | set(optional)
-    missing = sorted(required_set - actual)
-    unknown = sorted(actual - allowed)
-    if missing or unknown:
-        raise OperationContractError(
-            "INVALID_REQUEST",
-            f"{context} fields do not match the closed JSON contract.",
-            details={"missing_fields": missing, "unknown_fields": unknown, "allowed_fields": sorted(allowed)},
-        )
-
-
 def _non_empty_string(value: Any, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise OperationContractError("INVALID_ARGUMENT", f"{field} must be a non-empty string.")
     return value
-
-
-def _direct_child_parent_relationship_matches(
-    child_row: Mapping[str, Any],
-    parent: ResolvedObject,
-) -> bool | None:
-    """Prove a direct-child row's parent when canonical readback permits it."""
-
-    actual = child_row.get("parent")
-    if isinstance(actual, Mapping):
-        checked = False
-        for field_name, expected in (
-            ("id", parent.object),
-            ("path", parent.row.get("path")),
-        ):
-            value = actual.get(field_name)
-            if value is None or expected is None:
-                continue
-            checked = True
-            if not _same_identity(value, expected):
-                return False
-        if checked:
-            return True
-    elif isinstance(actual, (str, int)) and not isinstance(actual, bool):
-        expected_values = (
-            parent.object,
-            parent.row.get("id"),
-            parent.row.get("path"),
-        )
-        return any(
-            expected is not None and _same_identity(actual, expected)
-            for expected in expected_values
-        )
-
-    child_path = child_row.get("path")
-    parent_path = parent.row.get("path")
-    if isinstance(child_path, str) and isinstance(parent_path, str):
-        separator = "" if parent_path.endswith("\\") else "\\"
-        relative = child_path.removeprefix(f"{parent_path}{separator}")
-        if relative != child_path:
-            return bool(relative) and "\\" not in relative
-    return None
 
 
 def _stored_reference_clear_observation(field_name: str) -> dict[str, str]:

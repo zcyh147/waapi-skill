@@ -277,7 +277,8 @@ def revalidate(record, read, *, languages=None, owner=False, before_source=False
                 or any(type(row.get('@' + k)) is not bool if isinstance(v, bool) else False for k, v in properties.items())
                 or any(row.get('@' + k) != v for k, v in properties.items())):
             fail('Verified Voice identity or declared fields changed before Source completion.')
-        from .operation_registry import _reference_requirement_matches, _native_snapshot_equal, _PLUGIN_GUID
+        from .operation_object_reads import _PLUGIN_GUID
+        from .operation_registry import _native_snapshot_equal, _reference_requirement_matches
         actual_refs = {}
         for name, expected in refs.items():
             actual = row.get('@' + name)

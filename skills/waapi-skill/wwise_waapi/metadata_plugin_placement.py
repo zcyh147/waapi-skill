@@ -56,7 +56,8 @@ def direct_metadata_list_authority(evidence):
 
 
 def _observe_direct_metadata(version, target_id, target_type, source, *, read):
-    from .operation_registry import _read_object_list_rows_with_evidence, _ordinary_object_type_matches
+    from .operation_object_reads import _ordinary_object_type_matches
+    from .operation_registry import _read_object_list_rows_with_evidence
     from .builders.metadata import parse_get_types_result
     owner_rows = [row for row in load_catalog(version)["classes"] if row["class_id"] == source["scope"]["class_id"]]
     if (len(owner_rows) != 1 or not _ordinary_object_type_matches(target_type, {"canonical_type": owner_rows[0]["name"]})
@@ -108,7 +109,7 @@ def observe_metadata_placement(version, target_id, target_type, *, read):
     if version in DIRECT_METADATA_VERSIONS:
         return _observe_direct_metadata(version, target_id, target_type, source, read=read)
     owner_class = source["scope"]["class_id"]
-    from .operation_registry import _ordinary_object_type_matches
+    from .operation_object_reads import _ordinary_object_type_matches
     if not _ordinary_object_type_matches(target_type, {"canonical_type": METADATA_INNER_OWNERS.get(owner_class)}):
         raise ValueError("Metadata placement requires its exact source-certified audio owner class")
     inner = owned_inner_identity(source, 5570560)
