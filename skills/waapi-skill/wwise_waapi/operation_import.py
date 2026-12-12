@@ -23,6 +23,20 @@ from typing import Any, Callable, Mapping, Sequence
 from .host_paths import HostPathError, localize_waapi_host_path, parse_absolute_host_path, parse_relative_host_path
 
 
+_AUDIO_FILE_BASE64_VERBATIM_CONTRACT: Mapping[str, Any] = {
+    "contract": "waapi-skill.audio-file-base64-verbatim/v1",
+    "opaque_segment": "characters_after_first_vertical_bar",
+    "caller_provided_complete_value": "copy_character_for_character",
+    "forbidden_transformations": [
+        "reconstruct",
+        "re-encode",
+        "repair",
+        "truncate",
+        "splice",
+    ],
+    "on_unreliable_preservation": "stop_before_preview",
+}
+
 AUDIO_IMPORT_PLAN_CONTRACT = "waapi-skill.audio-import-plan/v1"
 TAB_IMPORT_PLAN_CONTRACT = "waapi-skill.tab-import-plan/v1"
 SUPPORTED_WWISE_VERSIONS = ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1")
