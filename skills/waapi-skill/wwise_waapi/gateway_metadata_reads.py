@@ -56,6 +56,7 @@ class GatewayMetadataReads:
         live_info: Mapping[str, Any],
         project: Mapping[str, Any] | None,
         state_dir: Path | None,
+        preparing_operation: bool = False,
     ) -> Callable[
         [str, Mapping[str, Any], Mapping[str, Any]],
         Mapping[str, Any],
@@ -65,9 +66,9 @@ class GatewayMetadataReads:
         The cache is never an authority for dynamic values.  Its identity binds the
         endpoint, Wwise build/schema/session/process, project, and packaged
         object-type catalog digest.  If any identity fact is unavailable, the
-        gateway safely retains the uncached read path.  This wrapper is shared by
-        read-only metadata discovery and mutation preview so a discovery result can
-        be reused without weakening preview's live validation.
+        gateway safely retains the uncached read path. Discovery may reuse durable
+        class and GUID entries. Each Draft check and Preview starts an independent
+        cache, so a discovery or earlier design cannot authorize a later change.
         """
 
         if project is None or not isinstance(state_dir, Path) or not state_dir.is_absolute():
@@ -87,9 +88,7 @@ class GatewayMetadataReads:
         ):
             return read_call
         try:
-            durable_cache: DurableMetadataCache | None = DurableMetadataCache(
-                state_dir=state_dir,
-            )
+            durable_cache = None if preparing_operation else DurableMetadataCache(state_dir=state_dir)
         except MetadataCacheError:
             durable_cache = None
         preview_cache = SessionMetadataCache()
@@ -104,7 +103,7 @@ class GatewayMetadataReads:
                 return read_call(uri, args, options)
             hot_cache = (
                 self.session_cache
-                if lookup.durable_safe
+                if not preparing_operation and lookup.durable_safe
                 else preview_cache
             )
             cached = hot_cache.get(identity, lookup)

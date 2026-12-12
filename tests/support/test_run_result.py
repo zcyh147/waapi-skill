@@ -37,9 +37,10 @@ class BatchResult:
     @pytest.hookimpl(hookwrapper=True, tryfirst=True)
     def pytest_sessionfinish(self, session, exitstatus):
         yield
-        self.persist(terminal=True, exit_code=int(session.exitstatus))
+        self.persist(terminal=True, exit_code=int(session.exitstatus),
+                     selection_refused=getattr(session.config, 'waapi_selection_refused', False))
 
-    def persist(self, *, terminal, exit_code=None):
+    def persist(self, *, terminal, exit_code=None, selection_refused=False):
         outcomes = []
         for node in self.nodes:
             phases = self.phases.get(node, {})
@@ -49,6 +50,7 @@ class BatchResult:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         temporary = self.path.with_suffix('.pending')
         temporary.write_text(json.dumps({'terminal': terminal, 'exit_code': exit_code,
+            **({'selection_refused': True} if selection_refused else {}),
             'node_outcomes': outcomes, 'phase_reports': self.phases,
             'duplicates_removed': self.duplicates_removed, 'failures': self.failures,
             'batch_context': self.context}) + '\n', encoding='utf-8')

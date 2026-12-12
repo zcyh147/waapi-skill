@@ -839,7 +839,7 @@ def _runtime_files(root: Path, version: str) -> tuple[str, ...]:
         sorted(
             path.relative_to(root).as_posix()
             for path in scripts_root.glob("*.py")
-            if path.is_file() and path.name in {"gateway.py", "run.py"}
+            if path.is_file() and path.name in {"gateway.py", "run.py", "config.py", "setup_environment.py"}
         )
     )
     versioned = (

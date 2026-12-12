@@ -32,6 +32,13 @@ def load_gateway_config(env: Mapping[str, str]) -> ResolvedSkillConfig:
         raise GatewayInputError(f"Public WAAPI Skill config is invalid: {exc}") from exc
 
 
+def require_supported_version(version: str | None) -> None:
+    if version is not None and version not in SUPPORTED_WWISE_VERSION_KEYS:
+        raise GatewayInputError(
+            "Choose --version/--wwise-version from " + ", ".join(SUPPORTED_WWISE_VERSION_KEYS) + "."
+        )
+
+
 def resolve_operation_schema_version(
     args: argparse.Namespace,
     *,
@@ -46,26 +53,18 @@ def resolve_operation_schema_version(
     """
 
     config = load_gateway_config(env).config
-    version = args.version or config.wwise_version
-    if version is None:
-        return None
-    if version not in SUPPORTED_WWISE_VERSION_KEYS:
-        raise GatewayInputError(
-            f"Unsupported Wwise version {version!r}; supported versions: "
-            f"{', '.join(SUPPORTED_WWISE_VERSION_KEYS)}"
-        )
-    return str(version)
+    version = args.version if args.version is not None else config.wwise_version
+    require_supported_version(version)
+    return version
 
 
 def resolve_catalog_versions(args: argparse.Namespace, *, env: Mapping[str, str]) -> tuple[str, ...]:
+    require_supported_version(args.version)
     if bool(getattr(args, "all_versions", False)):
         return tuple(SUPPORTED_WWISE_VERSION_KEYS)
     config = load_gateway_config(env).config
     version = args.version or config.wwise_version or "2022.1"
-    if version not in SUPPORTED_WWISE_VERSION_KEYS:
-        raise GatewayInputError(
-            f"Unsupported Wwise version {version!r}; supported versions: {', '.join(SUPPORTED_WWISE_VERSION_KEYS)}"
-        )
+    require_supported_version(version)
     return (str(version),)
 
 
@@ -192,7 +191,7 @@ def parse_config_set_changes(args: argparse.Namespace) -> dict[str, Any]:
         try:
             changes["waapi_port"] = int(args.waapi_port)
         except (TypeError, ValueError) as exc:
-            raise GatewayInputError(f"waapi_port must be an integer, got {args.waapi_port!r}") from exc
+            raise GatewayInputError("waapi_port must be an integer") from exc
     elif args.clear_waapi_port:
         changes["waapi_port"] = None
     if args.project_modification_policy is not None:

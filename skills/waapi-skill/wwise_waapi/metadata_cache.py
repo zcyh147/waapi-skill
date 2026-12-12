@@ -256,9 +256,9 @@ class MetadataCacheLookup:
         Object-scoped calls addressed by a mutable name/path can change after
         replacement during the same Authoring session, so those stay in one
         wrapper's memory layer.  A canonical GUID binds one immutable object
-        type within the exact live-session/project identity and is safe to
-        share with a later preview.  Type and class-scoped metadata are also
-        safe to persist.
+        type within the exact live-session/project identity and can be shared
+        across discovery requests, as can type and class metadata. Operation
+        preparation always starts with a fresh cache.
         """
 
         return (

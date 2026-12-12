@@ -364,7 +364,8 @@ def guard(
     )
     passed = passed and roles_unchanged
     expose_readbacks = (
-        api in LAYOUT_MUTATION_URIS
+        not roles_unchanged
+        or api in LAYOUT_MUTATION_URIS
         or arguments.get("source_control_binding") is not None
         or arguments.get("history_binding") is not None
         or source_guard is not None
@@ -392,7 +393,9 @@ def _guard_roles(*, prepared, roles, source_guard, call_args, read_call: ReadCal
         context="Prepared waapi.call business role validation",
         assertion_name="waapi.call resolved role GUID batch is exact",
     )
-    passed = role_batch["exact"]
+    if not role_batch["exact"]:
+        return False
+    passed = True
     for role, object_id, expected_row in role_snapshots:
         rows = role_batch["rows_by_key"].get(_identity_key(object_id), [])
         role_passed = len(rows) == 1

@@ -13,6 +13,33 @@ from .gateway_contracts import (
 from .recovery import PREWRITE_GUARD_REJECTION
 
 
+def _failure_indicators(payload: Mapping[str, Any]) -> dict[str, Any]:
+    """Retain only fixed facts from the failed envelope, never exception text."""
+    facts: dict[str, Any] = {}
+    for row in (payload, payload.get("call"), payload.get("dispatch_result")):
+        if not isinstance(row, Mapping):
+            continue
+        if row.get("error_code") == "TIMEOUT":
+            facts["original_error_code"] = "TIMEOUT"
+        details = row.get("details")
+        if isinstance(details, Mapping):
+            if details.get("cleanup_failure") is not None:
+                facts["cleanup_failure"] = True
+            if details.get("cleanup_pending") is True:
+                facts["cleanup_pending"] = True
+        for key in ("cleanup", "transport_cleanup"):
+            cleanup = row.get(key)
+            status = cleanup.get("status") if isinstance(cleanup, Mapping) else cleanup
+            if status in ("cleanup_failed", "failed", "unsubscribe_failed"):
+                facts["cleanup_failure"] = True
+            if status in ("pending", "cleanup_unproven", "unknown"):
+                facts["cleanup_pending"] = True
+    recovery = payload.get("recovery")
+    if isinstance(recovery, Mapping) and recovery.get("stage") == "unknown_write_outcome":
+        facts["project_write_outcome"] = "unknown"
+    return facts
+
+
 def constrain_live_gateway_result(
     exit_code: int,
     payload: dict[str, Any],
@@ -34,6 +61,7 @@ def constrain_live_gateway_result(
         "provenance": GATEWAY_RESULT_CEILING_PROVENANCE,
         "original_ok": payload.get("ok") is True,
         "original_status": bounded_gateway_label(payload.get("status"), 80),
+        **_failure_indicators(payload),
     }
     if probe == "too_large":
         details.update(

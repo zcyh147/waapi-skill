@@ -66,11 +66,11 @@ def read_batch(
     return role_batch
 
 
-def guard(roles, *, pre_state, read_call: ReadCall, assertions, readbacks) -> None:
-    """Compare each named role against its own stored fields, even for shared GUIDs."""
+def guard(roles, *, pre_state, read_call: ReadCall, assertions, readbacks) -> bool:
+    """Only an exact batch permits per-role comparisons and dependent checks."""
     role_snapshots = snapshots(roles)
     if not role_snapshots:
-        return
+        return True
     check_class = isinstance(pre_state, Mapping) and "source_transfer_parent_guard" in pre_state
     short_id_roles = {str(role) for role, snapshot in roles.items() if snapshot.get("resolution") == "live-short-id"}
     role_fields = list(IDENTITY_RETURN_FIELDS)
@@ -83,6 +83,8 @@ def guard(roles, *, pre_state, read_call: ReadCall, assertions, readbacks) -> No
         readbacks=readbacks, context="Prepared role validation",
         assertion_name="resolved role GUID batch is exact",
     )
+    if not role_batch["exact"]:
+        return False
 
     for role, object_id, expected_row in role_snapshots:
         rows = role_batch["rows_by_key"].get(_identity_key(object_id), [])
@@ -116,3 +118,4 @@ def guard(roles, *, pre_state, read_call: ReadCall, assertions, readbacks) -> No
                     "evidence": {"expected": expected, "actual": observed},
                 }
             )
+    return True

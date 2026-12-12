@@ -37,7 +37,25 @@ def environment_python(venv_dir: Path) -> Path:
 
 
 def interpreter_is_usable(python: Path) -> bool:
-    return python.is_file() and os.access(python, os.X_OK)
+    return python.is_file() and python.stat().st_size > 0 and os.access(python, os.X_OK)
+
+
+def environment_interpreter_is_usable(venv_dir: Path) -> bool:
+    """Without a local pyvenv.cfg an executable link can run base Python."""
+    python = environment_python(venv_dir)
+    cfg = venv_dir / "pyvenv.cfg"
+    try:
+        if (python.parent.resolve() != python.parent or not interpreter_is_usable(python)
+                or not cfg.is_file() or cfg.resolve() != cfg or cfg.stat().st_nlink != 1):
+            return False
+        for line in cfg.read_text(encoding="utf-8").splitlines():
+            key, separator, value = line.partition("=")
+            if separator and key.strip() == "home":
+                home = Path(value.strip())
+                return home.is_absolute() and home.is_dir()
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return False
 
 
 def environment_ready_marker_contents(skill_dir: Path) -> str:
@@ -62,7 +80,7 @@ def environment_is_ready(venv_dir: Path, skill_dir: Path) -> bool:
     marker = Path(venv_dir) / ENVIRONMENT_READY_MARKER_NAME
     try:
         return (
-            interpreter_is_usable(environment_python(venv_dir))
+            environment_interpreter_is_usable(venv_dir)
             and not marker.is_symlink()
             and marker.is_file()
             and marker.read_text(encoding="utf-8")

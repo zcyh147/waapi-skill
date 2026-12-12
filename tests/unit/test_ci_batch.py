@@ -110,6 +110,26 @@ def test_named_budget_rejects_new_expanded_case_in_linked_batch(checkout, tmp_pa
     assert result.returncode == 2 and '11' in result.stderr
 
 
+def test_batch_budget_refusal_allows_narrowed_previous_selection(checkout, tmp_path):
+    with (checkout / '.gitignore').open('a') as stream:
+        stream.write('\n/started\n')
+    node = _parameter_cases(checkout)
+    root = tmp_path / 'excess'
+    result = run_batch(checkout, root, [group('cases', [node])])
+    assert result.returncode == 2 and not (checkout / 'started').exists()
+    prior = root / 'summary.json'
+    row, = json.loads(prior.read_bytes())['groups']
+    assert row['outcome'] == 'BLOCKED' and row['execution_state'] == 'NOT_STARTED'
+    assert not row['executed'] and not row['result']
+    selection = Path(row['selection_failure']['artifact'])
+    proof = selection.read_bytes()
+    assert json.loads(proof)['phase_reports'] == {}
+    retry = run_batch(checkout, tmp_path / 'retry', [group('cases', [node + '[10]'])],
+                      previous=str(prior))
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert (checkout / 'started').exists() and selection.read_bytes() == proof
+
+
 def test_targeted_interruption_and_timeout_stop_for_initiative_review(checkout, capsys):
     from ci.test_driver import TestDriver, TestRequest
 
@@ -237,6 +257,27 @@ def test_public_batch_keeps_independent_outcomes_and_deduplicates(checkout, tmp_
     receipt = json.loads((root / 'groups/cases/result.json').read_bytes())
     assert receipt['terminal'] is True and receipt['duplicates_removed'] == 1
     assert 'ordinary case failure' in result.stdout
+
+
+def test_batch_requires_each_selector_after_marker_filter(checkout, tmp_path):
+    node = _parameter_cases(checkout, count=1)
+    with (checkout / 'tests/unit/test_cases.py').open('a') as stream:
+        stream.write('@pytest.mark.live\ndef test_live(): pass\n')
+    result = run_batch(checkout, tmp_path / 'filtered', [group('cases', [
+        node.replace('test_many', 'test_first'), node.replace('test_many', 'test_live')])])
+    assert not (checkout / 'started').exists(), result.stdout + result.stderr
+    assert result.returncode == 2 and 'selector' in result.stderr
+
+
+def test_batch_rejects_smaller_expansion_after_union_probe(checkout, tmp_path):
+    node = _parameter_cases(checkout, count=2)
+    case = checkout / 'tests/unit/test_cases.py'
+    case.write_text('import sys\n' + case.read_text().replace(
+        'range(2)', 'range(2 if "--collect-only" in sys.argv else 1)'))
+    result = run_batch(checkout, tmp_path / 'shrink', [group('many', [node]),
+        group('other', [node.replace('test_many', 'test_first')])])
+    assert not (checkout / 'started').exists(), result.stdout + result.stderr
+    assert result.returncode == 2 and 'selection changed' in result.stderr
 
 
 def test_batch_checks_the_expanded_union_before_any_group_starts(checkout, tmp_path):

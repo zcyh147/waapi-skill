@@ -26,17 +26,14 @@ from .gateway_config import (
     selected_connection_binding,
 )
 from .gateway_connection import attest_draft_live_connection
-from .gateway_errors import GatewayInputError, GatewayResultShapeError, require_mapping
+from .gateway_errors import GatewayInputError, require_mapping
 from .gateway_project_guard import gateway_history_resolver, transaction_project_guard_spec
 from .gateway_reads import current_project, transaction_read_call
-from .gateway_response import dispatch_call_summary
 from .gateway_source_copy_context import source_copy_preview_context
-from .gateway_transaction_evidence import transaction_agent_result, transaction_cleanup_payload
 from .gateway_transaction_limits import transaction_verify_terminal_budget
 from .gateway_transaction_policy import sealed_read_transaction_contract
-from .gateway_transaction_preview_authority import advance_preview, preview_continuation
+from .gateway_transaction_preview_authority import advance_preview, preview_receipt
 from .gateway_transaction_replay import _resume_reserved_transaction_preview
-from .gateway_transaction_review import transaction_show_summary
 from .gateway_transport import GatewayConnection
 from .metadata_discovery import ReadCall
 from .operation_drafts import (
@@ -226,6 +223,7 @@ def create_transaction_preview(
     )
     read_call = metadata_cached_read_call(
         read_call,
+        preparing_operation=True,
         connection=connection,
         version=detected_version,
         live_info=live_info,
@@ -314,7 +312,7 @@ def create_transaction_preview(
         or new_transaction_id()
     )
     try:
-        created = store.create_preview(transaction_id, artifact)
+        store.create_preview(transaction_id, artifact)
     except PreviewAlreadyExists:
         if reserved_transaction_id is None:
             raise
@@ -339,56 +337,8 @@ def create_transaction_preview(
         )
     desired_state = TransactionState(decision.preview_state(apply=args.apply, policy=current_policy))
     transaction = advance_preview(store, transaction_id, desired_state)
-    authorization, next_command = preview_continuation(
-        transaction_id, desired_state=desired_state, decision=decision,
-        policy=current_policy, continuation_state_dir=args.state_dir,
+    return preview_receipt(
+        store=store, record=transaction, artifact=artifact, decision=decision,
+        policy=current_policy, apply=bool(args.apply), continuation_state_dir=args.state_dir,
+        common=common, project_call=project_call,
     )
-    status = desired_state.value
-    cleanup = transaction_cleanup_payload(prepared, phase="preview")
-    try:
-        review = transaction_show_summary(
-            artifact,
-            store.read_events(transaction_id),
-            state_dir=store.state_dir,
-        )
-    except GatewayResultShapeError as exc:
-        exc.details.update(
-            {
-                "transaction_id": transaction_id,
-                "state": transaction.state.value,
-                "artifact_hash": created.artifact_hash,
-            }
-        )
-        raise
-    project_call_summary = (
-        dispatch_call_summary(project_call)
-        if isinstance(project_call, Mapping)
-        else None
-    )
-    agent_result = transaction_agent_result(
-        request=require_mapping(artifact.get("request"), "transaction request"),
-        transaction_id=transaction_id,
-        artifact_hash=created.artifact_hash,
-        state=transaction.state.value,
-        executed=False,
-        authorization=authorization,
-        cleanup=cleanup,
-        next_command=next_command,
-    )
-    return {
-        "ok": True,
-        "status": status,
-        **common,
-        "transaction_id": transaction_id,
-        "state": transaction.state.value,
-        "artifact_hash": created.artifact_hash,
-        **review,
-        "project_call": project_call_summary,
-        "executed": False,
-        "verified": False,
-        "change_requested": bool(args.apply),
-        "authorization": authorization,
-        "cleanup": cleanup,
-        "next_command": next_command,
-        "agent_result": agent_result,
-    }

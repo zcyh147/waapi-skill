@@ -2604,6 +2604,13 @@ def _execute_gateway_unconstrained(
     args = argparse.Namespace()
     try:
         parser.parse_args(original_argv, namespace=args)
+        if _CLI_ENTRY.get():
+            try:
+                gateway_config.require_supported_version(args.version)
+                if args.command == "config-set":
+                    gateway_config.require_supported_version(args.wwise_version)
+            except GatewayInputError as exc:
+                raise _ArgumentRejection(str(exc)) from exc
     except _ArgumentRejection as rejection:
         return 2, rejection.payload(parser, args)
     source_env = dict(os.environ if env is None else env)

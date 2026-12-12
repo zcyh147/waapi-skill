@@ -236,7 +236,21 @@ def dispatch_status(reference, group, before):
             or any(v not in {'NOT_STARTED', 'STARTED'} for v in state['groups'].values())
             or group not in saved['groups']):
         raise BatchError('Saved dispatch intent differs from its planned source/scope')
+    if proof := state.get('selection_failures', {}).get(group['id']):
+        read_descriptor(proof)
     return state['groups'][group['id']]
+
+
+def selection_refusal(path, context):
+    try:
+        report = read_json(path)
+        if (report.get('selection_refused') is True and report.get('terminal') is True
+                and report.get('exit_code') == 4 and report.get('phase_reports') == {}
+                and report.get('batch_context') == context):
+            return descriptor(path.rename(path.with_name('selection-failure.json')))
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
 
 
 def validate_not_started(prior, before, original_root):
@@ -672,7 +686,11 @@ def execute_batch(driver, plan, root):
                 code = 130
         finally:
             driver.environment = previous
-        unstarted = group['mode'] == 'nonlive' and driver.budget_blocked
+        refusal = (selection_refusal(result_path, context_reference)
+                   if group['mode'] == 'nonlive' and code == 4 else None)
+        if refusal:
+            dispatch.setdefault('selection_failures', {})[group['id']] = refusal
+        unstarted = group['mode'] == 'nonlive' and (driver.budget_blocked or bool(refusal))
         if unstarted:
             dispatch['groups'][group['id']] = 'NOT_STARTED'
             write_json(root / 'dispatch.json', dispatch)
@@ -687,7 +705,9 @@ def execute_batch(driver, plan, root):
             layer = 'framework' if stopped else 'case' if code else None
         except (OSError, ValueError, KeyError, TypeError) as exc:
             outcomes, stopped, layer, error = [], True, 'framework', str(exc)
-            if unstarted:
+            if refusal:
+                layer, error = 'selection', 'Targeted collection refused before setup'
+            elif unstarted:
                 layer, error = 'budget', 'Test budget blocked dispatch'
         native_reference = None
         if group['mode'] != 'nonlive' and not stopped:
@@ -710,6 +730,7 @@ def execute_batch(driver, plan, root):
             merged.update({r['nodeid']: r for r in outcomes})
             outcomes = list(merged.values())
         row = {'id': group['id'], 'node_outcomes': outcomes,
+            **({'selection_failure': refusal} if refusal else {}),
             'spec': group, 'executed': not unstarted, 'selection': nodes,
             'outcome': state, 'failure_layer': layer, 'error': error,
             'failures': result.get('failures', []) if result_path.is_file() else [],

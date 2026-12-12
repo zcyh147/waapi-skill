@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from math import isfinite
 from typing import Any
 
 from .draft_authorization import transaction_capability
@@ -13,7 +14,7 @@ _TARGET = {"id", "name", "type", "path"}
 _EXPECTED = {
     "kind", "expected_name", "expected_notes", "expected_value", "expected_parent",
     "field", "platform", "expected_target_id", "expected_clear", "expected_count", "expected_type", "expected_path",
-    "expected_reference", "expected_platform", "object_id",
+    "expected_reference", "expected_platform", "object_id", "expected_minimum", "expected_maximum",
 }
 _MAX_TARGETS = 8
 _MAX_TEXT = 512
@@ -23,7 +24,8 @@ def _fields(row: Mapping[str, Any], allowed: set[str]) -> dict[str, Any]:
     return {
         key: value for key, value in row.items()
         if key in allowed and (
-            type(value) in (bool, float, int)
+            type(value) in (bool, int)
+            or type(value) is float and isfinite(value)
             or isinstance(value, str) and len(value) <= _MAX_TEXT
         )
     }

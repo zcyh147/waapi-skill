@@ -53,6 +53,12 @@ _GATEWAY_GLOBAL_OPTIONS_WITH_VALUES = frozenset(
 )
 
 
+def _runner_version(value: str) -> str:
+    if value not in SUPPORTED_WWISE_VERSIONS:
+        raise argparse.ArgumentTypeError("Choose a supported Wwise version from " + ", ".join(SUPPORTED_WWISE_VERSIONS))
+    return value
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="run.py",
@@ -63,6 +69,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--version",
         "--wwise-version",
         dest="gateway_versions",
+        type=_runner_version,
         action="append",
         choices=SUPPORTED_WWISE_VERSIONS,
         default=[],

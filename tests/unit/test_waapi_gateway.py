@@ -1135,6 +1135,15 @@ def test_cli_rejects_unknown_option_without_echoing_transaction_input(offline_ga
     )
 
 
+def test_cli_redacts_invalid_version_even_for_all_versions(offline_gateway_cli, capsys):
+    for argv in (["--version", "private-version", "operation-schema", "object.setName"],
+                 ["--wwise-version=private-version", "query-schema", "--all-versions"],
+                 ["config-set", "--wwise-version", "private-version"]):
+        payload = _cli_rejection(argv, capsys)
+        assert "private-version" not in json.dumps(payload)
+        assert "2021.1" in payload["message"] and "2025.1" in payload["message"]
+
+
 def test_cli_identifies_invalid_choice_with_allowed_values(offline_gateway_cli, capsys):
     payload = _cli_rejection(["capabilities", "--item-type=private-value"], capsys)
     assert "private" not in json.dumps(payload)
@@ -2859,6 +2868,7 @@ def test_query_object_success_projection_preserves_terminal_agent_result_exactly
 
 def test_query_object_cleanup_failure_keeps_complete_success_evidence(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class DisconnectFailureClient(FakeClient):
         def disconnect(self) -> None:
@@ -2885,6 +2895,17 @@ def test_query_object_cleanup_failure_keeps_complete_success_evidence(
         "error_code": "RuntimeError",
         "message": "disconnect failed after query",
     }
+    monkeypatch.setattr(waapi_gateway, "MAX_GATEWAY_RESULT_JSON_BYTES", 2048)
+    client.errors["ak.wwise.core.object.get"] = TimeoutError("private details" * 200)
+    code, bounded = waapi_gateway.execute_gateway(
+        ["query-object", "--kind", "all-sounds", "--max-results", "1"],
+        env=gateway_env(tmp_path), client_factory=lambda _: client,
+    )
+    assert code == 2 and bounded["error_code"] == "RESULT_TOO_LARGE", bounded
+    assert bounded["details"]["original_error_code"] == "TIMEOUT"
+    assert bounded["details"]["cleanup_failure"] is True
+    assert len(json.dumps(bounded, ensure_ascii=False, indent=2).encode()) < 2048
+    assert "private details" not in json.dumps(bounded) and "disconnect failed" not in json.dumps(bounded)
 
 
 def test_query_schema_returns_five_version_closed_contract_without_connecting(
