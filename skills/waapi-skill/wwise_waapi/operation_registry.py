@@ -55,6 +55,7 @@ from . import (
     operation_lua,
     operation_project_files,
     operation_replay_guard,
+    operation_source_control,
     operation_tone,
     operation_ui_capture,
     operation_ui_command_workflow,
@@ -2333,27 +2334,13 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             verification = {"kind": "history-scoped-effect" if history["source_receipt"] is not None else "history-result-schema-only", "uri": api, "version": request.version,
                 "history_binding": dict(history)}
         if arguments.get("provider_profile_binding") is not None:
-            from .source_control_profiles import check_profile
-            try:
-                check_profile(arguments["provider_profile_binding"])
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", str(exc)) from exc
-            metadata["provider_profile_binding"] = dict(arguments["provider_profile_binding"])
-            verification = {"kind": "source-control-provider-protected", "uri": api, "version": request.version}
+            verification = operation_source_control.prepare_provider(
+                api=api, request=request, arguments=arguments, metadata=metadata,
+            )
         if arguments.get("source_control_binding") is not None:
-            from .source_control_object_files import observe_object_file_binding
-            try:
-                observed = observe_object_file_binding(api, arguments["source_control_binding"], read=read)
-                if observed != arguments["source_control_binding"]:
-                    raise ValueError("The selected object identity or file accessor changed before Preview")
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_OBJECT_FILE_BINDING_CHANGED", str(exc)) from exc
-            metadata["source_control_binding"] = observed
-            from .source_control_object_files import observe_bound_file_state
-            try:
-                metadata["source_control_file_state"] = observe_bound_file_state(api, observed)
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_OBJECT_FILE_BINDING_CHANGED", str(exc)) from exc
+            operation_source_control.prepare_files(
+                api=api, arguments=arguments, metadata=metadata, read=read,
+            )
         if api in operation_project_files.PREPARED_URIS:
             preview, verification = operation_project_files.prepare(
                 api, call_args, execution_contract, request.version, preview, verification, metadata,
@@ -2960,13 +2947,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 raise OperationContractError("STALE_REMOTE_CONNECTION", "Remote connection changed after Preview; inspect and preview again.",
                     details={"expected": before, "actual": current, "remote_mutation_dispatched": False})
         if arguments.get("provider_profile_binding") is not None:
-            from .source_control_profiles import check_profile
-            try:
-                check_profile(arguments["provider_profile_binding"])
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", str(exc)) from exc
-            if arguments["provider_profile_binding"] != prepared.get("pre_state", {}).get("provider_profile_binding"):
-                raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", "Provider profile recipe changed after Preview")
+            operation_source_control.guard_provider(
+                arguments=arguments, prepared=prepared,
+            )
         if api in operation_project_files.PREPARED_URIS:
             operation_project_files.guard(api, call_args, execution_contract, version, prepared)
         if api == operation_tone.TONE_URI:
@@ -3013,27 +2996,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             assertions.append({"name": "owned history expectation scoped prestate unchanged", "passed": unchanged,
                 "evidence": history_observation})
         if arguments.get("source_control_binding") is not None:
-            from .source_control_object_files import observe_object_file_binding
-            def object_file_read(uri: str, args: Mapping[str, Any], options: Mapping[str, Any]) -> Mapping[str, Any]:
-                result = read_call(uri, args, options)
-                readbacks.append({"role": "source-control-object-files", "uri": uri,
-                                  "args": dict(args), "options": dict(options), "result": dict(result)})
-                return result
-            try:
-                observed = observe_object_file_binding(api, arguments["source_control_binding"], read=object_file_read)
-            except ValueError as exc:
-                observed = {"error": str(exc)}
-            from .source_control_object_files import observe_bound_file_state
-            try:
-                file_state = observe_bound_file_state(api, arguments["source_control_binding"])
-            except ValueError as exc:
-                file_state = {"error": str(exc)}
-            binding_unchanged = (observed == prepared.get("pre_state", {}).get("source_control_binding") == arguments["source_control_binding"]
-                                 and file_state == prepared.get("pre_state", {}).get("source_control_file_state"))
+            binding_unchanged = operation_source_control.guard_files(
+                api=api, arguments=arguments, prepared=prepared, read_call=read_call, readbacks=readbacks, assertions=assertions,
+            )
             passed = passed and binding_unchanged
-            assertions.append({"name": "source-control object identities and exact file accessors unchanged",
-                "passed": binding_unchanged, "evidence": {"expected": arguments["source_control_binding"], "actual": observed,
-                    "expected_file_state": prepared.get("pre_state", {}).get("source_control_file_state"), "actual_file_state": file_state}})
         role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
         for role, snapshot_value in roles.items():
             if not isinstance(snapshot_value, Mapping):
@@ -3475,14 +3441,9 @@ def verify_prepared_operation(
 
     kind = plan.get("kind")
     if kind == "source-control-provider-protected":
-        success_status = "result_schema_checked"
-        verification_strength = "protected_result_schema_only"
-        business_state_verified = False
-        protected = execution_result.get("result")
-        check("protected provider result was validated before publication",
-              isinstance(protected, Mapping) and protected.get("protected_native_result") is True
-              and protected.get("native_result_schema_valid") is True,
-              {"provider_identity_verified": False, "provider_effects_verified": False, "native_text_disclosed": False})
+        success_status, verification_strength, business_state_verified = operation_source_control.verify_provider(
+            execution_result=execution_result, check=check,
+        )
     elif kind == "ui-command-plan":
         success_status, verification_strength, business_state_verified = operation_ui_command_workflow.verify(
             plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
