@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
@@ -9,22 +8,16 @@ from typing import Any, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from wwise_waapi.headless import default_waapi_client_factory  # pyright: ignore[reportMissingImports]
-from tests.destructive.support.sandbox_fixture import (  # pyright: ignore[reportMissingImports]
-    LiveSandboxLock,
-    cleanup_sandbox,
-    hash_project,
-    launch_sandboxed_wwise,
-    prepare_sample_project_sandbox,
-    shutdown_sandboxed_wwise,
-)
+from tests.destructive.support.live_environment import LiveEnvironmentError
+from tests.destructive.support.sandbox_fixture import SandboxFixtureError
+from tests.live.read_only import read_only_sandbox
+from wwise_waapi.headless import HeadlessLifecycleError
 from tests.support.runtime_evidence_paths import (  # pyright: ignore[reportMissingImports]
     localize_runtime_evidence_path,
 )
 from wwise_waapi.waql import WAQL_API_URI  # pyright: ignore[reportMissingImports]
 
 from tests.live.test_2022_live_prerequisites import (  # pyright: ignore[reportMissingImports]
-    EXPECTED_SAMPLE_PROJECT,
     EXPECTED_WWISE_VERSION,
     require_2022_live_environment,
 )
@@ -40,46 +33,24 @@ MUTATING_TOKENS = ("set", "delete", "create", "import", "move", "rename")
 @pytest.mark.live
 def test_2022_live_waql_object_get_matrix_runs_read_only_against_sandbox() -> None:
     contract = require_2022_live_environment()
-    assert contract.sample_project_source == EXPECTED_SAMPLE_PROJECT
-
-    env = dict(os.environ)
     matrix = _load_matrix()
-    sandbox = None
-    lifecycle = None
-    client = None
-    failed = True
-
-    with LiveSandboxLock(SANDBOX_ROOT):
-        sandbox = prepare_sample_project_sandbox(env, sandbox_root=SANDBOX_ROOT, hash_strategy="bounded")
-        source_mtime_before = sandbox.source_project.stat().st_mtime
-        source_hash_before = hash_project(sandbox.source_root, preferred_strategy="bounded")
-        try:
-            lifecycle = launch_sandboxed_wwise(sandbox, env)
-            assert str(sandbox.sandbox_project) in lifecycle.command
-            assert str(EXPECTED_SAMPLE_PROJECT) not in lifecycle.command
-            client = default_waapi_client_factory(lifecycle.waapi_url)
-
+    try:
+        with read_only_sandbox(contract, SANDBOX_ROOT) as (client, _):
             context: dict[str, Any] = {}
             for case in matrix["live_cases"]:
                 rendered = _render_case(case, context)
                 if rendered is None:
+                    _write_case_evidence(
+                        case, case, [], skipped_reason="placeholder source produced no object in this sandbox"
+                    )
                     continue
                 rows = _execute_case(client, rendered)
                 _assert_case_result(case, rendered, rows)
                 _write_case_evidence(case, rendered, rows)
                 context[case["id"]] = {"return": rows}
-
-            failed = False
-        finally:
-            if client is not None:
-                client.disconnect()
-            if lifecycle is not None:
-                shutdown_sandboxed_wwise(lifecycle, sandbox)
-            cleanup_sandbox(sandbox, failed=failed)
-
-    assert sandbox.source_project.stat().st_mtime == source_mtime_before
-    assert hash_project(sandbox.source_root, preferred_strategy="bounded").digest == source_hash_before.digest
-    assert not sandbox.sandbox_path.exists()
+    except (LiveEnvironmentError, SandboxFixtureError, HeadlessLifecycleError, OSError) as exc:
+        _write_blocker_evidence(exc)
+        raise
 
 
 def _load_matrix() -> dict[str, Any]:
@@ -211,14 +182,18 @@ def _assert_count(case_id: str, policy: Mapping[str, Any], rows: list[dict[str, 
         raise AssertionError(f"unsupported result count policy: {policy['policy']}")
 
 
-def _write_case_evidence(case: Mapping[str, Any], rendered: Mapping[str, Any], rows: list[dict[str, Any]]) -> None:
+def _write_case_evidence(
+    case: Mapping[str, Any], rendered: Mapping[str, Any], rows: list[dict[str, Any]],
+    *, skipped_reason: str | None = None,
+) -> None:
     EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
     evidence_path = _safe_case_evidence_path(case)
     evidence_path.parent.mkdir(parents=True, exist_ok=True)
     actual_fields = sorted({field for row in rows for field in row})
     payload = {
         "case_id": case["id"],
-        "status": "passed",
+        "status": "skipped" if skipped_reason else "passed",
+        "reason": skipped_reason,
         "uri": case["uri"],
         "query": rendered["args"]["waql"],
         "options": rendered["options"],
@@ -246,4 +221,29 @@ def _safe_case_evidence_path(case: Mapping[str, Any]) -> Path:
         EVIDENCE_ROOT,
         str(case["evidence_path"]),
         expected_filename=f"{case['id']}.json",
+    )
+
+
+def _redact_local_paths(message: str) -> str:
+    redacted = message.replace(str(REPO_ROOT), "<repo>")
+    redacted = redacted.replace(str(Path.home()), "<home>")
+    return redacted.replace("/Applications/Audiokinetic/Wwise2022.1.19.8584/SampleProject", "$WWISE_SAMPLE_PROJECT_PATH")
+
+
+def _write_blocker_evidence(exc: BaseException) -> None:
+    EVIDENCE_ROOT.mkdir(parents=True, exist_ok=True)
+    node = "tests/live/test_2022_waql_live_matrix.py::test_2022_live_waql_object_get_matrix_runs_read_only_against_sandbox"
+    payload = {
+        "status": "blocked",
+        "test": node,
+        "error_type": type(exc).__name__,
+        "error": _redact_local_paths(str(exc)),
+        "command": f"ci/test.sh --version 2022.1 --mode live -- {node} -q",
+        "sandbox_required": True,
+        "source_project_mutation_allowed": False,
+        "recorded_at_unix": int(time.time()),
+    }
+    (EVIDENCE_ROOT / "task-5-waql-live-blocker.json").write_text(
+        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+        encoding="utf-8",
     )

@@ -9,31 +9,21 @@ from typing import Any, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
 
-from wwise_waapi.headless import default_waapi_client_factory  # pyright: ignore[reportMissingImports]
 from tests.destructive.support.live_environment import (  # pyright: ignore[reportMissingImports]
     ENV_WWISE_CONSOLE,
     ENV_WWISE_LIVE,
     ENV_WWISE_SAMPLE_PROJECT_PATH,
     ENV_WWISE_VERSION,
 )
-from tests.destructive.support.sandbox_fixture import (  # pyright: ignore[reportMissingImports]
-    LiveSandboxLock,
-    cleanup_sandbox,
-    hash_project,
-    launch_sandboxed_wwise,
-    prepare_sample_project_sandbox,
-    shutdown_sandboxed_wwise,
-)
+from tests.live.read_only import read_only_sandbox
 from tests.support.runtime_evidence_paths import (  # pyright: ignore[reportMissingImports]
     localize_runtime_evidence_path,
 )
 from wwise_waapi.waql import WAQL_API_URI  # pyright: ignore[reportMissingImports]
 
-from tests.live.test_2021_1_live_prerequisites import (  # pyright: ignore[reportMissingImports]
+from tests.live.test_2021_1_reflection_prerequisites import (  # pyright: ignore[reportMissingImports]
     EXACT_LIVE_COMMAND,
     _assert_2021_1_exact_live_get_info,
-)
-from tests.live.test_2021_1_reflection_prerequisites import (  # pyright: ignore[reportMissingImports]
     EXPECTED_SAMPLE_PROJECT,
     EXPECTED_WWISE_BUILD,
     EXPECTED_WWISE_CONSOLE,
@@ -74,49 +64,21 @@ def test_2021_1_waql_matrix_cases_are_read_only_and_versioned() -> None:
 @pytest.mark.live
 def test_2021_1_live_waql_object_get_matrix_runs_read_only_against_sandbox() -> None:
     contract = require_2021_1_live_environment()
-    assert contract.sample_project_source == EXPECTED_SAMPLE_PROJECT
-
-    env = dict(os.environ)
     matrix = _load_matrix()
-    sandbox = None
-    lifecycle = None
-    client = None
-    failed = True
+    with read_only_sandbox(contract, SANDBOX_ROOT, timeouts=REFLECTION_TIMEOUTS) as (client, _):
+        info = _metadata(client.call("ak.wwise.core.getInfo"))
+        _assert_2021_1_exact_live_get_info(info)
 
-    with LiveSandboxLock(SANDBOX_ROOT):
-        sandbox = prepare_sample_project_sandbox(env, sandbox_root=SANDBOX_ROOT, hash_strategy="bounded")
-        source_mtime_before = sandbox.source_project.stat().st_mtime
-        source_hash_before = hash_project(sandbox.source_root, preferred_strategy="bounded")
-        try:
-            lifecycle = launch_sandboxed_wwise(sandbox, env, timeouts=REFLECTION_TIMEOUTS)
-            assert str(sandbox.sandbox_project) in lifecycle.command
-            assert str(EXPECTED_SAMPLE_PROJECT) not in lifecycle.command
-            client = default_waapi_client_factory(lifecycle.waapi_url)
+        context: dict[str, Any] = {}
+        for case in matrix["live_cases"]:
+            rendered = _render_case(case, context)
+            rows = _execute_case(client, rendered)
+            _assert_case_result(case, rendered, rows, matrix=matrix)
+            _write_case_evidence(case, rendered, rows, get_info=info)
+            context[case["id"]] = {"return": rows}
 
-            info = _metadata(client.call("ak.wwise.core.getInfo"))
-            _assert_2021_1_exact_live_get_info(info)
-
-            context: dict[str, Any] = {}
-            for case in matrix["live_cases"]:
-                rendered = _render_case(case, context)
-                rows = _execute_case(client, rendered)
-                _assert_case_result(case, rendered, rows, matrix=matrix)
-                _write_case_evidence(case, rendered, rows, get_info=info)
-                context[case["id"]] = {"return": rows}
-
-            _assert_hierarchy_preflight_blocks_absent_assumptions(matrix, context)
-            _write_run_evidence(matrix, info=info, context=context)
-            failed = False
-        finally:
-            if client is not None:
-                client.disconnect()
-            if lifecycle is not None:
-                shutdown_sandboxed_wwise(lifecycle, sandbox)
-            cleanup_sandbox(sandbox, failed=failed)
-
-    assert sandbox.source_project.stat().st_mtime == source_mtime_before
-    assert hash_project(sandbox.source_root, preferred_strategy="bounded").digest == source_hash_before.digest
-    assert not sandbox.sandbox_path.exists()
+        _assert_hierarchy_preflight_blocks_absent_assumptions(matrix, context)
+        _write_run_evidence(matrix, info=info, context=context)
 
 
 def _load_matrix() -> dict[str, Any]:
@@ -126,6 +88,7 @@ def _load_matrix() -> dict[str, Any]:
     assert matrix["metadata"]["default_live"] is False
     assert matrix["metadata"]["sandbox_required"] is True
     assert matrix["metadata"]["source_project_mutation_allowed"] is False
+    # The fixture records the original run. Current evidence uses the combined reflection node.
     exact_live_command = matrix["metadata"]["exact_live_command"]
     assert "WWISE_VERSION=2021.1" in exact_live_command
     assert "WWISE_LIVE=1" in exact_live_command

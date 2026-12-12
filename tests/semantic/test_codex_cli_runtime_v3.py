@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 
 from tests.support.platform_filesystem import create_symlink_or_skip
+from tests.semantic._runtime_scenarios_v3 import fixed_cli_scenarios as _suite_cli_cases
 from tests.semantic.support import codex_cli_runtime_v3 as cli_runtime
 from tests.semantic.support.codex_cli_runtime_v3 import (
     CLI_APIS,
@@ -31,14 +32,10 @@ from tests.semantic.support.codex_cli_runtime_v3 import (
     SetupAudioImport,
     _assert_backend_context,
     _localize_waapi_host_path,
-    all_cli_scenarios,
     build_cli_runtime_plan,
     materialize_cli_runtime,
 )
-from tests.semantic.support.codex_eval_bundle_v3 import (
-    OnlineScenario,
-    load_eval_bundle_v3,
-)
+from tests.semantic.support.codex_eval_bundle_v3 import OnlineScenario
 from tests.semantic.support.codex_prompt_provenance_v3 import (
     write_prompt_provenance,
 )
@@ -47,7 +44,6 @@ from wwise_waapi.operation_soundbank import parse_soundbank_definition_file
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUITE = REPO_ROOT / "skills" / "waapi-skill" / "evals" / "suite-v3.json"
 
 
 def _guid(key: str) -> str:
@@ -259,10 +255,6 @@ class FakeBackend:
                 ),
             )
         return record
-
-
-def _suite_cli_cases() -> tuple[OnlineScenario, ...]:
-    return all_cli_scenarios(load_eval_bundle_v3(SUITE).scenarios)
 
 
 def _absolute_strings(value: Any) -> tuple[str, ...]:

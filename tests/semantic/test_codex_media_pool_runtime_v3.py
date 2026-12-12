@@ -14,6 +14,7 @@ import pytest
 
 from tests.support.platform_filesystem import create_symlink_or_skip
 from tests.semantic import run_codex_skill_campaign as campaign
+from tests.semantic._runtime_scenarios_v3 import fixed_scenario
 from tests.semantic.support import codex_heavy_project_runner_v3 as heavy_runner
 from tests.semantic.support.codex_audio_media_business_plan_v3 import (
     AudioMediaBusinessPlanError,
@@ -21,7 +22,7 @@ from tests.semantic.support.codex_audio_media_business_plan_v3 import (
     compile_media_pool_business_plan,
     validate_media_pool_business_plan,
 )
-from tests.semantic.support.codex_eval_bundle_v3 import load_eval_bundle_v3
+from tests.semantic.support.codex_eval_bundle_v3 import OnlineScenario
 from tests.semantic.support.codex_eval_protocol_v3 import (
     media_pool_business_call_step,
 )
@@ -93,13 +94,11 @@ def _plain(value):
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
-SUITE_V3 = REPO_ROOT / "skills" / "waapi-skill" / "evals" / "suite-v3.json"
 QUERY_REFERENCE = REPO_ROOT / "skills" / "waapi-skill" / "references" / "waapi-query.md"
 
 
-def _scenarios():
-    bundle = load_eval_bundle_v3(SUITE_V3)
-    return [bundle.scenario(case_id) for case_id in MEDIA_POOL_CASE_IDS]
+def _scenario(index: int) -> OnlineScenario:
+    return fixed_scenario(MEDIA_POOL_CASE_IDS[index])
 
 
 def _materialize_all(tmp_path: Path):
@@ -108,7 +107,7 @@ def _materialize_all(tmp_path: Path):
             scenario,
             asset_root=tmp_path / scenario.id,
         )
-        for scenario in _scenarios()
+        for scenario in map(fixed_scenario, MEDIA_POOL_CASE_IDS)
     }
 
 
@@ -137,7 +136,7 @@ def _fields(*, ixml: bool = False) -> list[str]:
 
 
 def _public_request(tmp_path: Path, index: int, *, ixml: bool = False):
-    scenario = _scenarios()[index]
+    scenario = _scenario(index)
     case = materialize_media_pool_case(
         scenario,
         asset_root=tmp_path / f"case-{index}",
@@ -293,7 +292,7 @@ def _grouped_media_report(
 
 
 def _sealed_case03(tmp_path: Path):
-    scenario = _scenarios()[2]
+    scenario = _scenario(2)
     case = materialize_media_pool_case(
         scenario,
         asset_root=tmp_path / "owned" / "assets" / "case",
@@ -314,7 +313,7 @@ def _sealed_case03(tmp_path: Path):
 
 
 def _sealed_case01(tmp_path: Path):
-    scenario = _scenarios()[0]
+    scenario = _scenario(0)
     case = materialize_media_pool_case(
         scenario,
         asset_root=tmp_path / "owned" / "assets" / "case",
@@ -478,7 +477,7 @@ def test_all_five_media_pool_cases_materialize_deterministic_wav_and_ixml(
 
 
 def test_materializer_refuses_case_root_reuse(tmp_path: Path) -> None:
-    scenario = _scenarios()[0]
+    scenario = _scenario(0)
     root = tmp_path / "case"
     materialize_media_pool_case(scenario, asset_root=root)
     with pytest.raises(MediaPoolRuntimeError, match="cannot be reused"):
@@ -489,7 +488,7 @@ def test_getfields_binding_is_exact_case_and_fails_closed_for_ixml(
     tmp_path: Path,
 ) -> None:
     case = materialize_media_pool_case(
-        _scenarios()[2], asset_root=tmp_path / "case"
+        _scenario(2), asset_root=tmp_path / "case"
     )
     binding = bind_media_pool_fields(case, _fields(ixml=True))
     request = bind_media_pool_request(case, binding)
@@ -1061,7 +1060,7 @@ def test_project_originals_stage_only_into_owned_sandbox_and_preserve_sources(
 ) -> None:
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[0], asset_root=owned / "assets" / "case"
+        _scenario(0), asset_root=owned / "assets" / "case"
     )
     before = case.source_fingerprint
     staged = _stage(case, tmp_path)
@@ -1077,7 +1076,7 @@ def test_custom_databases_are_blocked_without_roundtrip_and_use_documented_shape
 ) -> None:
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[1], asset_root=owned / "assets" / "case"
+        _scenario(1), asset_root=owned / "assets" / "case"
     )
 
     blocked = media_pool_preflight(case)
@@ -1161,7 +1160,7 @@ def test_custom_database_wine_path_boundary_is_exact_and_fail_closed(
 ) -> None:
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[1], asset_root=owned / "assets" / "case"
+        _scenario(1), asset_root=owned / "assets" / "case"
     )
     isolation = _round_trip_isolation(case, tmp_path)
     source = owned / "Custom Media" / "Source Set"
@@ -1256,7 +1255,7 @@ def test_custom_database_allows_case_owned_home_below_real_account_home(
     real_home = tmp_path / "real-account-home"
     owned = real_home / "Documents" / "campaign" / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[1], asset_root=owned / "assets" / "case"
+        _scenario(1), asset_root=owned / "assets" / "case"
     )
     isolation = _round_trip_isolation(case, tmp_path, real_home=real_home)
 
@@ -1277,7 +1276,7 @@ def test_custom_database_rejects_noncanonical_or_overlapping_global_state(
     real_home = tmp_path / "real-account-home"
     owned = real_home / "Documents" / "campaign" / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[1], asset_root=owned / "assets" / "case"
+        _scenario(1), asset_root=owned / "assets" / "case"
     )
     isolation = _round_trip_isolation(case, tmp_path, real_home=real_home)
 
@@ -1298,7 +1297,7 @@ def test_custom_database_rejects_noncanonical_or_overlapping_global_state(
 def test_bound_probe_index_and_business_oracle_are_exact(tmp_path: Path) -> None:
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[4], asset_root=owned / "assets" / "case"
+        _scenario(4), asset_root=owned / "assets" / "case"
     )
     staged = _stage(case, tmp_path)
     binding = bind_media_pool_fields(case, _fields())
@@ -1374,7 +1373,7 @@ def test_index_seal_accepts_only_bound_y_and_database_relative_paths(
 ) -> None:
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[0], asset_root=owned / "assets" / "case"
+        _scenario(0), asset_root=owned / "assets" / "case"
     )
     staged = _stage(case, tmp_path)
     binding = bind_media_pool_fields(case, _fields())
@@ -1435,7 +1434,7 @@ def test_all_five_full_fixture_oracles_compile_typed_business_plan(
     index: int,
     tmp_path: Path,
 ) -> None:
-    scenario = _scenarios()[index]
+    scenario = _scenario(index)
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
         scenario,
@@ -1644,7 +1643,8 @@ def test_grouped_final_report_accepts_natural_formats_but_closes_members(
 def test_all_five_requests_match_independently_parsed_fixture_predicates(
     tmp_path: Path,
 ) -> None:
-    for index, scenario in enumerate(_scenarios()):
+    for index, case_id in enumerate(MEDIA_POOL_CASE_IDS):
+        scenario = fixed_scenario(case_id)
         owned = tmp_path / f"owned-{index}"
         case = materialize_media_pool_case(
             scenario,
@@ -1885,10 +1885,9 @@ def test_ixml_groups_and_reference_associations_feed_semantic_grader(
     tmp_path: Path,
 ) -> None:
     owned = tmp_path / "owned"
-    scenarios = _scenarios()
 
     ixml_case = materialize_media_pool_case(
-        scenarios[2], asset_root=owned / "assets" / "ixml"
+        _scenario(2), asset_root=owned / "assets" / "ixml"
     )
     ixml_staged = _stage(ixml_case, tmp_path / "ixml-run")
     ixml_binding = bind_media_pool_fields(ixml_case, _fields(ixml=True))
@@ -1905,7 +1904,7 @@ def test_ixml_groups_and_reference_associations_feed_semantic_grader(
     ).ok
 
     association_case = materialize_media_pool_case(
-        scenarios[3], asset_root=owned / "assets" / "associations"
+        _scenario(3), asset_root=owned / "assets" / "associations"
     )
     association_staged = _stage(association_case, tmp_path / "association-run")
     fixture_call = build_reference_fixture_call(association_staged)
@@ -2034,7 +2033,7 @@ def test_reference_associations_close_posix_z_and_relative_original_paths(
     tmp_path: Path,
 ) -> None:
     case = materialize_media_pool_case(
-        _scenarios()[3],
+        _scenario(3),
         asset_root=tmp_path / "owned" / "assets" / "associations",
     )
     staged = _stage(case, tmp_path / "association-run")
@@ -2147,7 +2146,7 @@ def test_custom_database_cleanup_requires_exact_baseline_and_global_state(
 ) -> None:
     owned = tmp_path / "owned"
     case = materialize_media_pool_case(
-        _scenarios()[1], asset_root=owned / "assets" / "case"
+        _scenario(1), asset_root=owned / "assets" / "case"
     )
     isolation = _round_trip_isolation(case, tmp_path)
     preflight = media_pool_preflight(case, isolation=isolation)

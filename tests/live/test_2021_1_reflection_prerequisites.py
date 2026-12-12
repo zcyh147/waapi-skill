@@ -10,17 +10,15 @@ from typing import Any, Mapping
 import pytest  # pyright: ignore[reportMissingImports]
 
 from tests.support.active_gate_failures import skip_or_fail_strict_real  # pyright: ignore[reportMissingImports]
-from wwise_waapi.headless import LifecycleTimeouts, default_waapi_client_factory  # pyright: ignore[reportMissingImports]
+from wwise_waapi.headless import LifecycleTimeouts  # pyright: ignore[reportMissingImports]
 from tests.destructive.support.live_environment import (  # pyright: ignore[reportMissingImports]
     ENV_WWISE_CONSOLE,
     ENV_WWISE_LIVE,
     ENV_WWISE_SAMPLE_PROJECT_PATH,
     ENV_WWISE_VERSION,
     LiveEnvironmentContract,
-    LiveEnvironmentError,
     WWISE_2021_1_CONSOLE_PATH,
     WWISE_2021_1_SAMPLE_PROJECT_PATH,
-    require_live_environment,
 )
 from wwise_waapi.manifest import (  # pyright: ignore[reportMissingImports]
     DeterministicJsonWriter,
@@ -28,14 +26,7 @@ from wwise_waapi.manifest import (  # pyright: ignore[reportMissingImports]
     audit_manifest,
     build_manifest_from_caller,
 )
-from tests.destructive.support.sandbox_fixture import (  # pyright: ignore[reportMissingImports]
-    LiveSandboxLock,
-    cleanup_sandbox,
-    hash_project,
-    launch_sandboxed_wwise,
-    prepare_sample_project_sandbox,
-    shutdown_sandboxed_wwise,
-)
+from tests.live.read_only import read_only_sandbox, require_read_only_environment
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -56,6 +47,20 @@ EVIDENCE_ROOT = REPO_ROOT / ".waapi-skill-state" / "evidence" / "wwise-2021-waap
 REFLECTION_EVIDENCE_ROOT = EVIDENCE_ROOT / "reflection"
 TASK_REFLECTION_EVIDENCE = EVIDENCE_ROOT / "task-4-reflection.json"
 PREREQUISITE_EVIDENCE = REFLECTION_EVIDENCE_ROOT / "prerequisites-unavailable.json"
+READ_ONLY_PREREQUISITE_EVIDENCE = EVIDENCE_ROOT / "live-read-only" / "prerequisites-unavailable.json"
+TASK_PREREQUISITE_EVIDENCE = EVIDENCE_ROOT / "live-read-only" / "task-8-live-prerequisites.json"
+EXPECTED_DISPLAY_NAME = "v2021.1.14"
+EXPECTED_BRANCH = "wwise_v2021.1"
+EXACT_LIVE_COMMAND = (
+    f'{ENV_WWISE_VERSION}=2021.1 '
+    f'{ENV_WWISE_CONSOLE}="{EXPECTED_WWISE_CONSOLE}" '
+    f'{ENV_WWISE_SAMPLE_PROJECT_PATH}="{EXPECTED_SAMPLE_PROJECT}" '
+    f'{ENV_WWISE_LIVE}=1 python -m pytest '
+    "tests/live/test_2021_1_reflection_prerequisites.py::test_2021_1_live_reflection_prerequisites_and_resource_generation "
+    "tests/live/test_2021_1_object_get_matrix.py::test_2021_1_live_waql_object_get_matrix_runs_read_only_against_sandbox -q"
+)
+READ_ONLY_WAAPI_OPERATIONS = ["ak.wwise.core.getInfo"]
+FOLLOW_ON_READ_ONLY_WAAPI_OPERATIONS = ["ak.wwise.core.object.get"]
 LOCAL_PATH_PATTERN = re.compile(
     r"(?:/(?:Applications|Users|Volumes|private|tmp)/[^\n\r\t\"'<>]+)|(?:[A-Za-z]:\\[^\n\r\t\"'<>]+)"
 )
@@ -79,99 +84,53 @@ def test_2021_1_live_reflection_prerequisites_and_resource_generation(
     tmp_path: Path,
 ) -> None:
     contract = require_2021_1_live_environment()
-    assert contract.sample_project_source == EXPECTED_SAMPLE_PROJECT
+    with read_only_sandbox(contract, SANDBOX_ROOT, timeouts=REFLECTION_TIMEOUTS) as (client, sandbox_project):
+        info = _metadata(client.call("ak.wwise.core.getInfo"))
+        _assert_2021_1_exact_live_get_info(info)
 
-    env = dict(os.environ)
-    sandbox = None
-    lifecycle = None
-    client = None
-    failed = True
-
-    with LiveSandboxLock(SANDBOX_ROOT):
-        sandbox = prepare_sample_project_sandbox(env, sandbox_root=SANDBOX_ROOT, hash_strategy="bounded")
-        source_mtime_before = sandbox.source_project.stat().st_mtime
-        source_hash_before = hash_project(sandbox.source_root, preferred_strategy="bounded")
-        try:
-            lifecycle = launch_sandboxed_wwise(sandbox, env, timeouts=REFLECTION_TIMEOUTS)
-            assert str(sandbox.sandbox_project) in lifecycle.command
-            assert str(EXPECTED_SAMPLE_PROJECT) not in lifecycle.command
-
-            client = default_waapi_client_factory(lifecycle.waapi_url)
-            info = _metadata(client.call("ak.wwise.core.getInfo"))
-            _assert_2021_1_exact_version(info)
-            assert info["isCommandLine"] is True
-
-            manifest = build_manifest_from_caller(
-                client,
-                version=EXPECTED_WWISE_VERSION,
-                inventory_source="live-reflection-2021.1-sandbox-manifest",
-                wwise_build=EXPECTED_WWISE_BUILD,
-            )
-            manifest.metadata.update(
-                {
-                    "version_key": EXPECTED_WWISE_VERSION,
-                    "provenance": {
-                        "sample_project": {
-                            "name": EXPECTED_SAMPLE_PROJECT.stem,
-                        },
+        manifest = build_manifest_from_caller(
+            client,
+            version=EXPECTED_WWISE_VERSION,
+            inventory_source="live-reflection-2021.1-sandbox-manifest",
+            wwise_build=EXPECTED_WWISE_BUILD,
+        )
+        manifest.metadata.update(
+            {
+                "version_key": EXPECTED_WWISE_VERSION,
+                "provenance": {
+                    "sample_project": {
+                        "name": EXPECTED_SAMPLE_PROJECT.stem,
                     },
-                }
-            )
+                },
+            }
+        )
 
-            # Real validation must not rewrite the packaged source inventory.
-            # Persist the freshly reflected candidate below the disposable
-            # test root, then audit its exact round trip there.
-            reflected_root = tmp_path / "reflected-manifest"
-            store = ManifestStore(root=reflected_root)
-            written = store.write_manifest(manifest)
-            loaded = store.load(EXPECTED_WWISE_VERSION)
-            audit = audit_manifest(loaded)
+        # Real validation must not rewrite the packaged source inventory.
+        # Persist the freshly reflected candidate below the disposable
+        # test root, then audit its exact round trip there.
+        reflected_root = tmp_path / "reflected-manifest"
+        store = ManifestStore(root=reflected_root)
+        written = store.write_manifest(manifest)
+        loaded = store.load(EXPECTED_WWISE_VERSION)
+        audit = audit_manifest(loaded)
 
-            assert {path.name for path in written} == {"manifest.json", "functions.json", "topics.json", "schemas.json"}
-            assert audit.counts_match is True
-            assert audit.manifest_function_count > 0
-            assert audit.manifest_topic_count > 0
-            assert audit.schema_count == audit.manifest_function_count + audit.manifest_topic_count
-            assert audit.schema_failure_count == 0
-            assert loaded["metadata"]["source_uris"] == SOURCE_URIS
+        assert {path.name for path in written} == {"manifest.json", "functions.json", "topics.json", "schemas.json"}
+        assert audit.counts_match is True
+        assert audit.manifest_function_count > 0
+        assert audit.manifest_topic_count > 0
+        assert audit.schema_count == audit.manifest_function_count + audit.manifest_topic_count
+        assert audit.schema_failure_count == 0
+        assert loaded["metadata"]["source_uris"] == SOURCE_URIS
 
-            _write_reflection_evidence(info=info, manifest=loaded, sandbox_project=str(sandbox.sandbox_project))
-            failed = False
-        finally:
-            if client is not None:
-                client.disconnect()
-            if lifecycle is not None:
-                shutdown_sandboxed_wwise(lifecycle, sandbox)
-            cleanup_sandbox(sandbox, failed=failed)
-
-    assert sandbox.source_project.stat().st_mtime == source_mtime_before
-    assert hash_project(sandbox.source_root, preferred_strategy="bounded").digest == source_hash_before.digest
-    assert not sandbox.sandbox_path.exists()
+    _write_reflection_evidence(info=info, manifest=loaded, sandbox_project=str(sandbox_project))
+    _write_prerequisite_pass_evidence(info=info, sandbox_project=str(sandbox_project))
 
 
 def require_2021_1_live_environment() -> LiveEnvironmentContract:
-    if os.getenv(ENV_WWISE_LIVE) != "1":
-        _skip_with_prerequisite_evidence(f"{ENV_WWISE_LIVE}=1 is required for 2021.1 live reflection gates")
-    if os.getenv(ENV_WWISE_VERSION) != EXPECTED_WWISE_VERSION:
-        _skip_with_prerequisite_evidence(f"{ENV_WWISE_VERSION}=2021.1 is required for 2021.1 live reflection gates")
-
-    try:
-        contract = require_live_environment()
-    except LiveEnvironmentError as exc:
-        _skip_with_prerequisite_evidence(str(exc))
-        raise AssertionError("unreachable after prerequisite skip")
-
-    if contract.console_path != EXPECTED_WWISE_CONSOLE:
-        _skip_with_prerequisite_evidence(
-            f"{ENV_WWISE_CONSOLE} must be the exact 2021.1 WwiseConsole path "
-            f"{EXPECTED_WWISE_CONSOLE}; got {contract.console_path}"
-        )
-    if contract.sample_project_source != EXPECTED_SAMPLE_PROJECT:
-        _skip_with_prerequisite_evidence(
-            f"{ENV_WWISE_SAMPLE_PROJECT_PATH} must be the exact 2021.1 SampleProject path "
-            f"{EXPECTED_SAMPLE_PROJECT}; got {contract.sample_project_source}"
-        )
-    return contract
+    return require_read_only_environment(
+        EXPECTED_WWISE_VERSION, EXPECTED_WWISE_CONSOLE, EXPECTED_SAMPLE_PROJECT,
+        gate="live read-only prerequisite gates", on_blocked=_skip_with_prerequisite_evidence,
+    )
 
 
 def _metadata(result: Any) -> Mapping[str, Any]:
@@ -200,6 +159,17 @@ def _assert_2021_1_exact_version(info: Mapping[str, Any]) -> None:
     assert normalized == EXPECTED_DISPLAY_PREFIX, f"getInfo did not report expected 2021.1.14-compatible version: {info!r}"
 
 
+def _assert_2021_1_exact_live_get_info(info: Mapping[str, Any]) -> None:
+    _assert_2021_1_exact_version(info)
+    version = info["version"]
+    assert isinstance(version, Mapping)
+    assert version.get("displayName") == EXPECTED_DISPLAY_NAME, (
+        f"version displayName must be exact {EXPECTED_DISPLAY_NAME}, got {version.get('displayName')!r}"
+    )
+    assert info.get("branch") == EXPECTED_BRANCH, f"branch must be {EXPECTED_BRANCH}, got {info.get('branch')!r}"
+    assert info.get("isCommandLine") is True, f"isCommandLine must be True, got {info.get('isCommandLine')!r}"
+
+
 def _skip_with_prerequisite_evidence(reason: str) -> None:
     payload = {
         "status": "skipped-before-sandbox-copy",
@@ -222,6 +192,27 @@ def _skip_with_prerequisite_evidence(reason: str) -> None:
     }
     PREREQUISITE_EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
     PREREQUISITE_EVIDENCE.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    payload = {
+        "status": "skipped-before-live-launch",
+        "reason": reason,
+        "expected": _expected_env(),
+        "actual": {
+            ENV_WWISE_VERSION: os.getenv(ENV_WWISE_VERSION),
+            ENV_WWISE_CONSOLE: os.getenv(ENV_WWISE_CONSOLE),
+            ENV_WWISE_SAMPLE_PROJECT_PATH: os.getenv(ENV_WWISE_SAMPLE_PROJECT_PATH),
+            ENV_WWISE_LIVE: os.getenv(ENV_WWISE_LIVE),
+        },
+        "exact_command": EXACT_LIVE_COMMAND,
+        "mutation_attempted": False,
+        "sandbox_copy_attempted": False,
+        "wwise_launch_attempted": False,
+        "waapi_calls_attempted": [],
+        "promoted_behavior_evidence_written": False,
+        "read_only_waapi_operations": READ_ONLY_WAAPI_OPERATIONS,
+        "recorded_at_unix": int(time.time()),
+    }
+    READ_ONLY_PREREQUISITE_EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
+    READ_ONLY_PREREQUISITE_EVIDENCE.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     skip_or_fail_strict_real(reason)
 
 
@@ -280,3 +271,40 @@ def _scrub_local_paths(value: Any) -> Any:
     if isinstance(value, str):
         return LOCAL_PATH_PATTERN.sub("<local-path-redacted>", value)
     return value
+
+
+def _write_prerequisite_pass_evidence(*, info: Mapping[str, Any], sandbox_project: str) -> None:
+    payload = {
+        "status": "passed",
+        "task": "8. Add 2021.1 live read-only prerequisites and exact-session evidence",
+        "exact_command": EXACT_LIVE_COMMAND,
+        "env": _expected_env(),
+        "get_info": _stable_get_info_summary(info),
+        "assertions": {
+            "displayName": EXPECTED_DISPLAY_NAME,
+            "build": 8108,
+            "year": 2021,
+            "branch": EXPECTED_BRANCH,
+            "isCommandLine": True,
+        },
+        "sandbox_project": sandbox_project,
+        "sandbox_required": True,
+        "source_project_mutation_allowed": False,
+        "mutation_attempted": False,
+        "destructive_enabled": False,
+        "read_only_waapi_operations": READ_ONLY_WAAPI_OPERATIONS,
+        "follow_on_read_only_waapi_operations": FOLLOW_ON_READ_ONLY_WAAPI_OPERATIONS,
+        "evidence_scope": "prerequisite getInfo exact-session proof before object.get matrix promotion",
+        "recorded_at_unix": int(time.time()),
+    }
+    TASK_PREREQUISITE_EVIDENCE.parent.mkdir(parents=True, exist_ok=True)
+    TASK_PREREQUISITE_EVIDENCE.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def _expected_env() -> dict[str, str]:
+    return {
+        ENV_WWISE_VERSION: EXPECTED_WWISE_VERSION,
+        ENV_WWISE_CONSOLE: str(EXPECTED_WWISE_CONSOLE),
+        ENV_WWISE_SAMPLE_PROJECT_PATH: str(EXPECTED_SAMPLE_PROJECT),
+        ENV_WWISE_LIVE: "1",
+    }
