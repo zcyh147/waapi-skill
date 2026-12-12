@@ -20,6 +20,7 @@ from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
 from wwise_waapi import gateway_config, gateway_connection, gateway_copy, gateway_dispatch, gateway_operations
+from wwise_waapi import gateway_transaction_limits, gateway_transaction_review
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -3159,7 +3160,7 @@ def test_transaction_show_summary_budget_failure_is_structured_and_never_truncat
     }
     store.create_preview("tx-summary-budget", bind_fixture_connection(artifact, gateway_env(tmp_path)))
     store.submit_for_confirmation("tx-summary-budget")
-    monkeypatch.setattr(waapi_gateway, "TRANSACTION_SHOW_SUMMARY_FIXED_BUDGET_BYTES", 32)
+    monkeypatch.setattr(gateway_transaction_review, "TRANSACTION_SHOW_SUMMARY_FIXED_BUDGET_BYTES", 32)
 
     exit_code, payload = execute(
         ["transaction-show", "tx-summary-budget", "--summary-only"],
@@ -8378,7 +8379,7 @@ def test_undo_group_success_uses_one_client_and_aggregates_child_verification(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, compact: bool,
 ) -> None:
     if compact:
-        monkeypatch.setattr(waapi_gateway, "TRANSACTION_VERIFY_AGENT_VIEW_TARGET_BYTES", 1)
+        monkeypatch.setattr(gateway_transaction_limits, "TRANSACTION_VERIFY_AGENT_VIEW_TARGET_BYTES", 1)
     state_dir = tmp_path / "state"
     transaction = preview_and_confirm_undo_group(tmp_path=tmp_path, state_dir=state_dir)
     execute_client = FakeClient(
