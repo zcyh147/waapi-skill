@@ -1040,48 +1040,138 @@ def test_business_inclusion_plan_checks_and_seals_one_immutable_preview(
     assert stored.artifact["request"] == expected
 
 
-@pytest.mark.parametrize("version", ("2022.1", "2023.1", "2024.1", "2025.1"))
-@pytest.mark.parametrize("object_type,directive,native_code", [("DialogueEvent", "-DialogueEvent\t", None),
-    ("Event", "", 10), ("Effect", "-EffectShareset\t", 17), ("AuxBus", "-AuxBus\t", 20)])
-@pytest.mark.parametrize("readback,error", [("unique", None), ("wrong-type", "INVALID_TARGET_TYPE"),
-    ("wrong-short-id", "IDENTITY_MISMATCH"), ("bool", "IDENTITY_MISMATCH"), ("string", "IDENTITY_MISMATCH"),
-    ("missing-short-id", "IDENTITY_MISMATCH"), ("malformed-guid", "IDENTITY_MISMATCH"),
-    ("empty", "AMBIGUOUS_IDENTITY"), ("duplicate", "AMBIGUOUS_IDENTITY"), ("collision", "AMBIGUOUS_IDENTITY")])
-def test_definition_short_id_draft_checks_and_seals_unique_guid(tmp_path: Path, version: str, object_type: str,
-    directive: str, native_code: int | None, readback: str, error: str | None, number: int = 123) -> None:
-    """The public Definition lifecycle admits documented DialogueEvent IDs."""
-    project = _project(tmp_path)
-    project_root = Path(project["path"]).parent
-    language_id = "{CCCCCCCC-CCCC-CCCC-CCCC-CCCCCCCCCCCC}"
-    platform_id = "{DDDDDDDD-DDDD-DDDD-DDDD-DDDDDDDDDDDD}"
-    project.update({"isDirty": False, "displayTitle": "SampleProject - Wwise",
-        "currentLanguageId": language_id, "referenceLanguageId": language_id,
-        "languages": [{"id": language_id, "name": "English(US)", "shortId": 1}],
-        "currentPlatformId": platform_id, "platforms": [{"id": platform_id, "name": "Mac", "baseName": "Mac",
-            "baseDisplayName": "Mac", "soundBankPath": str(project_root / "GeneratedSoundBanks/Mac"),
-            "copiedMediaPath": str(project_root / "GeneratedSoundBanks/Mac/Media")}],
-        "defaultConversion": {"id": "{EEEEEEEE-EEEE-EEEE-EEEE-EEEEEEEEEEEE}", "name": "PCM"},
-        "directories": {"root": str(project_root),
-        "cache": str(project_root / ".cache"), "originals": str(project_root / "Originals"),
-        "soundBankOutputRoot": str(project_root / "GeneratedSoundBanks"),
-        "commands": str(project_root / "Commands"), "properties": str(project_root)}})
-    definition = project_root / "Dialogue.tsv"
-    number = 1 if readback == "bool" else number
-    filters = "Event\tMedia" if object_type in {"Event", "DialogueEvent"} else "Structure\tMedia"
-    definition.write_text(f"Harbor\t{directive}{number}\t{filters}\n", encoding="utf-8")
+# A Definition uses three native type codes and two WAQL number formats.
+# Keep the wire expectations independent of the production selector table.
+_DEFINITION_DIRECTIVES = {
+    "Event": ("", 10),
+    "Effect": ("-EffectShareset\t", 17),
+    "AuxBus": ("-AuxBus\t", 20),
+    "DialogueEvent": ("-DialogueEvent\t", None),
+}
+_SHORT_ID_FIELDS = ("id", "name", "type", "path", "parent", "notes", "shortId")
+
+
+def _definition_lookup(version: str, object_type: str, number: int) -> dict[str, Any]:
+    _, native_code = _DEFINITION_DIRECTIVES[object_type]
+    if native_code is None:
+        literal = f"{number}.0" if version in {"2022.1", "2023.1"} else str(number)
+        return {"waql": f"from type DialogueEvent where shortId = {literal} take 2"}
+    return {"from": {"id": [{"shortId": number, "type": native_code}]}, "transform": [{"range": [0, 2]}]}
+
+
+def _definition_rows(object_type: str, number: int, readback: str) -> list[dict[str, Any]]:
     event = {"id": OBJECT_ID, "name": "Target", "type": object_type, "path": r"\Objects\Target", "shortId": number}
     if readback == "wrong-type":
         event["type"] = "Sound"
-    elif readback in {"wrong-short-id", "bool", "string", "missing-short-id"}:
-        event["shortId"] = {"wrong-short-id": number ^ 1, "bool": True, "string": str(number), "missing-short-id": None}[readback]
+    elif readback == "missing-short-id":
+        del event["shortId"]
     elif readback == "malformed-guid":
         event["id"] = "unbound"
-    rows = [] if readback == "empty" else [event]
-    if readback in {"duplicate", "collision"}:
-        rows.append({**event, "id": OBJECT_ID if readback == "duplicate" else BANK_ID})
-    literal = f"{number}.0" if version in {"2022.1", "2023.1"} else str(number)
-    lookup = ({"waql": f"from type {object_type} where shortId = {literal} take 2"} if native_code is None else
-              {"from": {"id": [{"shortId": number, "type": native_code}]}, "transform": [{"range": [0, 2]}]})
+    elif readback == "empty":
+        return []
+    elif readback in {"duplicate", "collision"}:
+        return [event, {**event, "id": OBJECT_ID if readback == "duplicate" else BANK_ID}]
+    elif readback not in {"unique", "short-id-drift"}:
+        event["shortId"] = {"wrong-short-id": number ^ 1, "bool": True, "string": str(number), "null": None}[readback]
+    return [event]
+
+
+# The same identity checks follow every selector. Exercise each malformed
+# response here, including the original high decimal WAQL counterexamples.
+@pytest.mark.parametrize("version,object_type,number,readback,error", [
+    ("2022.1", "Event", 123, "wrong-type", "INVALID_TARGET_TYPE"),
+    ("2023.1", "Effect", 123, "wrong-short-id", "IDENTITY_MISMATCH"),
+    ("2024.1", "AuxBus", 1, "bool", "IDENTITY_MISMATCH"),
+    ("2025.1", "DialogueEvent", 123, "string", "IDENTITY_MISMATCH"),
+    ("2022.1", "DialogueEvent", 123, "missing-short-id", "IDENTITY_MISMATCH"),
+    ("2022.1", "DialogueEvent", 123, "null", "IDENTITY_MISMATCH"),
+    ("2024.1", "Event", 123, "malformed-guid", "IDENTITY_MISMATCH"),
+    ("2025.1", "Effect", 123, "empty", "AMBIGUOUS_IDENTITY"),
+    ("2023.1", "AuxBus", 123, "duplicate", "AMBIGUOUS_IDENTITY"),
+    ("2024.1", "DialogueEvent", 123, "collision", "AMBIGUOUS_IDENTITY"),
+] + [("2023.1", "DialogueEvent", 3970659059, readback, error) for readback, error in [
+    ("wrong-type", "INVALID_TARGET_TYPE"), ("wrong-short-id", "IDENTITY_MISMATCH"),
+    ("bool", "IDENTITY_MISMATCH"), ("string", "IDENTITY_MISMATCH"),
+    ("missing-short-id", "IDENTITY_MISMATCH"), ("null", "IDENTITY_MISMATCH"),
+    ("malformed-guid", "IDENTITY_MISMATCH"), ("empty", "AMBIGUOUS_IDENTITY"),
+    ("duplicate", "AMBIGUOUS_IDENTITY"), ("collision", "AMBIGUOUS_IDENTITY"),
+]])
+def test_definition_short_id_rejects_invalid_readback(
+    version: str, object_type: str, number: int, readback: str, error: str,
+) -> None:
+    from wwise_waapi.operation_contracts import OperationContractError
+    from wwise_waapi.operation_soundbank_definition import prepare_oracle
+
+    inclusion = {"object_type": object_type, "identity": {"kind": "short_id", "value": number}, "filters": ["media"]}
+    plan = {"soundbanks": [{"name": "Harbor", "expected_inclusions": [inclusion]}]}
+    lookup = _definition_lookup(version, object_type, number)
+    rows = _definition_rows(object_type, number, readback)
+
+    def read(uri, args, options):
+        assert uri == "ak.wwise.core.object.get"
+        if args == {"waql": 'from type SoundBank where name = "Harbor" take 2'}:
+            return {"return": []}
+        assert args == lookup
+        assert options == {"return": list(_SHORT_ID_FIELDS)}
+        return {"return": rows}
+
+    with pytest.raises(OperationContractError) as caught:
+        prepare_oracle(plan, version=version, roles={}, read=read)
+    assert caught.value.error_code == error
+    details = caught.value.details
+    if error == "AMBIGUOUS_IDENTITY":
+        assert details["rows"] == rows
+    elif readback == "missing-short-id":
+        assert "shortId" not in details["row"]
+    elif readback == "null":
+        assert details["row"]["shortId"] is None
+    elif readback == "bool":
+        assert details["row"]["shortId"] is True
+    else:
+        assert details["row"] == rows[0]
+    if error != "INVALID_TARGET_TYPE":
+        assert details["short_id"] == number and type(details["short_id"]) is int
+
+
+# Every supported lane still seals every directive and every decimal boundary.
+# At the public boundary keep all three failures per lookup mechanism.
+@pytest.mark.parametrize("version,object_type,number,readback,error", [
+    (version, object_type, 123, "unique", None)
+    for version in OPERATIONS["soundbank.processDefinitionFiles"]
+    for object_type in _DEFINITION_DIRECTIVES
+] + [
+    (version, "DialogueEvent", number, "unique", None)
+    for version in OPERATIONS["soundbank.processDefinitionFiles"]
+    for number in (0, 2147483647, 2147483648, 3970659059, 4294967295)
+] + [
+    (version, object_type, number, readback, error)
+    for version, object_type, number, mismatch, ambiguity in (
+        ("2022.1", "Event", 1, "bool", "empty"),
+        ("2023.1", "Effect", 123, "malformed-guid", "duplicate"),
+        ("2024.1", "AuxBus", 123, "wrong-short-id", "collision"),
+        ("2023.1", "DialogueEvent", 3970659059, "missing-short-id", "collision"),
+        ("2025.1", "DialogueEvent", 4294967295, "null", "duplicate"),
+    )
+    for readback, error in (
+        ("wrong-type", "INVALID_TARGET_TYPE"),
+        (mismatch, "IDENTITY_MISMATCH"),
+        (ambiguity, "AMBIGUOUS_IDENTITY"),
+    )
+] + [
+    ("2023.1", "DialogueEvent", 3970659059, "short-id-drift", None),
+])
+def test_definition_short_id_draft_checks_and_seals_unique_guid(
+    tmp_path: Path, version: str, object_type: str, number: int, readback: str, error: str | None,
+) -> None:
+    from tests.unit.test_operation_registry_soundbank import _project as project_fixture
+
+    io_root, project = project_fixture(tmp_path)
+    definition = Path(project["directories"]["root"]) / "Definition.tsv"
+    directive, _ = _DEFINITION_DIRECTIVES[object_type]
+    filters = "Event\tMedia" if object_type in {"Event", "DialogueEvent"} else "Structure\tMedia"
+    definition.write_text(f"Harbor\t{directive}{number}\t{filters}\n", encoding="utf-8")
+    lookup = _definition_lookup(version, object_type, number)
+    rows = _definition_rows(object_type, number, readback)
     calls = []
     class Client:
         def call(self, uri, args=None, options=None):
@@ -1096,7 +1186,7 @@ def test_definition_short_id_draft_checks_and_seals_unique_guid(tmp_path: Path, 
                 if args == lookup:
                     return {"return": rows}
                 if args.get("from", {}).get("id") == [OBJECT_ID]:
-                    return {"return": [event]}
+                    return {"return": rows}
                 return {"return": []}
             raise AssertionError((uri, args, options))
         def disconnect(self):
@@ -1109,15 +1199,15 @@ def test_definition_short_id_draft_checks_and_seals_unique_guid(tmp_path: Path, 
     assert code == 0, started
     draft_id, authority = started["draft"]["draft_id"], started["task_authority"]
     code, declared = run("draft-declare-soundbank-plan", draft_id, "--task-authority", authority,
-        "--expected-revision", "1", "--definition-file", str(definition), "--io-root", str(tmp_path))
+        "--expected-revision", "1", "--definition-file", str(definition), "--io-root", str(io_root))
     assert code == 0, declared
     code, checked = run("draft-check", draft_id, "--task-authority", authority, "--expected-revision", str(declared["draft"]["revision"]))
     assert ("ak.wwise.core.object.get", lookup,
-            {"return": ["id", "name", "type", "path", "parent", "notes", "shortId"]}) in calls
+            {"return": list(_SHORT_ID_FIELDS)}) in calls
     if error:
         assert code == 2 and checked["error_code"] == error, checked
         assert not any(uri == "ak.wwise.core.soundbank.processDefinitionFiles" for uri, _, _ in calls)
-        assert not list((tmp_path / "state" / "transactions").glob("*.json"))
+        assert not list((tmp_path / "state" / "transactions").glob("*"))
         return
     assert code == 0, checked
     code, previewed = run("preview-from-draft", draft_id, "--task-authority", authority,
@@ -1125,23 +1215,27 @@ def test_definition_short_id_draft_checks_and_seals_unique_guid(tmp_path: Path, 
     assert code == 0, previewed
     stored = TransactionStore(tmp_path / "state").load_preview(previewed["transaction_id"])
     prepared = stored.artifact["prepared_operation"]
+    document = prepared["verification_plan"]["plan"]["documents"][0]
+    identity = document["rows"][0]["identity"]
+    assert identity == {"kind": "short_id", "value": number, "source_format": "decimal"}
+    assert type(identity["value"]) is int
     role = prepared["resolved_roles"]["definition.bank[0].inclusion[0]"]
     assert role["object"] == OBJECT_ID and role["row"]["shortId"] == number and type(role["row"]["shortId"]) is int
     assert not any(uri == "ak.wwise.core.soundbank.processDefinitionFiles" for uri, _, _ in calls)
 
-
-@pytest.mark.parametrize("version,number,readback,error", [
-    (version, number, "unique", None) for version in ["2022.1", "2023.1", "2024.1", "2025.1"]
-    for number in [0, 2147483647, 2147483648, 3970659059, 4294967295]
-] + [("2023.1", 3970659059, readback, error) for readback, error in [
-    ("wrong-type", "INVALID_TARGET_TYPE"), ("wrong-short-id", "IDENTITY_MISMATCH"),
-    ("bool", "IDENTITY_MISMATCH"), ("string", "IDENTITY_MISMATCH"), ("missing-short-id", "IDENTITY_MISMATCH"),
-    ("malformed-guid", "IDENTITY_MISMATCH"), ("empty", "AMBIGUOUS_IDENTITY"),
-    ("duplicate", "AMBIGUOUS_IDENTITY"), ("collision", "AMBIGUOUS_IDENTITY")]])
-def test_definition_dialogue_short_id_decimal_boundary_and_counterexamples(tmp_path: Path, version: str,
-    number: int, readback: str, error: str | None) -> None:
-    test_definition_short_id_draft_checks_and_seals_unique_guid(tmp_path, version, "DialogueEvent", "-DialogueEvent\t", None,
-        readback, error, number=number)
+    if readback == "short-id-drift":
+        tx = previewed["transaction_id"]
+        code, shown = run("transaction-show", tx)
+        assert code == 0, shown
+        code, confirmed = run("confirm", tx, "--confirmation-token", shown["confirmation"]["token"])
+        assert code == 0, confirmed
+        rows[0]["shortId"] = number + 1
+        before_execute = len(calls)
+        code, executed = run("execute", tx)
+        assert code == 2 and executed["error_code"] == "ROLE_GUARD_MISMATCH", executed
+        assert ("ak.wwise.core.object.get", {"from": {"id": [OBJECT_ID]}},
+                {"return": list(_SHORT_ID_FIELDS)}) in calls[before_execute:]
+        assert not any(uri == "ak.wwise.core.soundbank.processDefinitionFiles" for uri, _, _ in calls)
 
 
 def test_generate_temporary_bank_preserves_memory_and_language_choices(tmp_path: Path) -> None:
