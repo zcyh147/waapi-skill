@@ -5,9 +5,8 @@ from __future__ import annotations
 
 import argparse
 import os
-from contextvars import ContextVar
 import sys
-import time
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any, Callable, Mapping, NoReturn, Sequence
 
@@ -16,46 +15,79 @@ SKILL_ROOT = Path(__file__).resolve().parents[1]
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
-from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
-from wwise_waapi.gateway_typed import (  # noqa: E402
-    dispatch_typed_call,
-    dispatch_typed_operation,
-    dispatch_typed_zero_call,
-    preflight_typed_operation_input,
-    preflight_typed_request_input,
-    preflight_typed_zero_input,
+from wwise_waapi import gateway_config  # noqa: E402
+from wwise_waapi.authoring_layout import LAYOUT_READS  # noqa: E402
+from wwise_waapi.authoring_ui_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    add_authoring_ui_command_arguments,
+    add_authoring_ui_plan_arguments,
 )
-from wwise_waapi.gateway_reflection import (  # noqa: E402
-    REFLECTION_INVENTORY_CALLS,
-    dispatch_waapi_schema,
-    normalize_reflection_inventory_result,
+from wwise_waapi.builders.debug_lua import MAX_WAL_TREE_NODES  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.cli_console_business_cli import add_cli_console_plan_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.core_business_contracts import core_business_operations  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.debug_business_cli import add_debug_intent_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.dispatcher import WwiseDispatcher  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.exact_artifact_business_cli import add_exact_artifact_plan_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    AUTHORING_UI_EXECUTION_PROFILE,
+    CONSOLE_EXECUTION_PROFILE,
 )
-from wwise_waapi.gateway_project_reads import (  # noqa: E402
-    dispatch_project_defaults,
-    dispatch_status,
-    status_wwise_summary,
+from wwise_waapi.gateway_authoring_layout import (  # noqa: E402
+    dispatch_business_layout_plan,
+    dispatch_layout_inspect,
+    dispatch_layout_read,
+    preflight_layout_blueprint,
+    preflight_layout_read,
 )
-from wwise_waapi.gateway_transaction_decision import (  # noqa: E402
-    confirm_transaction,
-    reject_transaction,
-    show_transaction,
+from wwise_waapi.gateway_authoring_model import (  # noqa: E402
+    dispatch_authoring_resource,
+    dispatch_business_model_plan,
 )
-from wwise_waapi.gateway_transaction_lease import (  # noqa: E402
-    _dispatch_transaction_command_with_execution_lease,
-    dispatch_transaction_command,
+from wwise_waapi.gateway_build_plans import (  # noqa: E402
+    dispatch_business_exact_artifact_plan,
+    dispatch_business_soundbank_plan,
 )
-from wwise_waapi.gateway_transaction_paths import prepared_wire_path_io_audit  # noqa: E402
-from wwise_waapi.gateway_transaction_policy import (  # noqa: E402
-    POLICY_AUTHORIZATION_AUTHORITY,
-    _verify_is_executed_project_transition,
-    require_project_modification_policy,
-    require_transaction_preconnection_policy,
-    transaction_authorization,
+from wwise_waapi.gateway_catalog import (  # noqa: E402
+    describe_capability,
+    describe_native_capability,
+    list_capabilities,
+    list_native_capabilities,
+    list_object_types,
 )
-from wwise_waapi.gateway_transaction_preview import create_transaction_preview  # noqa: E402
-from wwise_waapi.gateway_transaction_reservation import (  # noqa: E402
-    dispatch_operation_draft_preview,
+from wwise_waapi.gateway_command import GatewayCommand  # noqa: E402
+from wwise_waapi.gateway_compound_undo_plan import (  # noqa: E402
+    dispatch_business_compound_undo_plan,
 )
+from wwise_waapi.gateway_connection import (  # noqa: E402
+    require_persisted_connection_binding,
+    resolve_connection,
+)
+from wwise_waapi.gateway_container_projection import gateway_stdout_payload  # noqa: E402
+from wwise_waapi.gateway_contracts import (  # noqa: E402
+    DEFAULT_METADATA_DISCOVERY_TIMEOUT,
+    DEFAULT_TIMEOUT,
+    DEFAULT_TRANSACTION_TIMEOUT,
+    ENV_EVIDENCE_DIR,
+    GATEWAY_RESULT_CONTRACT,
+    MAX_GATEWAY_RESULT_JSON_BYTES,
+    MAX_METADATA_DISCOVERY_GATEWAY_RESULT_BYTES,
+    OFFLINE_CATALOG_COMMANDS,
+    OFFLINE_COMMANDS,
+    TOPIC_STREAM_RECORD_CONTRACT,
+)
+from wwise_waapi.gateway_core_plans import (  # noqa: E402
+    dispatch_business_core_plan,
+    dispatch_business_project_setting_plan,
+)
+from wwise_waapi.gateway_core_reads import (  # noqa: E402
+    dispatch_core_business_read,
+    preflight_core_business_input,
+)
+from wwise_waapi.gateway_debug_reads import (  # noqa: E402
+    dispatch_debug_validate_call,
+    dispatch_debug_wal_tree,
+    preflight_debug_read_input,
+)
+from wwise_waapi.gateway_draft_binding import preflight_retired_media_build_draft  # noqa: E402
 from wwise_waapi.gateway_draft_check import dispatch_operation_draft_check  # noqa: E402
 from wwise_waapi.gateway_draft_existing_batch import dispatch_business_existing_batch  # noqa: E402
 from wwise_waapi.gateway_draft_fields import dispatch_business_field_discovery  # noqa: E402
@@ -69,27 +101,41 @@ from wwise_waapi.gateway_draft_objects import (  # noqa: E402
     dispatch_business_object_binding,
     dispatch_switch_child_context_binding,
 )
+from wwise_waapi.gateway_draft_selector import preflight_business_object_binding_input  # noqa: E402
 from wwise_waapi.gateway_draft_types import dispatch_business_type_discovery  # noqa: E402
 from wwise_waapi.gateway_draft_updates import dispatch_offline_business_draft_update  # noqa: E402
-from wwise_waapi.gateway_source_copy_save import dispatch_source_copy_proof  # noqa: E402
-from wwise_waapi.gateway_voice_source import dispatch_voice_source_continuation  # noqa: E402
-from wwise_waapi.gateway_build_plans import (  # noqa: E402
-    dispatch_business_exact_artifact_plan,
-    dispatch_business_soundbank_plan,
+from wwise_waapi.gateway_encoding import (  # noqa: E402
+    constrain_live_gateway_result,
+    gateway_stdout_json_encoder,
 )
-from wwise_waapi.gateway_compound_undo_plan import (  # noqa: E402
-    dispatch_business_compound_undo_plan,
-)
-from wwise_waapi.gateway_core_plans import (  # noqa: E402
-    dispatch_business_core_plan,
-    dispatch_business_project_setting_plan,
-)
+from wwise_waapi.gateway_errors import GatewayInputError  # noqa: E402
 from wwise_waapi.gateway_host_plans import (  # noqa: E402
     dispatch_business_authoring_ui_update,
     dispatch_business_cli_console_plan,
     dispatch_business_debug_intent,
     dispatch_business_host_ui_debug_plan,
 )
+from wwise_waapi.gateway_metadata import dispatch_metadata  # noqa: E402
+from wwise_waapi.gateway_metadata_input import preflight_metadata_input  # noqa: E402
+from wwise_waapi.gateway_metadata_reads import GatewayMetadataReads  # noqa: E402
+from wwise_waapi.gateway_object_lists import dispatch_buses, dispatch_selected  # noqa: E402
+from wwise_waapi.gateway_operation_schema import describe_operation_schema  # noqa: E402
+from wwise_waapi.gateway_operations import list_gateway_operations  # noqa: E402
+from wwise_waapi.gateway_profiler_reads import (  # noqa: E402
+    dispatch_profiler_game_objects,
+    dispatch_profiler_voice_contributions,
+    preflight_stable_read_input,
+)
+from wwise_waapi.gateway_project_reads import (  # noqa: E402
+    dispatch_project_defaults,
+    dispatch_status,
+)
+from wwise_waapi.gateway_query import dispatch_object_query  # noqa: E402
+from wwise_waapi.gateway_query_input import preflight_query_object_input  # noqa: E402
+from wwise_waapi.gateway_query_pages import preflight_query_page  # noqa: E402
+from wwise_waapi.gateway_query_schema import describe_query_schema  # noqa: E402
+from wwise_waapi.gateway_reflection import dispatch_waapi_schema  # noqa: E402
+from wwise_waapi.gateway_request_schema import describe_request_schema  # noqa: E402
 from wwise_waapi.gateway_runtime_control_plan import (  # noqa: E402
     dispatch_business_runtime_control_plan,
 )
@@ -97,362 +143,201 @@ from wwise_waapi.gateway_soundengine_plan import dispatch_business_soundengine_p
 from wwise_waapi.gateway_source_control_plan import (  # noqa: E402
     dispatch_business_source_control_plan,
 )
-from wwise_waapi.gateway_authoring_layout import (  # noqa: E402
-    dispatch_business_layout_plan,
-    dispatch_layout_inspect,
-    dispatch_layout_read,
-    preflight_layout_blueprint,
-    preflight_layout_read,
-)
-from wwise_waapi.gateway_authoring_model import (  # noqa: E402
-    dispatch_authoring_resource,
-    dispatch_business_model_plan,
-)
-from wwise_waapi.gateway_core_reads import (  # noqa: E402
-    dispatch_core_business_read,
-    preflight_core_business_input,
-)
-from wwise_waapi.gateway_media_filters import (  # noqa: E402
-    canonicalize_bounded_direct_call_request,
-    validate_bounded_direct_call_request,
-)
-from wwise_waapi.gateway_debug_reads import (  # noqa: E402
-    dispatch_debug_validate_call,
-    dispatch_debug_wal_tree,
-    preflight_debug_read_input,
-)
-from wwise_waapi.gateway_object_lists import dispatch_buses, dispatch_selected  # noqa: E402
-from wwise_waapi.gateway_profiler_reads import (  # noqa: E402
-    dispatch_profiler_game_objects,
-    dispatch_profiler_voice_contributions,
-    preflight_stable_read_input,
-)
-from wwise_waapi.gateway_transaction_evidence import (  # noqa: E402
-    transaction_cleanup_payload,
-)
-from wwise_waapi.gateway_transaction_limits import (  # noqa: E402
-    TRANSACTION_VERIFY_SUCCESS_STDOUT_BUDGET_BYTES,
-    transaction_verify_terminal_budget,
-)
-from wwise_waapi.gateway_transaction_projection import (  # noqa: E402
-    TRANSACTION_EXECUTE_SUCCESS_STDOUT_BUDGET_BYTES,
-    TRANSACTION_VERIFICATION_RESULT_SUMMARY_CONTRACT,
-    TRANSACTION_VERIFY_SUCCESS_SUMMARY_CONTRACT,
-    project_successful_transaction_execute_payload,
-    project_successful_transaction_verify_payload,
-    transaction_verify_cleanup_projection_safe,
-)
-from wwise_waapi.gateway_transaction_review import (  # noqa: E402
-    transaction_dispatch_summary,
-    transaction_show_summary,
-)
-from wwise_waapi.gateway_draft_binding import (  # noqa: E402
-    preflight_retired_media_build_draft,
-)
-from wwise_waapi.gateway_draft_selector import (  # noqa: E402
-    preflight_business_object_binding_input,
-)
-from wwise_waapi.gateway_request_schema import (  # noqa: E402
-    core_business_schema_builder,
-    describe_request_schema,
-)
-from wwise_waapi.gateway_container_projection import gateway_stdout_payload  # noqa: E402
-from wwise_waapi.gateway_operation_schema import (  # noqa: E402
-    describe_operation_schema,
-)
-from wwise_waapi.gateway_operations import list_gateway_operations  # noqa: E402
-from wwise_waapi.gateway_schema_binding import (  # noqa: E402
-    operation_draft_schema_digest,
-)
-from wwise_waapi.gateway_query_schema import describe_query_schema  # noqa: E402
+from wwise_waapi.gateway_source_copy_save import dispatch_source_copy_proof  # noqa: E402
+from wwise_waapi.gateway_topic_input import preflight_topic  # noqa: E402
 from wwise_waapi.gateway_topic_schema import describe_topic_schema  # noqa: E402
-from wwise_waapi.gateway_catalog import (  # noqa: E402
-    describe_capability,
-    describe_native_capability,
-    list_capabilities,
-    list_native_capabilities,
-    list_object_types,
-)
-from wwise_waapi.gateway_metadata import dispatch_metadata  # noqa: E402
-from wwise_waapi.gateway_metadata_reads import (  # noqa: E402
-    GatewayMetadataReads,
-)
-from wwise_waapi.gateway_query import dispatch_object_query  # noqa: E402
-from wwise_waapi.gateway_query_pages import (  # noqa: E402
-    preflight_query_page,
-    project_successful_query_object_payload,
-)
-from wwise_waapi.gateway_metadata_input import (  # noqa: E402
-    preflight_metadata_input,
-)
-from wwise_waapi.gateway_query_input import (  # noqa: E402
-    preflight_query_object_input,
-)
-from wwise_waapi.gateway_query_originals import (  # noqa: E402
-    MAX_ORIGINAL_FILE_PATH_BYTES,
-    MAX_ORIGINAL_FILE_REFERENCE_PATH_BYTES,
-    normalize_original_file_system_path,
-    original_file_reference_match_requested,
-)
-from wwise_waapi.gateway_cleanup import (  # noqa: E402
-    cancel_live_command,
-    close_after_error,
-    close_after_result,
-)
 from wwise_waapi.gateway_topic_stream import (  # noqa: E402
     dispatch_topic_stream,
-    mark_stream_terminal,
     require_stream_sink,
     topic_stream_stdout_json_encoder,
 )
-from wwise_waapi.gateway_boundaries import (  # noqa: E402
-    live_authoring_api_boundary,
-    live_authoring_transaction_boundary,
-    live_capability,
-    query_object_required_payload,
-    unreflected_interface_payload,
+from wwise_waapi.gateway_topic_wait import dispatch_topic_wait  # noqa: E402
+from wwise_waapi.gateway_transaction_decision import (  # noqa: E402
+    confirm_transaction,
+    reject_transaction,
+    show_transaction,
 )
-from wwise_waapi.gateway_topic_input import (  # noqa: E402
-    preflight_topic,
-    reserved_topic_wait_timeout,
+from wwise_waapi.gateway_transaction_lease import (  # noqa: E402
+    _dispatch_transaction_command_with_execution_lease,
+    dispatch_transaction_command,
 )
-from wwise_waapi.gateway_topic_wait import (  # noqa: E402
-    dispatch_topic_wait,
-    normalize_topic_event_result,
-    topic_subscription_cleanup_status,
+from wwise_waapi.gateway_transaction_policy import (  # noqa: E402
+    require_project_modification_policy,
+    require_transaction_preconnection_policy,
 )
-from wwise_waapi.gateway_identity import (  # noqa: E402
-    _business_object_path_from_segments,
-    _canonical_guid,
-    _canonical_wwise_path,
-    _single_exact_lookup,
-    normalize_exact_object_absence,
-)
-from wwise_waapi.gateway_reads import (  # noqa: E402
-    current_project,
-    transaction_read_call,
-)
-from wwise_waapi.gateway_response import (  # noqa: E402
-    dispatch_call_summary,
-    require_project_identity,
-    require_single_result_row,
-    require_status_info,
-    strict_call_result_mapping,
-    strict_object_get_rows,
-)
-from wwise_waapi.gateway_copy import (  # noqa: E402
-    GATEWAY_RUNNER_PATH,
-    operation_draft_copy_command,
-)
-from wwise_waapi.gateway_encoding import (  # noqa: E402
-    bounded_gateway_label,
-    constrain_live_gateway_result,
-    gateway_json_document_size,
-    gateway_stdout_json_encoder,
-    probe_gateway_json_document_size,
-)
-from wwise_waapi.gateway_config import (  # noqa: E402
-    load_gateway_config,
-    require_runtime_directory_outside_project,
-    resolve_catalog_versions,
-    resolve_transaction_state_directory,
-    selected_connection_binding,
-)
-from wwise_waapi.gateway_connection import (  # noqa: E402
-    attach_gateway_session_context,
-    detect_live_host,
-    live_dispatcher,
-    require_persisted_connection_binding,
-    resolve_connection,
-)
-from wwise_waapi.gateway_contracts import (  # noqa: E402
-    DEFAULT_METADATA_DISCOVERY_TIMEOUT,
-    DEFAULT_TIMEOUT,
-    DEFAULT_TRANSACTION_TIMEOUT,
-    ENV_EVIDENCE_DIR,
-    GATEWAY_RESULT_CONTRACT,
-    GET_INFO_URI,
-    GET_PROJECT_INFO_URI,
-    MAX_GATEWAY_RESULT_JSON_BYTES,
-    MAX_METADATA_DISCOVERY_GATEWAY_RESULT_BYTES,
-    OBJECT_GET_URI,
-    OFFLINE_CATALOG_COMMANDS,
-    OFFLINE_COMMANDS,
-    TOPIC_STREAM_RECORD_CONTRACT,
-)
-from wwise_waapi.gateway_errors import (  # noqa: E402
-    BusinessFieldInputError,
-    GatewayInputError,
-    GatewayResultShapeError,
-    GatewayTimeoutError,
-    cleanup_failure_evidence,
-    normalize_gateway_exception,
-    require_mapping,
+from wwise_waapi.gateway_transaction_reservation import (  # noqa: E402
+    dispatch_operation_draft_preview,
 )
 from wwise_waapi.gateway_transport import (  # noqa: E402
     ClientFactory,
     GatewayConnection,
-    GatewayDeadline,
-    GatewayTransport,
     default_client_factory,
 )
-from wwise_waapi.recovery import recovery_receipt
-from wwise_waapi.native_catalog import NATIVE_HOSTS  # noqa: E402
-from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    CapabilityCatalog,
-    CapabilityNotFoundError,
-    FIXED_COMMANDS_BY_URI,
+from wwise_waapi.gateway_typed import (  # noqa: E402
+    dispatch_typed_call,
+    dispatch_typed_operation,
+    dispatch_typed_zero_call,
+    preflight_typed_operation_input,
+    preflight_typed_request_input,
+    preflight_typed_zero_input,
 )
-from wwise_waapi.authoring_layout import (  # noqa: E402
-    LAYOUT_READS, LAYOUT_READ_URIS,
-)
-from wwise_waapi.authoring_model_business import model_file_audit  # noqa: E402
-from wwise_waapi.canonical import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    canonical_sha256,
-)
+from wwise_waapi.gateway_voice_source import dispatch_voice_source_continuation  # noqa: E402
+from wwise_waapi.host_ui_debug_business_cli import add_host_ui_debug_plan_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
 from wwise_waapi.manifest import command_manifest_resources  # noqa: E402
-from wwise_waapi.builders.debug_lua import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    MAX_WAL_TREE_NODES,
-)
-from wwise_waapi.metadata_catalog import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    MAX_OBJECT_TYPE_SEARCH_RESULTS,
-)
-from wwise_waapi.builders.query import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    MAX_QUERY_TAKE,
-)
-from wwise_waapi.object_query_outputs import (  # noqa: E402
-    QUERY_BUSINESS_OUTPUTS,
-)
-from wwise_waapi.object_query_related import (  # noqa: E402
-    RELATED_FIELD_MODES,
-)
+from wwise_waapi.media_build_business_cli import add_media_build_read_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.media_build_business_contracts import media_build_business_operations  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.metadata_catalog import MAX_OBJECT_TYPE_SEARCH_RESULTS  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.native_catalog import NATIVE_HOSTS  # noqa: E402
+from wwise_waapi.object_query_outputs import QUERY_BUSINESS_OUTPUTS  # noqa: E402
+from wwise_waapi.object_query_related import RELATED_FIELD_MODES  # noqa: E402
 from wwise_waapi.object_query_schema import (  # noqa: E402
-    MAX_QUERY_BUSINESS_OUTPUTS,
-    MAX_QUERY_CUSTOM_OUTPUTS,
     MAX_QUERY_PAGE_BYTES,
     QUERY_BUSINESS_KINDS,
     QUERY_BUSINESS_RELATIONSHIPS,
     QUERY_BUSINESS_VIEWS,
     QUERY_SCHEMA_SECTIONS,
-    query_business_schema_payload,
 )
-from wwise_waapi.builders.stable_reads import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    STABLE_READ_RESULT_LIMIT_BYTES,
-    build_project_default_work_units_request,
-    normalize_project_default_work_units_result,
-)
-from wwise_waapi.typed_requests import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    TypedRequestFact,
-    dynamic_container_disclosure,
-    materialize_typed_request,
-    request_contract,
-)
-from wwise_waapi.builders.schema import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    validate_resolved_semantic_result,
-    validate_semantic_payload,
-    validate_semantic_result,
-)
-from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    WwiseDispatcher,
-)
-from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    AUTHORING_UI_EXECUTION_PROFILE,
-    CONSOLE_EXECUTION_PROFILE,
-)
-from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    INLINE_TYPED_INPUT_MODE,
-    OPERATION_REQUEST_CONTRACT,
-    OperationContractError,
-    VerificationResult,
-    operation_business_contract,
-    list_operation_specs,
-    operation_input_mode,
-    operation_request_schema_digest,
-)
-from wwise_waapi.typed_operations import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    INLINE_OPERATIONS,
-    TypedOperationInputError,
-    materialize_inline_operation_request,
-)
-from wwise_waapi.operation_drafts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    OperationDraftStore,
-)
-from wwise_waapi.cli_console_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_cli_console_plan_arguments,
-)
-from wwise_waapi.host_ui_debug_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_host_ui_debug_plan_arguments,
-)
-from wwise_waapi.host_ui_debug_business import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    materialize_waapi_schema_read_args,
-)
-from wwise_waapi.core_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    core_business_operations,
-)
-from wwise_waapi.source_control_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    source_control_business_draft_operations,
-)
-from wwise_waapi.source_control_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_source_control_arguments,
-)
-from wwise_waapi.media_build_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    media_build_business_operations,
-)
-from wwise_waapi.media_build_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_media_build_read_arguments,
-)
+from wwise_waapi.recovery import recovery_receipt  # noqa: E402
 from wwise_waapi.runtime_inspection_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     runtime_inspection_business_read_operations,
 )
+from wwise_waapi.soundbank_business_cli import add_soundbank_plan_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
 from wwise_waapi.soundengine_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    LOAD_BANK_URI,
-    SET_DEFAULT_LISTENERS_URI,
-    SET_LISTENERS_URI,
-    SET_LISTENER_SPATIALIZATION_URI,
-    SET_OBSTRUCTION_OCCLUSION_URI,
-    SET_OUTPUT_BUS_VOLUME_URI,
-    SET_STATE_URI,
-    UNLOAD_BANK_URI,
     soundengine_control_business_read_operations,
 )
-from wwise_waapi.business_declarations import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    semantic_kind_for_live_type,
+from wwise_waapi.source_control_business_cli import add_source_control_arguments  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.subscriptions import MAX_WAIT_EVENT_COUNT  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.transaction_runtime import DEFAULT_PREVIEW_TTL_SECONDS  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.transactions import STATE_DIRECTORY_ENV  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.typed_operations import INLINE_OPERATIONS  # noqa: E402  # pyright: ignore[reportMissingImports]
+
+# The Broker, maintenance tools and historical fixtures load this script by path.
+# Re-export only the helpers they still read from that exact Skill instance.
+from wwise_waapi.builders.query import MAX_QUERY_TAKE as MAX_QUERY_TAKE  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.builders.schema import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    validate_semantic_result as validate_semantic_result,
 )
-from wwise_waapi.soundbank_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_soundbank_plan_arguments,
+from wwise_waapi.canonical import canonical_sha256 as canonical_sha256  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.gateway_boundaries import (  # noqa: E402
+    live_authoring_transaction_boundary as live_authoring_transaction_boundary,
+    query_object_required_payload as query_object_required_payload,
 )
-from wwise_waapi.exact_artifact_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_exact_artifact_plan_arguments,
+from wwise_waapi.gateway_config import (  # noqa: E402
+    require_runtime_directory_outside_project as require_runtime_directory_outside_project,
+    resolve_transaction_state_directory as resolve_transaction_state_directory,
+    selected_connection_binding as selected_connection_binding,
 )
-from wwise_waapi.authoring_ui_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_authoring_ui_command_arguments,
-    add_authoring_ui_plan_arguments,
+from wwise_waapi.gateway_connection import (  # noqa: E402
+    attach_gateway_session_context as attach_gateway_session_context,
 )
-from wwise_waapi.debug_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    add_debug_intent_arguments,
+from wwise_waapi.gateway_copy import (  # noqa: E402
+    GATEWAY_RUNNER_PATH as GATEWAY_RUNNER_PATH,
+    operation_draft_copy_command as operation_draft_copy_command,
+)
+from wwise_waapi.gateway_encoding import (  # noqa: E402
+    gateway_json_document_size as gateway_json_document_size,
+    probe_gateway_json_document_size as probe_gateway_json_document_size,
+)
+from wwise_waapi.gateway_errors import (  # noqa: E402
+    BusinessFieldInputError as BusinessFieldInputError,
+    GatewayResultShapeError as GatewayResultShapeError,
+    GatewayTimeoutError as GatewayTimeoutError,
+    normalize_gateway_exception as normalize_gateway_exception,
+    require_mapping as require_mapping,
+)
+from wwise_waapi.gateway_identity import (  # noqa: E402
+    _business_object_path_from_segments as _business_object_path_from_segments,
+    _canonical_guid as _canonical_guid,
+    _canonical_wwise_path as _canonical_wwise_path,
+    _single_exact_lookup as _single_exact_lookup,
+    normalize_exact_object_absence as normalize_exact_object_absence,
+)
+from wwise_waapi.gateway_media_filters import (  # noqa: E402
+    canonicalize_bounded_direct_call_request as canonicalize_bounded_direct_call_request,
+    validate_bounded_direct_call_request as validate_bounded_direct_call_request,
+)
+from wwise_waapi.gateway_query_originals import (  # noqa: E402
+    MAX_ORIGINAL_FILE_PATH_BYTES as MAX_ORIGINAL_FILE_PATH_BYTES,
+    MAX_ORIGINAL_FILE_REFERENCE_PATH_BYTES as MAX_ORIGINAL_FILE_REFERENCE_PATH_BYTES,
+    normalize_original_file_system_path as normalize_original_file_system_path,
+)
+from wwise_waapi.gateway_query_pages import (  # noqa: E402
+    project_successful_query_object_payload as project_successful_query_object_payload,
+)
+from wwise_waapi.gateway_reads import (  # noqa: E402
+    current_project as current_project,
+    transaction_read_call as transaction_read_call,
+)
+from wwise_waapi.gateway_schema_binding import (  # noqa: E402
+    operation_draft_schema_digest as operation_draft_schema_digest,
+)
+from wwise_waapi.gateway_topic_input import (  # noqa: E402
+    reserved_topic_wait_timeout as reserved_topic_wait_timeout,
+)
+from wwise_waapi.gateway_topic_wait import (  # noqa: E402
+    normalize_topic_event_result as normalize_topic_event_result,
+    topic_subscription_cleanup_status as topic_subscription_cleanup_status,
+)
+from wwise_waapi.gateway_transaction_evidence import (  # noqa: E402
+    transaction_cleanup_payload as transaction_cleanup_payload,
+)
+from wwise_waapi.gateway_transaction_limits import (  # noqa: E402
+    TRANSACTION_VERIFY_SUCCESS_STDOUT_BUDGET_BYTES as TRANSACTION_VERIFY_SUCCESS_STDOUT_BUDGET_BYTES,
+    transaction_verify_terminal_budget as transaction_verify_terminal_budget,
+)
+from wwise_waapi.gateway_transaction_paths import (  # noqa: E402
+    prepared_wire_path_io_audit as prepared_wire_path_io_audit,
+)
+from wwise_waapi.gateway_transaction_policy import (  # noqa: E402
+    POLICY_AUTHORIZATION_AUTHORITY as POLICY_AUTHORIZATION_AUTHORITY,
+    transaction_authorization as transaction_authorization,
+)
+from wwise_waapi.gateway_transaction_preview import (  # noqa: E402
+    create_transaction_preview as create_transaction_preview,
+)
+from wwise_waapi.gateway_transaction_projection import (  # noqa: E402
+    TRANSACTION_EXECUTE_SUCCESS_STDOUT_BUDGET_BYTES as TRANSACTION_EXECUTE_SUCCESS_STDOUT_BUDGET_BYTES,
+    TRANSACTION_VERIFICATION_RESULT_SUMMARY_CONTRACT as TRANSACTION_VERIFICATION_RESULT_SUMMARY_CONTRACT,
+    TRANSACTION_VERIFY_SUCCESS_SUMMARY_CONTRACT as TRANSACTION_VERIFY_SUCCESS_SUMMARY_CONTRACT,
+    project_successful_transaction_execute_payload as project_successful_transaction_execute_payload,
+    project_successful_transaction_verify_payload as project_successful_transaction_verify_payload,
+)
+from wwise_waapi.gateway_transaction_review import (  # noqa: E402
+    transaction_dispatch_summary as transaction_dispatch_summary,
+    transaction_show_summary as transaction_show_summary,
+)
+from wwise_waapi.gateway_transport import (  # noqa: E402
+    GatewayDeadline as GatewayDeadline,
+    GatewayTransport as GatewayTransport,
+)
+from wwise_waapi.object_query_schema import (  # noqa: E402
+    MAX_QUERY_BUSINESS_OUTPUTS as MAX_QUERY_BUSINESS_OUTPUTS,
+    MAX_QUERY_CUSTOM_OUTPUTS as MAX_QUERY_CUSTOM_OUTPUTS,
+    query_business_schema_payload as query_business_schema_payload,
 )
 from wwise_waapi.operation_composer import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    operation_composer_digest,
-    parse_typed_action_cli_arguments,
+    operation_composer_digest as operation_composer_digest,
+)
+from wwise_waapi.operation_drafts import OperationDraftStore as OperationDraftStore  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    OperationContractError as OperationContractError,
+    VerificationResult as VerificationResult,
+    list_operation_specs as list_operation_specs,
+    operation_business_contract as operation_business_contract,
+    operation_request_schema_digest as operation_request_schema_digest,
 )
 from wwise_waapi.platform_paths import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    WWISE_WIRE_PATH_INPUT_AUDIT_CONTRACT,
-    WwiseWirePathError,
-)
-from wwise_waapi.subscriptions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    MAX_WAIT_EVENT_COUNT,
+    WWISE_WIRE_PATH_INPUT_AUDIT_CONTRACT as WWISE_WIRE_PATH_INPUT_AUDIT_CONTRACT,
+    WwiseWirePathError as WwiseWirePathError,
 )
 from wwise_waapi.transaction_locality import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    is_loopback_waapi_host,
+    is_loopback_waapi_host as is_loopback_waapi_host,
 )
-from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    DEFAULT_PREVIEW_TTL_SECONDS,
-    build_project_guard,
-)
-from wwise_waapi.transactions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    STATE_DIRECTORY_ENV,
-    TransactionState,
-    TransactionStore,
+from wwise_waapi.transaction_runtime import build_project_guard as build_project_guard  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.transactions import TransactionStore as TransactionStore  # noqa: E402  # pyright: ignore[reportMissingImports]
+from wwise_waapi.typed_requests import (  # noqa: E402  # pyright: ignore[reportMissingImports]
+    dynamic_container_disclosure as dynamic_container_disclosure,
+    request_contract as request_contract,
 )
 
 
@@ -2722,53 +2607,7 @@ def _execute_gateway_unconstrained(
     except _ArgumentRejection as rejection:
         return 2, rejection.payload(parser, args)
     source_env = dict(os.environ if env is None else env)
-    runtime_endpoint: dict[str, Any] | None = None
-    runtime_detected_version: str | None = None
-    runtime_is_command_line: bool | None = None
-    command_routing_started = False
-
-    def finish(exit_code: int, payload: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        enriched = dict(payload)
-        try:
-            recovery_policy = load_gateway_config(source_env).config.project_modification_policy
-        except Exception:
-            recovery_policy = "unavailable"
-        recovery = recovery_receipt(enriched, policy=recovery_policy, command_routing_started=command_routing_started)
-        if recovery is not None:
-            if "agent_result" in enriched:
-                agent_result = enriched.pop("agent_result")
-                enriched["recovery"] = recovery
-                enriched["agent_result"] = agent_result
-            else:
-                enriched["recovery"] = recovery
-        if args.command == "stream-topic":
-            mark_stream_terminal(enriched)
-        if runtime_endpoint is not None and "endpoint" not in enriched:
-            enriched["endpoint"] = dict(runtime_endpoint)
-        if runtime_detected_version is not None and "detected_version" not in enriched:
-            enriched["detected_version"] = runtime_detected_version
-        if runtime_is_command_line is not None and "is_command_line" not in enriched:
-            enriched["is_command_line"] = runtime_is_command_line
-            if "agent_result" in enriched:
-                enriched["agent_result"] = enriched.pop("agent_result")
-        if (
-            (args.command.startswith("draft-") and args.command != "draft-start")
-            or args.command == "transaction-show"
-        ):
-            # Draft and transaction continuations require opaque state emitted
-            # by an earlier Gateway result in this conversation. That earlier
-            # result already supplied the one-time session introduction.
-            # Repeating it can push a complete continuation past the Agent's
-            # visible shell frame, so return only the durable delta/review and
-            # its exact next action.
-            return exit_code, enriched
-        return exit_code, attach_gateway_session_context(
-            enriched,
-            args=args,
-            env=source_env,
-        )
-
-    cleanup_failure: BaseException | None = None
+    command = GatewayCommand(args, source_env)
     try:
         if args.version is not None and args.command not in OFFLINE_CATALOG_COMMANDS:
             raise GatewayInputError(
@@ -2800,7 +2639,7 @@ def _execute_gateway_unconstrained(
         if args.command in {"wait-topic", "stream-topic"}:
             route_boundary = preflight_topic(args, env=source_env)
             if route_boundary is not None:
-                return finish(2, route_boundary)
+                return command.finish(2, route_boundary)
         if args.command == "draft-declare-layout-plan":
             preflight_layout_blueprint(args)
         if args.command == "query-object" and args.result_query is None:
@@ -2821,7 +2660,7 @@ def _execute_gateway_unconstrained(
                 args, env=source_env, parse_args=lambda argv: build_parser().parse_args(argv)
             )
             if result is not None:
-                return finish(0, result)
+                return command.finish(0, result)
         if args.command in {"draft-apply", "draft-check", "preview-from-draft"}:
             preflight_retired_media_build_draft(args, env=source_env)
         if args.command == "typed-operation":
@@ -2834,117 +2673,16 @@ def _execute_gateway_unconstrained(
             preflight_business_object_binding_input(args)
         if args.command in OFFLINE_COMMANDS:
             payload = dispatch_offline_command(args, env=source_env)
-            return finish(0 if payload.get("ok") else 2, payload)
+            return command.finish(0 if payload.get("ok") else 2, payload)
         connection = resolve_connection(args, env=source_env)
-        runtime_endpoint = {
-            "host": connection.host,
-            "port": connection.port,
-            "url": connection.url,
-        }
-        factory = client_factory or default_client_factory
-        transport = GatewayTransport(connection.url, factory, deadline=connection.deadline)
-        try:
-            wait_for_project_transition = _verify_is_executed_project_transition(
-                args,
-                env=source_env,
-            )
-            live_info, detected_version, runtime_is_command_line = detect_live_host(
-                connection, transport, wait_for_project_transition=wait_for_project_transition,
-            )
-            runtime_detected_version = detected_version
-            dispatcher = live_dispatcher(connection, transport, detected_version, runtime_is_command_line)
-            command_routing_started = True
-            payload = dispatch_command(
-                args,
-                env=source_env,
-                connection=connection,
-                detected_version=detected_version,
-                live_info=require_mapping(live_info, "getInfo response"),
-                dispatcher=dispatcher,
-                stream_sink=stream_sink,
-            )
-            if payload.get("ok"):
-                connection.deadline.require_remaining(f"finalize {args.command}")
-        except KeyboardInterrupt as cancellation:
-            return finish(130, cancel_live_command(args, connection, transport, cancellation))
-        except Exception as primary_exc:
-            cleanup_failure = close_after_error(transport, primary_exc)
-            raise
-        else:
-            payload, post_result_cleanup_failed = close_after_result(transport, payload)
-        if (
-            args.command == "verify"
-            and not post_result_cleanup_failed
-            and payload.get("ok") is True
-            and payload.get("status") in (
-                TransactionState.VERIFIED.value,
-                TransactionState.RESULT_SCHEMA_CHECKED.value,
-            )
-            and transaction_verify_cleanup_projection_safe(payload.get("cleanup"))
-        ):
-            payload = project_successful_transaction_verify_payload(
-                payload, state_dir=resolve_transaction_state_directory(args, env=source_env))
-        if (
-            args.command == "query-object"
-            and not original_file_reference_match_requested(args)
-            and not post_result_cleanup_failed
-        ):
-            payload = project_successful_query_object_payload(
-                payload,
-                detail=args.detail,
-            )
-        if (
-            args.command == "draft-check"
-            and payload.get("query_layer") == "structured-builder"
-            and not post_result_cleanup_failed
-        ):
-            payload = project_successful_query_object_payload(
-                payload,
-                detail=args.detail,
-            )
-    except Exception as exc:  # noqa: BLE001 - the CLI always returns structured failure JSON
-        normalized = normalize_gateway_exception(exc)
-        details = normalized.get("details")
-        if cleanup_failure is not None:
-            merged_details = dict(details) if isinstance(details, Mapping) else {}
-            merged_details["cleanup_failure"] = cleanup_failure_evidence(cleanup_failure)
-            details = merged_details
-        error_payload: dict[str, Any] = {
-            "contract": GATEWAY_RESULT_CONTRACT,
-            "ok": False,
-            "status": "error",
-            "command": getattr(args, "command", None),
-            "error_code": normalized["error_code"],
-            "message": normalized["message"],
-            "details": details,
-        }
-        if normalized["error_code"] == "UNKNOWN_PROJECT_LANGUAGE" or (
-            isinstance(details, Mapping) and isinstance(details.get("issues"), list) and any(
-                isinstance(issue, Mapping) and issue.get("error_code") == "UNKNOWN_PROJECT_LANGUAGE"
-                for issue in details["issues"]
-            )
-        ):
-            error_payload["next_command"] = gateway_copy.transaction_next_command(
-                "metadata", ["metadata", "types", "--meaning", "Language", "--page-size", "64"],
-                state_dir=args.state_dir,
-            )
-        if getattr(args, "command", None) == "transaction-show" and isinstance(
-            details, Mapping
-        ):
-            for key, maximum in (
-                ("transaction_id", 128),
-                ("state", 80),
-                ("artifact_hash", 128),
-            ):
-                value = bounded_gateway_label(details.get(key), maximum)
-                if value is not None:
-                    error_payload[key] = value
-        return finish(2, error_payload)
-    # ``ok`` describes the completed WAAPI/business operation. A non-zero exit
-    # with ``ok: true`` means only post-result cleanup failed; callers must keep
-    # mutation execution facts and must not infer that retrying is safe.
-    exit_code = 2 if post_result_cleanup_failed else (0 if payload.get("ok") else 2)
-    return finish(exit_code, payload)
+        return command.run_live(
+            connection,
+            client_factory=client_factory or default_client_factory,
+            dispatch_command=dispatch_command,
+            stream_sink=stream_sink,
+        )
+    except Exception as exc:  # noqa: BLE001 - always emit structured failure JSON
+        return command.failure(exc)
 
 
 def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]) -> dict[str, Any]:
@@ -3025,405 +2763,119 @@ def dispatch_command(
         "detected_version": detected_version,
         "is_command_line": bool(live_info.get("isCommandLine")),
     }
-    if args.command == 'authoring-resource':
-        return dispatch_authoring_resource(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+    read: dict[str, Any] = {
+        "connection": connection,
+        "detected_version": detected_version,
+        "dispatcher": dispatcher,
+        "common": common,
+    }
+    live = {**read, "env": env, "live_info": live_info}
+
+    if args.command == "authoring-resource":
+        return dispatch_authoring_resource(args, **live)
     if args.command == "draft-declare-model-plan":
-        return dispatch_business_model_plan(args, env=env, connection=connection, detected_version=detected_version,
-            live_info=live_info, dispatcher=dispatcher, common=common)
+        return dispatch_business_model_plan(args, **live)
     if args.command == "draft-declare-layout-plan":
-        return dispatch_business_layout_plan(args, env=env, connection=connection,
-            detected_version=detected_version, live_info=live_info, dispatcher=dispatcher, common=common)
+        return dispatch_business_layout_plan(args, **live)
     if args.command == "layout-inspect":
-        return dispatch_layout_inspect(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_layout_inspect(args, **live)
     if args.command == "layout-read":
-        return dispatch_layout_read(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_layout_read(args, **live)
     if args.command == "core-call":
-        return dispatch_core_business_read(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_core_business_read(args, **live)
     if args.command == "draft-declare-core-plan":
-        return dispatch_business_core_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_core_plan(args, **live)
     if args.command == "draft-declare-project-setting-plan":
-        return dispatch_business_project_setting_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_project_setting_plan(args, **live)
     if args.command == "draft-declare-runtime-control-plan":
-        return dispatch_business_runtime_control_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_runtime_control_plan(args, **live)
     if args.command == "draft-declare-soundengine-plan":
-        return dispatch_business_soundengine_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_soundengine_plan(args, **live)
     if args.command == "draft-declare-source-control-plan":
-        return dispatch_business_source_control_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_source_control_plan(args, **live)
     if args.command == "continue-voice-source":
-        return dispatch_voice_source_continuation(args, env=env, connection=connection,
-            detected_version=detected_version, live_info=live_info, dispatcher=dispatcher, common=common)
-    if args.command == 'continue-source-copy-proof':
-        return dispatch_source_copy_proof(args, env=env, connection=connection, detected_version=detected_version,
-            live_info=live_info, dispatcher=dispatcher, common=common,
-            verify_with_lease=_dispatch_transaction_command_with_execution_lease)
+        return dispatch_voice_source_continuation(args, **live)
+    if args.command == "continue-source-copy-proof":
+        return dispatch_source_copy_proof(
+            args, **live, verify_with_lease=_dispatch_transaction_command_with_execution_lease,
+        )
     if args.command == "draft-check":
         # One domain continuation; native writes still use ordinary Previews.
         return dispatch_operation_draft_check(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "draft-bind-switch-child-context":
-        return dispatch_switch_child_context_binding(args, env=env, connection=connection, detected_version=detected_version,
-            live_info=live_info, dispatcher=dispatcher, common=common)
+        return dispatch_switch_child_context_binding(args, **live)
     if args.command == "draft-bind-object":
-        return dispatch_business_object_binding(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_object_binding(args, **live)
     if args.command == "draft-declare-soundbank-plan":
-        return dispatch_business_soundbank_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_soundbank_plan(args, **live)
     if args.command == "draft-declare-artifact-plan":
-        return dispatch_business_exact_artifact_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_exact_artifact_plan(args, **live)
     if args.command == "draft-declare-cli-console-plan":
-        return dispatch_business_cli_console_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_cli_console_plan(args, **live)
     if args.command == "draft-declare-host-plan":
-        return dispatch_business_host_ui_debug_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_host_ui_debug_plan(args, **live)
     if args.command in {"draft-declare-ui-plan", "draft-add-ui-command"}:
-        return dispatch_business_authoring_ui_update(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_authoring_ui_update(args, **live)
     if args.command == "draft-declare-debug-intent":
-        return dispatch_business_debug_intent(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_debug_intent(args, **live)
     if args.command == "draft-declare-undo-plan":
-        return dispatch_business_compound_undo_plan(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_compound_undo_plan(args, **live)
     if args.command == "draft-discover-fields":
         return dispatch_business_field_discovery(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "draft-declare-existing-batch":
-        return dispatch_business_existing_batch(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_business_existing_batch(args, **live)
     if args.command == "draft-discover-types":
         return dispatch_business_type_discovery(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "preview-from-draft":
         return dispatch_operation_draft_preview(
-            args,
-            env=env,
-            metadata_cached_read_call=metadata_cached_read_call,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "waapi-schema":
-        return dispatch_waapi_schema(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_waapi_schema(args, **read, live_info=live_info)
     if args.command == "status":
-        return dispatch_status(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_status(args, **read)
     if args.command == "project-default-work-units":
-        return dispatch_project_defaults(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_project_defaults(args, **read)
     if args.command == "typed-call":
         return dispatch_typed_call(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "typed-operation":
         return dispatch_typed_operation(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "typed-zero-call":
         return dispatch_typed_zero_call(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
+            args, **live, metadata_cached_read_call=metadata_cached_read_call,
         )
     if args.command == "profiler-game-objects":
-        return dispatch_profiler_game_objects(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_profiler_game_objects(args, **read)
     if args.command == "profiler-voice-contributions":
-        return dispatch_profiler_voice_contributions(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_profiler_voice_contributions(args, **live)
     if args.command == "debug-wal-tree":
-        return dispatch_debug_wal_tree(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_debug_wal_tree(args, **live)
     if args.command == "debug-validate-call":
-        return dispatch_debug_validate_call(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_debug_validate_call(args, **read)
     if args.command == "buses":
-        return dispatch_buses(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_buses(args, **read)
     if args.command == "selected":
-        return dispatch_selected(
-            args,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_selected(args, **read, live_info=live_info)
     if args.command == "query-object":
-        return dispatch_object_query(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_object_query(args, **live)
     if args.command == "metadata":
-        return dispatch_metadata(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            metadata_cached_read_call=metadata_cached_read_call,
-        )
+        return dispatch_metadata(args, **live, metadata_cached_read_call=metadata_cached_read_call)
     if args.command == "stream-topic":
-        return dispatch_topic_stream(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-            stream_sink=stream_sink,
-        )
+        return dispatch_topic_stream(args, **live, stream_sink=stream_sink)
     if args.command == "wait-topic":
-        return dispatch_topic_wait(
-            args, env=env, connection=connection, detected_version=detected_version,
-            live_info=live_info, dispatcher=dispatcher, common=common,
-        )
+        return dispatch_topic_wait(args, **live)
     if args.command in {"execute", "verify"}:
-        return dispatch_transaction_command(
-            args,
-            env=env,
-            connection=connection,
-            detected_version=detected_version,
-            live_info=live_info,
-            dispatcher=dispatcher,
-            common=common,
-        )
+        return dispatch_transaction_command(args, **live)
     raise GatewayInputError(f"unsupported command: {args.command}")
 
 

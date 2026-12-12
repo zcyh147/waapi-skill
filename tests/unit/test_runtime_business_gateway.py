@@ -3487,15 +3487,16 @@ def test_log_message_terminal_allowance_requires_resolved_channel_and_severity(v
 @pytest.mark.parametrize('message', ('界' * 5461 + 'a', '\t' * 16384), ids=('utf8', 'escaped'))
 def test_log_message_maximum_transaction_keeps_exact_agent_result_and_journal(tmp_path, monkeypatch, console, message):
     from copy import deepcopy
+    from wwise_waapi import gateway_command
     from tests.unit.test_console_log_observer_gateway import ConsoleLogClient
     client = ConsoleLogClient(tmp_path) if console else _LogControlClient(tmp_path)
     state = tmp_path / 'state'
     original_payloads = []
-    project = gateway.project_successful_transaction_verify_payload
+    project = gateway_command.project_successful_transaction_verify_payload
     def record_projection_input(payload, **kwargs):
         original_payloads.append(deepcopy(payload))
         return project(payload, **kwargs)
-    monkeypatch.setattr(gateway, 'project_successful_transaction_verify_payload', record_projection_input)
+    monkeypatch.setattr(gateway_command, 'project_successful_transaction_verify_payload', record_projection_input)
     preview, invoke = _public_runtime_preview(tmp_path, client, state, 'ak.wwise.core.log.addItem', ('--message', message))
     executed = invoke(['execute', preview['transaction_id']])
     try:
@@ -3542,5 +3543,5 @@ def test_log_message_maximum_transaction_keeps_exact_agent_result_and_journal(tm
         if damage == 'failed-assertion': changed['verification']['assertions'][0]['passed'] = False
         else: changed['agent_result']['state'] = 'executed_unverified'
         with pytest.raises(gateway.GatewayResultShapeError) as caught:
-            gateway.project_successful_transaction_verify_payload(changed)
+            gateway_command.project_successful_transaction_verify_payload(changed)
         assert caught.value.error_code == 'INVALID_VERIFY_SUCCESS_PROJECTION'
