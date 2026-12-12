@@ -1197,3 +1197,258 @@ def _source_plugin_selection_runtime(tmp_path, workflow, *, fault=None, version=
         return result
     task.call = call
     return runtime, commands, writes, selections, task
+
+
+def test_tone_workflow_records_requested_file_creation_only(tmp_path, workflow, monkeypatch):
+    from contextlib import closing
+    from tests.destructive.support import category_evidence
+    from tests.unit.test_host_ui_debug_business_adapter import _ToneFileClient
+
+    fixture, _, _ = _fixture_run(tmp_path, workflow, monkeypatch)
+    target = tmp_path / "category.jsonl"
+    monkeypatch.setenv("WWISE_CATEGORY_EVIDENCE_PATH", str(target))
+    monkeypatch.setattr(exact_real_evidence, "append_category_evidence", category_evidence.append_category_evidence)
+    monkeypatch.setattr(exact_real_evidence, "exact_transaction_outcomes", category_evidence.exact_transaction_outcomes)
+    with closing(fixture):
+        runtime = next(fixture)
+        runtime.lifecycle.waapi_url = "ws://127.0.0.1:7312/waapi"
+        client = _ToneFileClient(tmp_path, runtime.version, is_command_line=True)
+        client.artifact_bytes = b"opaque native output"
+        execute = workflow.waapi_gateway.execute_gateway
+        monkeypatch.setattr(workflow.waapi_gateway, "execute_gateway",
+                            lambda argv, **kwargs: execute(argv, **kwargs, client_factory=lambda _: client))
+
+        workflow.test_host_ui_debug_business_generates_exact_tone_wav(runtime)
+        output = runtime.sandbox.sandbox_root / "host-ui-debug-tone" / "tone-2023.1.wav"
+        args, = [args for uri, args, _ in client.calls if uri == "ak.wwise.debug.generateToneWAV"]
+        assert Path(args["path"]) == output and output.read_bytes() == client.artifact_bytes
+        with pytest.raises(StopIteration):
+            next(fixture)
+    final = json.loads(target.read_text().splitlines()[-1])
+    assert final["invocation"]["phase"] == "final" and final["invocation"]["outcome"] == "PASS"
+    assert [row["state"] for row in final["transactions"]] == ["verified"]
+    tone, = [row for row in final["categories"] if row["category"] == "host-ui-debug-tone-wav"]
+    assert tone["status"] == "PASS" and tone["verifier_strength"] == "tone_file_creation"
+
+
+@pytest.mark.parametrize("version,fail", [
+    pytest.param("2021.1", False, id="2021.1"),
+    pytest.param("2022.1", False, id="2022.1"),
+    pytest.param("2022.1", True, id="assignment-failure"),
+])
+def test_standard_audio_workflow_file_scope(tmp_path, workflow, monkeypatch, version, fail):
+    """Simulate completed Gateway operations, retaining real input files and readback oracles."""
+    from tests.unit import test_workflow_evidence as evidence
+
+    root = tmp_path / "owned"
+    project = root / "project"
+    project.mkdir(parents=True)
+    calls, deleted = [], []
+    mixers = iter([evidence.INCLUDED_ID, evidence.OTHER_ID])
+    roles = {"SoundBank": evidence.BANK_ID, "SwitchContainer": evidence.CONTAINER_ID,
+             "Sound": evidence.CHILD_ID}
+    imported = [evidence.TARGET_ID, "{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}"]
+    sources = [evidence.SOURCE_ID, "{BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB}"]
+    inclusions = {}
+
+    def create(runtime, *, object_type, name, parent):
+        calls.append(object_type)
+        return next(mixers) if object_type == "ActorMixer" else roles[object_type]
+
+    def query(argv, *, live):
+        assert live and argv[0] == "query-object"
+        path = "\\" + "\\".join(argv[2::2])
+        identity = {r"\Switches\SS_Impact\SS_FS_Type": evidence.GROUP_ID,
+                    r"\Switches\SS_Impact\SS_FS_Type\Crawl": evidence.SWITCH_ID}[path]
+        return {"count": 1, "objects": [{"path": path, "id": identity}]}
+
+    def execute(runtime, *, operation, arguments):
+        calls.append(operation)
+        if operation == "audio.import":
+            rows = []
+            for row, target, source in zip(arguments["imports"], imported, sources, strict=True):
+                wav = Path(row["audio_file"])
+                assert wav.is_file() and wav.parent == project / "GatewayWorkflowAudio"
+                path = r"\Actor-Mixer Hierarchy\Default Work Unit" + "\\" + wav.stem
+                rows.extend([
+                    {"id": target, "type": "Sound", "path": path, "notes": row["notes"], "activeSource": source},
+                    {"id": source, "type": "AudioFileSource", "path": path + "\\" + wav.stem},
+                ])
+            return {"execute": {"dispatch_result": {"result": {"objects": rows}}},
+                    "verification_evidence": evidence._verification(operation, [
+                        {"uri": "ak.wwise.core.object.get", "result": {"return": rows}}])}
+        if operation == "soundbank.setInclusions":
+            if arguments["mode"] == "replace":
+                inclusions.clear()
+            for item in arguments["inclusions"]:
+                identity = item["object"]["value"]
+                if arguments["mode"] == "remove":
+                    del inclusions[identity]
+                else:
+                    inclusions[identity] = item["filters"]
+            return {"verification_evidence": evidence._verification(operation, [{
+                "uri": "ak.wwise.core.soundbank.getInclusions", "args": {"soundbank": evidence.BANK_ID},
+                "result": {"inclusions": [{"object": key, "filter": value} for key, value in inclusions.items()]},
+            }])}
+        if operation == "soundbank.generate":
+            assert arguments["write_to_disk"] and Path(arguments["io_root"]) == root
+        if operation == "soundbank.convertExternalSources":
+            assert version != "2021.1"
+            source, = arguments["sources"]
+            assert Path(source["input"]) == root / "gateway-external.wsources"
+            assert Path(source["output"]) == root / "external-output"
+        if operation.startswith("switchContainer."):
+            if fail:
+                raise RuntimeError("assignment refused")
+            return {"verification_evidence": evidence._switch_verification(
+                should_exist=operation == "switchContainer.addAssignment")}
+
+    def delete(runtime, identity):
+        deleted.append(identity)
+        if fail and identity == evidence.BANK_ID:
+            raise RuntimeError("bank cleanup refused")
+
+    monkeypatch.setattr(workflow, "_create_object", create)
+    monkeypatch.setattr(workflow, "_complete_transaction", execute)
+    monkeypatch.setattr(workflow, "_save_sandbox_project", lambda runtime: calls.append("save"))
+    monkeypatch.setattr(workflow, "_delete_if_present_via_transaction", delete)
+    runtime = SimpleNamespace(version=version, category_results=[], gateway=query,
+        packaged_status=lambda: calls.append("status"), sandbox=SimpleNamespace(sandbox_root=root, sandbox_path=project))
+    node = workflow.test_closed_gateway_workflows_across_selected_version
+    cleanup_order = [*imported, evidence.BANK_ID, evidence.INCLUDED_ID, evidence.OTHER_ID,
+                     evidence.CHILD_ID, evidence.CONTAINER_ID]
+    if fail:
+        with pytest.raises(RuntimeError, match="assignment refused") as caught:
+            node(runtime)
+        assert calls[-1] == "switchContainer.addAssignment"
+        assert deleted == cleanup_order
+        assert "bank cleanup refused" in caught.value.__notes__[0]
+        assert runtime.category_results == []
+        return
+    node(runtime)
+    external = version == "2022.1"
+    assert calls == [
+        "status", *([] if external else ["save"]), "audio.import", "ActorMixer", "ActorMixer", "SoundBank",
+        *(["soundbank.setInclusions"] * 6), "save", "soundbank.generate",
+        *(["soundbank.convertExternalSources"] if external else []),
+        "SwitchContainer", "object.setReference", "Sound", "switchContainer.addAssignment",
+        "switchContainer.removeAssignment",
+    ]
+    assert deleted == cleanup_order
+    assert (root / "gateway-external.wsources").is_file() is external
+    assert (root / "external-media").exists() is external
+    assert len(list((root / "external-media").glob("*.wav"))) == int(external)
+    assert not list(root.rglob("*.tsv"))
+    categories = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node)
+    assert [row["category"] for row in categories] == [
+        "object-topology", "scalar-reference-link", "relationship", "soundbank-file-artifact",
+    ]
+    assert categories[-1]["operations"] == (["soundbank.generate", "soundbank.convertExternalSources"]
+                                             if external else ["soundbank.generate"])
+
+
+def _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node):
+    from tests.unit.test_exact_real_evidence import _Lock, _request, _sandbox
+
+    target = tmp_path / "category.jsonl"
+    monkeypatch.setenv("WWISE_CATEGORY_EVIDENCE_PATH", str(target))
+    monkeypatch.setattr(exact_real_evidence, "cleanup_sandbox", lambda sandbox, **kwargs: sandbox.sandbox_path)
+    module = Path(workflow.__file__)
+    request = _request(module)
+    request.session.items[0].nodeid = f"tests/destructive/{module.name}::{node.__name__}"
+    error = exact_real_evidence.finalize_exact_real_evidence(
+        repo_root=tmp_path, candidate="a" * 40, version=runtime.version, request=request, module_file=module,
+        started_at_unix_ns=1, active_error=None, deferred_error=None,
+        sandbox=_sandbox(runtime.sandbox.sandbox_root), lock=_Lock(), state_dir=tmp_path / "state",
+        host={"display_name": "WwiseConsole"}, categories=runtime.category_results,
+        source={"hash_before": "same", "hash_after": "same"},
+    )
+    assert error is None
+    final = json.loads(target.read_text().splitlines()[-1])
+    assert final["invocation"]["phase"] == "final" and final["invocation"]["outcome"] == "PASS"
+    assert all(row["status"] == "PASS" for row in final["categories"])
+    return final["categories"]
+
+
+@pytest.mark.parametrize("version,silent", [
+    pytest.param("2021.1", False, id="unsupported"),
+    pytest.param("2022.1", False, id="guid"),
+    pytest.param("2022.1", True, id="silent-success"),
+    pytest.param("2023.1", False, id="quoted-name"),
+])
+def test_definition_diagnostic_requires_exact_inclusion(tmp_path, workflow, monkeypatch, version, silent):
+    from tests.unit.test_host_ui_debug_business_adapter import _env
+    from tests.unit.test_operation_registry_soundbank import DefinitionReader, _project
+    from tests.unit.test_soundbank_business_gateway import _info
+
+    node = workflow.test_soundbank_definition_file_diagnostic
+    if version == "2021.1":
+        with pytest.raises(pytest.skip.Exception, match="2022.1"):
+            node(SimpleNamespace(version=version))
+        return
+
+    root, project = _project(tmp_path)
+    reader = DefinitionReader(project, version=version)
+    reader.target_exists = True
+    calls = []
+    endpoint = SimpleNamespace(host="127.0.0.1", port=31337, waapi_url="ws://127.0.0.1:31337/waapi")
+    runtime = workflow._WorkflowSandboxRuntime(version, SimpleNamespace(sandbox_root=root), endpoint,
+        tmp_path / "state", _env(tmp_path, version), "a" * 40, [])
+
+    def create(runtime, *, parent, object_type, name):
+        calls.append(object_type)
+        row = {"SoundBank": reader.target, "Event": reader.event}[object_type]
+        row.update(name=name, path=parent + "\\" + name)
+        return row["id"]
+
+    class Client:
+        def disconnect(self):
+            pass
+
+        def call(self, uri, args=None, options=None):
+            args = args or {}
+            if uri == "ak.wwise.core.getInfo":
+                info = _info()
+                info["version"].update(year=int(version[:4]), displayName=f"v{version}.0.1")
+                return info
+            if uri == "ak.wwise.core.object.get":
+                ids = args.get("from", {}).get("id", [])
+                if ids:
+                    return {"return": [row for row in (reader.target, reader.event, reader.control) if row["id"] in ids]}
+                for row in (reader.target, reader.event):
+                    if args.get("waql") == f'from type {row["type"]} where name = "{row["name"]}" take 2':
+                        return {"return": [row]}
+            if uri == "ak.wwise.core.soundbank.processDefinitionFiles":
+                calls.append("dispatch")
+                assert args == {"files": [str(root / "gateway-banks.tsv")]}
+                return {}
+            if uri.endswith(".getInclusions") and args["soundbank"] == reader.target["id"]:
+                if "dispatch" in calls:
+                    calls.append("readback")
+                    if not silent:
+                        return {"inclusions": reader.target_inclusions}
+                return {"inclusions": []}
+            return reader(uri, args, options or {})
+
+    execute = workflow.waapi_gateway.execute_gateway
+    monkeypatch.setattr(workflow.waapi_gateway, "execute_gateway",
+                        lambda argv, **kwargs: execute(argv, **kwargs, client_factory=lambda _: Client()))
+    monkeypatch.setattr(workflow._WorkflowSandboxRuntime, "packaged_status", lambda runtime: calls.append("status"))
+    monkeypatch.setattr(workflow, "_create_object", create)
+    monkeypatch.setattr(workflow, "_save_sandbox_project", lambda runtime: calls.append("save"))
+    monkeypatch.setattr(workflow, "_delete_if_present_via_transaction", lambda runtime, identity: calls.append(identity))
+    if silent:
+        with pytest.raises(AssertionError, match="verification_failed"):
+            node(runtime)
+        assert runtime.category_results == []
+    else:
+        node(runtime)
+    assert calls == ["status", "SoundBank", "Event", "save", "dispatch", "readback",
+                     reader.target["id"], reader.event["id"]]
+    identity = reader.event["id"] if version == "2022.1" else f'"{reader.event["name"]}"'
+    assert (root / "gateway-banks.tsv").read_bytes() == (
+        f'{reader.target["name"]}\t{identity}\tEvent\tStructure\tMedia\n'.encode()
+    )
+    if not silent:
+        category, = _persist_audio_categories(tmp_path, workflow, monkeypatch, runtime, node)
+        assert category["category"] == "soundbank-definition"

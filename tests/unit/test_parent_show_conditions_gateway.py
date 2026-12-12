@@ -13,7 +13,10 @@ from tests.unit.test_conditional_reference_gateway import (
 FACTS = json.loads((Path(__file__).parents[1] / "fixtures/metadata-conditions/parent-weight-show.json").read_text())
 
 
-def change_weight(tmp_path, version, operation, mode):
+@pytest.mark.parametrize("version,operation", [(v, op) for v in VERSIONS for op in ("object.setProperty", "object.set")
+                                             if v != "2021.1" or op != "object.set"])
+@pytest.mark.parametrize("mode", [0, 1])
+def test_recorded_parent_show_condition_preserves_parent_in_both_visibility_states(tmp_path, version, operation, mode):
     task = ScalarPropertyTask(tmp_path, version, operation)
     task.metadata = deepcopy(FACTS["versions"][version]["fields"])
     task.objects[FIRST].update(name="OwnedWeight", type="Sound", path=r"\Actor-Mixer Hierarchy\Default Work Unit\OwnedContainer\OwnedWeight",
@@ -51,16 +54,3 @@ def change_weight(tmp_path, version, operation, mode):
         assert writes[0]["args"]["object"] == FIRST and writes[0]["args"]["property"] == "Weight"
     else:
         assert writes[0]["args"]["objects"] == [{"object": FIRST, "@Weight": 37}]
-    return task, before, after, writes[0], code, verified, tx
-
-
-@pytest.mark.parametrize("version,operation", [(v, op) for v in VERSIONS for op in ("object.setProperty", "object.set")
-                                             if v != "2021.1" or op != "object.set"])
-@pytest.mark.parametrize("mode", [0, 1])
-def test_recorded_parent_show_condition_preserves_parent_in_both_visibility_states(tmp_path, version, operation, mode):
-    change_weight(tmp_path, version, operation, mode)
-
-
-@pytest.mark.parametrize("version", VERSIONS)
-def test_product_parent_weight_show_changes_child_without_changing_parent(tmp_path, version):
-    task, before, after, write, code, verified, tx = change_weight(tmp_path, version, "object.setProperty", 0)
