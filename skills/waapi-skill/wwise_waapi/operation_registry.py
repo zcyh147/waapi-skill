@@ -22,7 +22,6 @@ from .canonical import canonical_json_bytes, canonical_sha256
 from .runtime_inspection_business_contracts import (
     LOG_ADD_ITEM_URI, LOG_CLEAR_URI, LOG_GET_URI, runtime_log_observation_support,
     PROFILER_ENABLE_DATA_URI,
-    PROFILER_CAPTURE_DATA_VERIFICATION,
     PROFILER_GET_CURSOR_TIME_URI,
     PROFILER_MOVE_CURSOR_URI,
     PROFILER_SET_CURSOR_TIME_URI,
@@ -82,6 +81,7 @@ from . import (
 from . import (
     operation_blend_assignment,
     operation_conversion_plugin,
+    operation_profiler,
     operation_soundengine,
     operation_transport,
 )
@@ -133,7 +133,6 @@ from .operation_object_reads import (
 from .operation_platform_link import OBJECT_IS_LINKED_URI
 from .operation_plugin_creation import _raise_plugin_operation_error
 from .operation_verification import (
-    _execution_payload,
     _execution_result_id,
     _verification,
     VERIFICATION_RESULT_CONTRACT,
@@ -159,7 +158,7 @@ from .operation_readbacks import (
 )
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
 from .io_policy import IOPolicyError, validate_isolated_io
-from .profiler_capture_artifact import SAVE_CAPTURE_URI, prepare_capture_artifact, validate_capture_artifact, verify_capture_artifact
+from .profiler_capture_artifact import SAVE_CAPTURE_URI
 from .media_build_business_contracts import SOUNDBANK_GET_INCLUSIONS_URI
 from .operation_import import (
     ImportContractError,
@@ -188,9 +187,6 @@ from .operation_ui_commands import (
     LUA_COMMAND_VERSIONS as UI_COMMAND_LUA_VERSIONS,
     MAX_COMMANDS_PER_PLAN as UI_COMMAND_MAX_COMMANDS,
     USER_SUPPLIED_SOURCE_AUTHORITY as UI_COMMAND_SOURCE_AUTHORITY,
-)
-from .operation_soundbank import (
-    SoundBankContractError,
 )
 from .transaction_cleanup import build_transaction_cleanup_spec, persistent_project_cleanup
 from .versions import SUPPORTED_WWISE_VERSION_KEYS
@@ -1624,12 +1620,7 @@ def _public_call_verification_plan(
             **({"expected_target": remote_target(version, args)} if api == REMOTE_CONNECT_URI else {}),
         }
     if api in {PROFILER_MOVE_CURSOR_URI, PROFILER_SET_CURSOR_TIME_URI} and version == "2025.1":
-        return {
-            "kind": "profiler-user-cursor",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-        }
+        return operation_profiler.cursor_plan(common, strategy)
     if api == TRANSPORT_EXECUTE_ACTION_URI:
         return operation_transport.action_plan(common, args, strategy)
     if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI} and version in {"2023.1", "2024.1", "2025.1"}:
@@ -2114,11 +2105,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         if blend_plan is not None:
             verification = blend_plan
         if api == SAVE_CAPTURE_URI:
-            try:
-                verification = prepare_capture_artifact(call_args, arguments["io_root"], execution_contract["io_audit"], request.version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-            warnings.append("Capture save verifies only a nonempty created or content-changed destination and bounded output-directory file preservation. Native capture format and capture-data completeness remain unverified.")
+            verification = operation_profiler.prepare_capture(
+                call_args=call_args, arguments=arguments, execution_contract=execution_contract,
+                request=request, warnings=warnings,
+            )
         if api == operation_project_setting.ACTIVE_SOURCE_URI:
             operation_project_setting.prepare_source(
                 api=api, call_args=call_args, read=read, request=request, metadata=metadata, roles=roles,
@@ -2599,11 +2589,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             if terminal is not None:
                 return terminal
         if api == SAVE_CAPTURE_URI:
-            try:
-                validate_capture_artifact(prepared.get("verification_plan", {}), call_args,
-                    arguments["io_root"], execution_contract["io_audit"], version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+            operation_profiler.guard_capture(
+                prepared=prepared, call_args=call_args, arguments=arguments,
+                execution_contract=execution_contract, version=version,
+            )
         if api == "ak.wwise.core.blendContainer.addAssignment" and "blend_assignment" in prepared.get("pre_state", {}):
             call_args = operation_blend_assignment.guard(
                 prepared=prepared, call_args=call_args, read_call=read_call, version=version,
@@ -3312,18 +3301,9 @@ def verify_prepared_operation(
             )
         )
     elif kind == "profiler-capture-artifact":
-        check_result_schema(plan["uri"], plan["version"])
-        business_state_verified = False
-        verification_strength = "profiler_capture_artifact"
-        try:
-            observed = verify_capture_artifact(plan)
-        except SoundBankContractError as exc:
-            check("Exact authorized capture artifact can be observed safely", False, exc.as_dict())
-        else:
-            readbacks.append(observed)
-            check("Exact authorized capture artifact was created or changed and is nonempty",
-                observed["changed"] and observed["nonempty"], observed)
-            business_state_verified = all(item.get("passed") is True for item in assertions)
+        success_status, verification_strength, business_state_verified = operation_profiler.verify_capture(
+            plan=plan, assertions=assertions, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == 'tone-wav-artifact':
         success_status, verification_strength, business_state_verified = operation_tone.verify(
             plan, check_result_schema=check_result_schema, check=check, assertions=assertions, readbacks=readbacks,
@@ -3472,38 +3452,10 @@ def verify_prepared_operation(
                 if not business_state_verified:
                     success_status = "result_schema_checked"
     elif kind == "profiler-user-cursor":
-        uri, version = plan.get("uri"), plan.get("version")
-        if uri not in {PROFILER_MOVE_CURSOR_URI, PROFILER_SET_CURSOR_TIME_URI} or version != "2025.1":
-            raise OperationContractError("INVALID_PREVIEW", "Profiler cursor verification lacks its matching URI/version.")
-        business_state_verified = False
-        verification_strength = "independent_profiler_user_cursor_observation"
-        check_result_schema(uri, version)
-        returned_time = _execution_payload(execution_result).get("return")
-        valid_time = type(returned_time) is int and returned_time >= -1
-        check("Profiler control returned an available time or the unavailable sentinel", valid_time,
-            {"returned_time_ms": returned_time})
-        if valid_time and all(item["passed"] for item in assertions):
-            # One independent observation only. Native snapping, endpoints and
-            # concurrent cursor changes do not imply the requested time survives.
-            observed = verified_readback(PROFILER_GET_CURSOR_TIME_URI, {"cursor": "user"}, version=version)
-            observed_time = observed.get("return")
-            valid_observed_time = type(observed_time) is int and observed_time >= -1
-            check("Profiler user-cursor read returned an available time or the unavailable sentinel", valid_observed_time,
-                {"observed_time_ms": observed_time})
-            observation = {"kind": "profiler-user-cursor-observation", "returned_time_ms": returned_time,
-                "observed_time_ms": observed_time, "capture_data_verified": False,
-                "outcome": "malformed"}
-            if valid_observed_time and all(item["passed"] for item in assertions):
-                if returned_time == -1 or observed_time == -1:
-                    success_status = "result_schema_checked"
-                    observation["outcome"] = "unavailable"
-                else:
-                    matches = returned_time == observed_time
-                    observation["outcome"] = "matched" if matches else "changed"
-                    check("Independent user-cursor time matches the control's returned snapped time", matches,
-                        {"returned_time_ms": returned_time, "observed_time_ms": observed_time})
-                    business_state_verified = matches and all(item["passed"] for item in assertions)
-            readbacks.append(observation)
+        success_status, verification_strength, business_state_verified = operation_profiler.verify_cursor(
+            plan=plan, execution_result=execution_result, assertions=assertions, readbacks=readbacks,
+            check=check, check_result_schema=check_result_schema, verified_readback=verified_readback,
+        )
     elif kind == "transport-action-state":
         success_status, verification_strength, business_state_verified = operation_transport.verify_action(
             plan=plan, assertions=assertions, readbacks=readbacks, check=check,
@@ -3677,14 +3629,7 @@ def verify_prepared_operation(
     )
 
     if kind == "result-schema" and plan.get("uri") == PROFILER_ENABLE_DATA_URI:
-        message = (
-            "Wwise acknowledged the submitted capture-data directives; the native result schema was checked. "
-            if outcome.ok else
-            "The capture-data control result did not match its native result schema. "
-        ) + PROFILER_CAPTURE_DATA_VERIFICATION["boundary"] + " Do not replay the executed control."
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, False,
-            dict(PROFILER_CAPTURE_DATA_VERIFICATION))
+        return operation_profiler.data_outcome(outcome)
     if kind == "blend-assignment" and not outcome.business_state_verified:
         return operation_blend_assignment.partial_outcome(outcome, plan)
     if kind == 'authoring-layout-reset-observation':
@@ -3699,12 +3644,7 @@ def verify_prepared_operation(
     if kind == 'console-project-process':
         return operation_project_files.process_outcome(outcome)
     if kind == "profiler-capture-artifact":
-        message = ("The exact authorized capture destination was created or content-changed and is nonempty. "
-            if outcome.business_state_verified else
-            "The exact authorized capture artifact could not be verified. Do not replay the executed save. ")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions, outcome.readbacks,
-            message + "Native capture format validity, capture-data completeness, and unrelated file preservation remain unverified.",
-            outcome.verification_strength, outcome.business_state_verified, plan["verification_scope"])
+        return operation_profiler.capture_outcome(outcome, plan)
     if kind == 'tone-wav-artifact':
         return operation_tone.artifact_outcome(outcome, plan)
     if kind == "authoring-project-create":
@@ -3722,19 +3662,7 @@ def verify_prepared_operation(
             outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
             {"log_observation": observation, "unrelated_channels": "not requested by the compiled native call; not independently observed"})
     if kind == "profiler-user-cursor":
-        message = ("The user cursor matched the control's returned snapped time at one independent observation. "
-            "Capture data completeness and a continuing cursor position are unverified."
-            if outcome.business_state_verified else
-            "The cursor was unavailable; its effect remains unverified. Do not replay the executed control."
-            if outcome.status == "result_schema_checked" else
-            "The control result or later user-cursor observation did not verify the cursor effect. "
-            "A changed observation does not prove the control never took effect. Do not replay the executed control.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            {"comparison": "one_user_cursor_read_against_returned_snapped_time",
-                "continuing_cursor_position_verified": False,
-                "cursor_observation": next((dict(row) for row in outcome.readbacks
-                    if row.get("kind") == "profiler-user-cursor-observation"), {"outcome": "malformed_control_result"})})
+        return operation_profiler.cursor_outcome(outcome)
     if kind == "remote-connection-state" and not outcome.business_state_verified:
         message = ("The requested remote target did not match independent observations; do not replay the executed transition."
             if outcome.status == "verification_failed" else
