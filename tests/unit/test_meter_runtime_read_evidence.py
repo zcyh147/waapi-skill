@@ -39,6 +39,27 @@ def public_read(path,version,console,rows,argv):
     return first,{k:native[k]for k in ('uri','args','options','result')},context,trace,calls
 
 
+def test_meter_cardinality_and_missing_notes_survive_retained_pages(tmp_path):
+    present = {'object': {'notes': 'Main bus'}, 'source': 'Bus', 'configurationName': 'Stereo',
+               'configurationMask': 3, 'configurationType': 'Standard',
+               'channels': [{'name': 'L', 'value': -12.0}]}
+    absent = {**present, 'object': {}, 'configurationName': 'Mono'}
+    missing = {**absent, 'object': {'unavailable_fields': ['notes']}}
+    for label, rows, expected in [
+        ('empty', [], [[]]),
+        ('single', [present], [[present]]),
+        ('multiple', [present, absent], [[missing], [present]]),
+    ]:
+        _, native, _, trace, calls = public_read(tmp_path / label, '2025.1', False, rows,
+            ['core-call', METERS, '--profiler-position', '123', '--max-results', '1',
+             '--meter-object-include', 'notes'])
+        assert sum(call['uri'] == METERS for call in trace) == 1, label
+        assert native['result']['meters'] == rows, label
+        pages = [call['gateway']['payload']['agent_result'] for call in calls]
+        assert [page['meters'] for page in pages] == expected, label
+        assert all(page['total_count'] == len(rows) for page in pages), label
+
+
 def meter_fixture_rows(version,mode):
     """Finite reflected value domains; these values claim no native population."""
     from wwise_waapi.native_catalog import load_native_catalog
