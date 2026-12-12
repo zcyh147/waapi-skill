@@ -66,7 +66,7 @@ class QueryTask:
         if uri.endswith('object.get'):
             if args == {'waql': 'from type Project take 1'}:
                 return {'return': [self.project]}
-            return {'return': [self.row]}
+            return {'return': getattr(self, 'rows', [self.row])}
         if uri.endswith('getPropertyAndReferenceNames'):
             return {'return': [self.field]}
         if uri.endswith('getPropertyInfo'):
@@ -83,6 +83,110 @@ class QueryTask:
         code, payload = self.run('query-object', '--exact-id', PROJECT_GUID, '--include', 'notes', *extra)
         assert code == 0, json.dumps(payload)
         return payload
+
+
+def test_short_inventory_delivers_complete_objects_from_one_observation(tmp_path):
+    task = QueryTask(tmp_path)
+    task.rows = [
+        {'id': f'{{11111111-1111-1111-1111-{index:012d}}}', 'name': f'Sound{index}',
+         'type': 'Sound', 'path': rf'\Sounds\Sound{index}', 'notes': '声'}
+        for index in range(1000)
+    ]
+    task.rows[-2]['notes'] = None
+    del task.rows[-1]['notes']
+    expected = [dict(row) for row in task.rows]
+    expected[-1]['unavailable_fields'] = ['notes']
+    argv = ['query-object', '--kind', 'all-sounds', '--max-results', '1000', '--include', 'notes']
+    sizes, objects = [], []
+    while len(sizes) < 20:
+        code, result = task.run(*argv)
+        assert code == 0, result
+        task.rows[-1]['name'] = 'Changed after observation'
+        document = gateway.gateway_stdout_json_encoder(result).encode(result) + '\n'
+        sizes.append(len(document.encode('utf-8')))
+        assert sizes[-1] <= 32 * 1024
+        decoded = json.loads(document)
+        assert list(decoded)[-1] == 'agent_result'
+        page = decoded['agent_result']
+        assert page == result['agent_result']
+        assert page['entries_encoding'] == 'complete-objects'
+        assert page['page']['offset'] == len(objects)
+        assert page['page']['total_positions'] == 1000
+        assert page['page']['mutation_authority'] is False
+        assert page['objects']
+        objects.extend(page['objects'])
+        assert page['page']['next_offset'] == len(objects)
+        if page['projection_complete']:
+            assert page['query_exhaustion'] == 'not_certified_by_projection_completion'
+            assert 'next_command' not in page
+            break
+        argv = page['next_command']['gateway_argv']
+    else:
+        pytest.fail(f'Incomplete after 20 pages ({len(objects)} objects, {sizes} bytes)')
+    assert [list(row.items()) for row in objects] == [list(row.items()) for row in expected]
+    assert sum(uri.endswith('object.get') for uri, _, _ in task.calls) == 1
+    print(f'1,000 objects in {len(sizes)} pages, UTF-8 bytes {sizes}')
+
+
+def test_object_page_reserves_the_actual_session_context(tmp_path):
+    task = QueryTask(tmp_path)
+    config = Path(task.env['WAAPI_SKILL_CONFIG_PATH'])
+    config.write_text(json.dumps({**json.loads(config.read_text()), 'waapi_host': 'h' * 2000}))
+    task.rows = [{**task.row, 'id': f'{{11111111-1111-1111-1111-{index:012d}}}', 'notes': '声' * 100}
+                 for index in range(200)]
+    code, result = task.run('query-object', '--kind', 'all-sounds', '--max-results', '200', '--include', 'notes')
+    assert code == 0, result
+    assert result['agent_result']['next_command']['gateway_argv']
+    assert gateway.gateway_json_document_size(result) <= 32 * 1024
+
+
+def test_only_oversized_objects_require_lossless_fragments(tmp_path):
+    task = QueryTask(tmp_path)
+    task.rows = [
+        {**task.row, 'id': f'{{11111111-1111-1111-1111-{index:012d}}}', 'notes': notes}
+        for index, notes in enumerate(['before', '声\\"\n' * 10000, 'after'])
+    ]
+    argv = ['query-object', '--kind', 'all-sounds', '--max-results', '3', '--include', 'notes']
+    objects, fragments = [], []
+    for _ in range(24):
+        code, result = task.run(*argv)
+        assert code == 0, result
+        assert gateway.gateway_json_document_size(result) <= 32 * 1024
+        page = result['agent_result']
+        assert page['page']['offset'] == len(objects)
+        if page['entries_encoding'] == 'complete-objects':
+            assert not fragments
+            objects.extend(page['objects'])
+        else:
+            assert page['entries_encoding'] == 'object-json-fragment'
+            assert len(objects) == 1
+            assert page['fragment']['offset'] == sum(map(len, fragments))
+            fragments.append(page['fragment']['value'])
+            if page['fragment']['complete']:
+                objects.append(json.loads(''.join(fragments)))
+                fragments.clear()
+        assert page['page']['next_offset'] == len(objects)
+        if page['projection_complete']:
+            break
+        argv = page['next_command']['gateway_argv']
+    assert objects == task.rows
+    assert sum(uri.endswith('object.get') for uri, _, _ in task.calls) == 1
+
+
+def test_legacy_entry_cursor_cannot_advance_a_whole_object_page(tmp_path):
+    task = QueryTask(tmp_path)
+    legacy = task.first()['agent_result']['next_command']['gateway_argv']
+    task.rows = [{**task.row, 'id': f'{{11111111-1111-1111-1111-{index:012d}}}', 'notes': '声' * 3000}
+                 for index in range(8)]
+    code, result = task.run('query-object', '--kind', 'all-sounds', '--max-results', '8', '--include', 'notes')
+    assert code == 0 and result['agent_result']['entries_encoding'] == 'complete-objects'
+    argv = result['agent_result']['next_command']['gateway_argv']
+    task.calls.clear()
+    code, rejected = task.run(*argv[:-1], legacy[-1])
+    assert code == 2 and rejected['error_code'] == 'QUERY_RESULT_CONTINUATION_CHANGED'
+    assert rejected['details']['restart_original_read'] is True
+    assert rejected.get('agent_result') is None
+    assert task.calls == []
 
 
 @pytest.mark.parametrize('version', ['2025.1'])
@@ -153,6 +257,10 @@ def test_compact_query_avoids_large_duplicate_and_selected_read_consumes_exact_a
     code, schema = task.run('query-schema')
     assert code == 0
     assert 'objects_source=agent_result' in json.dumps(schema)
+    delivery = schema['result_presence']['delivery']
+    assert delivery['page_stdout_utf8_bytes'] == 32768
+    assert 'complete-objects' in delivery['entries_encoding']
+    assert 'object-json-fragment' in delivery['entries_encoding']
 
 
 @pytest.mark.parametrize('version', ['2025.1'])

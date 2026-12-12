@@ -62,6 +62,7 @@ QUERY_BUSINESS_VIEWS: Mapping[str, tuple[str, ...]] = {
 MAX_QUERY_BUSINESS_OUTPUTS = 32
 MAX_QUERY_CUSTOM_OUTPUTS = 16
 MAX_QUERY_CUSTOM_FIELD_CHARS = 128
+MAX_QUERY_PAGE_BYTES = 32 * 1024
 BUSINESS_QUERY_CONTRACT = "waapi-skill.object-query-business/v1"
 BUSINESS_QUERY_SCHEMA_CONTRACT = "waapi-skill.object-query-business-schema/v1"
 ADVANCED_QUERY_SCHEMA_CONTRACT = (
@@ -85,12 +86,12 @@ def _query_result_presence_contract() -> dict[str, Any]:
         "explicit_null": "preserved",
         "missing_identity": "identity_completeness.complete=false; native_observation retained, optionally as lossless page entries; no mutation authority",
         "delivery": {"canonical_result": "agent_result is exact and terminal; large compact replies omit its duplicate objects with objects_source=agent_result",
-            "large_observation": "status partial; agent_result contains exact small identity headers, explicit omitted fields, and lossless JSON entries; copy next_command until projection_complete",
+            "large_observation": "Copy next_command until projection_complete. Check agent_result.entries_encoding on each page for whole objects or lossless JSON entries. Stop if incomplete without a continuation.",
             "completion": "projection_complete certifies delivery of that observation only, never query exhaustion or mutation selection",
             "continuation": "short Gateway-issued --result-query and --result-page; retain one bounded historical observation for 900 seconds after matching before and after configuration, project and host session; check the current binding before delivering a page",
             "detail": "--detail preserves diagnostics; oversized semantic_preview is retained in page entries",
-            "entries_encoding": "json-pointer-entries normally; json-document-fragments for oversized native keys/pointers. Concatenate document fragments by character offset to recover the exact observation, never mutation authority",
-            "page_stdout_utf8_bytes": 32768},
+            "entries_encoding": "complete-objects appends objects in order. For object-json-fragment concatenate fragment.value at each character offset until fragment.complete, then read that one JSON object. For diagnostics or all-oversized observations use json-pointer-entries or concatenate json-document-fragments by character offset. Identity headers alone are incomplete.",
+            "page_stdout_utf8_bytes": MAX_QUERY_PAGE_BYTES},
     }
 
 
