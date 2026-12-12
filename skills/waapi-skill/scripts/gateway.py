@@ -25,11 +25,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
-from wwise_waapi.gateway_metadata_fields import dispatch_scoped_metadata  # noqa: E402
-from wwise_waapi.gateway_metadata_inventory import (  # noqa: E402
-    dispatch_media_pool_fields,
-    dispatch_metadata_types,
-)
+from wwise_waapi.gateway_metadata import dispatch_metadata  # noqa: E402
 from wwise_waapi.gateway_metadata_reads import (  # noqa: E402
     GatewayMetadataReads,
 )
@@ -220,12 +216,7 @@ from wwise_waapi.builders.debug_lua import (  # noqa: E402  # pyright: ignore[re
     normalize_wal_tree_result,
 )
 from wwise_waapi.builders.metadata import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    MetadataBuilder,
-    parse_get_attenuation_curve_result,
-    parse_get_property_info_result,
     parse_get_types_result,
-    parse_is_property_enabled_result,
-    parse_property_and_reference_names_result,
 )
 from wwise_waapi.metadata_catalog import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     MAX_OBJECT_TYPE_SEARCH_RESULTS,
@@ -12742,68 +12733,16 @@ def dispatch_command(
             common=common,
         )
     if args.command == "metadata":
-        if args.operation == "media-pool-fields":
-            return dispatch_media_pool_fields(
-                args,
-                env=env,
-                connection=connection,
-                detected_version=detected_version,
-                live_info=live_info,
-                dispatcher=dispatcher,
-                common=common,
-            )
-        if args.operation == "types":
-            return dispatch_metadata_types(
-                args,
-                connection=connection,
-                detected_version=detected_version,
-                live_info=live_info,
-                dispatcher=dispatcher,
-                common=common,
-            )
-        if args.operation in {"discover", "property-state", "list", "detail"}:
-            return dispatch_scoped_metadata(
-                args,
-                env=env,
-                connection=connection,
-                detected_version=detected_version,
-                live_info=live_info,
-                dispatcher=dispatcher,
-                common=common,
-                metadata_cached_read_call=metadata_cached_read_call,
-            )
-        preview = build_metadata_command_preview(args, version=detected_version)
-        envelope = preview.envelope
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            envelope.uri,
+        return dispatch_metadata(
+            args,
+            env=env,
             connection=connection,
-            version=detected_version,
-            args=envelope.args,
-            options=envelope.options,
+            detected_version=detected_version,
+            live_info=live_info,
+            dispatcher=dispatcher,
+            common=common,
+            metadata_cached_read_call=metadata_cached_read_call,
         )
-        normalized = normalize_metadata_result(args.operation, result) if result.get("ok") else None
-        payload = {
-            "ok": bool(result.get("ok")),
-            "status": "ok" if result.get("ok") else "error",
-            **common,
-            "operation": args.operation,
-            "semantic_preview": preview.as_dict(),
-            "call": dispatch_call_summary(result),
-        }
-        if args.operation == "attenuation":
-            payload["agent_result"] = (
-                {
-                    "curve_role": args.curve_role,
-                    "use": normalized["use"],
-                    "points": normalized["points"],
-                }
-                if normalized is not None
-                else None
-            )
-            return payload
-        payload["normalized"] = normalized
-        return payload
     if args.command == "stream-topic":
         return dispatch_topic_stream(
             args,
@@ -27735,43 +27674,6 @@ def _validate_gateway_json_string(
             f"{option_name} contains a string longer than the "
             f"{max_string_bytes}-byte string limit"
         )
-
-
-def build_metadata_command_preview(args: argparse.Namespace, *, version: str) -> Any:
-    builder = MetadataBuilder(version=version)
-    if args.operation == "types":
-        return builder.get_types()
-    if args.operation == "names":
-        return builder.get_property_and_reference_names(object=args.object, class_id=args.class_id)
-    if args.operation == "property-info":
-        return builder.get_property_info(property=args.property, object=args.object, class_id=args.class_id)
-    if args.operation == "property-enabled":
-        return builder.is_property_enabled(object=args.object, property=args.property, platform=args.platform)
-    if args.operation in {"attenuation", "attenuation-curve"}:
-        return builder.get_attenuation_curve(
-            object=args.object,
-            curve_type=args.curve_type,
-            platform=args.platform,
-        )
-    raise GatewayInputError(f"unsupported metadata operation: {args.operation}")
-
-
-def normalize_metadata_result(operation: str, result: Mapping[str, Any]) -> Any:
-    payload = result.get("result")
-    if not isinstance(payload, Mapping):
-        raise GatewayInputError(f"metadata {operation} result must be a JSON object")
-    if operation == "types":
-        return [record.as_dict() for record in parse_get_types_result(payload)]
-    if operation == "names":
-        return [record.as_dict() for record in parse_property_and_reference_names_result(payload)]
-    if operation == "property-info":
-        return parse_get_property_info_result(payload).as_dict()
-    if operation == "property-enabled":
-        return parse_is_property_enabled_result(payload).as_dict()
-    if operation in {"attenuation", "attenuation-curve"}:
-        record = parse_get_attenuation_curve_result(payload, allow_documented_empty=True)
-        return record.as_dict() if record is not None else None
-    raise GatewayInputError(f"unsupported metadata operation: {operation}")
 
 
 def normalize_reflection_inventory_result(
