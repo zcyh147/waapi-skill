@@ -66,9 +66,9 @@ def _function(tree: ast.Module, name: str) -> ast.FunctionDef:
 
 def _called_function_names(node: ast.AST) -> set[str]:
     return {
-        call.func.id
+        ast.unparse(call.func)
         for call in ast.walk(node)
-        if isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+        if isinstance(call, ast.Call) and isinstance(call.func, (ast.Name, ast.Attribute))
     }
 
 
@@ -137,6 +137,14 @@ def _dict_kind_sites(
     return sites
 
 
+def _operation_modules() -> dict[str, ast.Module]:
+    # Include delegated producers and verifiers in the negative checks, too.
+    return {
+        path.stem: _parse(path)
+        for path in sorted(REGISTRY_PATH.parent.glob("operation_*.py"))
+    }
+
+
 def _test_literal_sites(kind: str) -> set[tuple[str, str | None]]:
     sites: set[tuple[str, str | None]] = set()
     for path in sorted((REPO_ROOT / "tests").rglob("*.py")):
@@ -152,10 +160,11 @@ def _test_literal_sites(kind: str) -> set[tuple[str, str | None]]:
 
 
 def test_public_operation_producers_own_the_current_verification_kinds() -> None:
-    tree = _parse(REGISTRY_PATH)
+    modules = _operation_modules()
+    tree = modules["operation_registry"]
     prepare = _function(tree, "prepare_operation")
 
-    assert "_prepare_object_create" in _public_operation_branch_calls(
+    assert "operation_object_create.prepare" in _public_operation_branch_calls(
         prepare,
         "object.create",
     )
@@ -174,30 +183,31 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
         _function(tree, "_prepare_audio_import_tab_delimited")
     )
 
-    kind_sites = _dict_kind_sites(
-        tree,
-        {
-            "object-create-graph",
-            "closed-audio-import",
-            *LEGACY_PREPARED_PREVIEW_KIND_FIXTURES,
-        },
-    )
+    kinds = {"object-create-graph", "closed-audio-import", *LEGACY_PREPARED_PREVIEW_KIND_FIXTURES}
+    kind_sites = {kind: [] for kind in kinds}
+    for module_name, module in modules.items():
+        for kind, sites in _dict_kind_sites(module, kinds).items():
+            kind_sites[kind].extend(
+                (f"{module_name}.{function}", line) for function, line in sites
+            )
     assert {function for function, _line in kind_sites["object-create-graph"]} == {
-        "_prepare_object_create"
+        "operation_object_create.prepare"
     }
     assert len(kind_sites["object-create-graph"]) == 2
     assert {
         function for function, _line in kind_sites["closed-audio-import"]
-    } == {"_prepare_closed_import_plan"}
+    } == {"operation_registry._prepare_closed_import_plan"}
     assert len(kind_sites["closed-audio-import"]) == 1
     assert kind_sites["created-guid-present"] == []
     assert kind_sites["audio-import-created-objects"] == []
 
 
 def test_legacy_verification_kinds_are_verifier_only_and_fixture_allowlisted() -> None:
-    registry_tree = _parse(REGISTRY_PATH)
+    modules = _operation_modules()
     for kind, expected_fixture_sites in LEGACY_PREPARED_PREVIEW_KIND_FIXTURES.items():
-        assert _literal_kind_functions(registry_tree, kind) == {
-            "verify_prepared_operation"
-        }
+        assert {
+            f"{module_name}.{function}"
+            for module_name, module in modules.items()
+            for function in _literal_kind_functions(module, kind)
+        } == {"operation_registry.verify_prepared_operation"}
         assert _test_literal_sites(kind) == expected_fixture_sites

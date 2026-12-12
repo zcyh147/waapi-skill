@@ -16,11 +16,11 @@ from wwise_waapi.operation_import import (  # pyright: ignore[reportMissingImpor
     expected_audio_file_source_result_path,
     regular_file_proof,
 )
+from wwise_waapi.operation_import_originals import _import_file_path_key
 from wwise_waapi.operation_registry import (  # pyright: ignore[reportMissingImports]
     OPERATION_REQUEST_CONTRACT,
     PREPARED_OPERATION_CONTRACT,
     OperationContractError,
-    _import_file_path_key,
     parse_operation_request,
     prepare_operation,
     validate_prepared_roles,
