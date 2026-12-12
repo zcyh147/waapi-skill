@@ -1288,3 +1288,28 @@ def test_baseline_source_decision_preserves_its_exact_modern_version_binding(tmp
     validate_origin(origin, '2023.1')
     validate_decision({'status': 'declined', 'request_digest': origin['parent']['request_digest'],
         'origin': origin, 'receipt': None})
+
+
+def test_design_copy_stops_before_baseline_save(tmp_path):
+    _, writes, task = saved_source_task(tmp_path)
+    task.objects[PROJECT]['workunitIsDirty'] = True
+
+    def submit(*argv):
+        code, result = task.run(*argv)
+        assert code == 0, result
+        return result
+
+    started = submit('draft-start', 'object.copy', '--design')
+    owner = (started['draft']['draft_id'], '--task-authority', started['task_authority'])
+    submit('draft-bind-object', *owner, '--expected-revision', '1', '--role', 'object', '--object-id', SOURCE)
+    submit('draft-bind-object', *owner, '--expected-revision', '2', '--role', 'parent', '--object-id', DEST)
+    submit('draft-declare-object-change', *owner, '--expected-revision', '3',
+           '--name-conflict', 'fail', '--verify-saved-source')
+    checked = submit('draft-check', *owner, '--expected-revision', '4')
+    assert 'saving all pending project changes' in ' '.join(checked['design_preview']['limitations'])
+    assert 'next_command' not in checked
+    assert 'continue-source-copy-proof' not in json.dumps(checked)
+    code, refused = task.run('continue-source-copy-proof', *owner, '--expected-revision', '5')
+    assert code == 2 and 'Design Preview' in refused['message'], refused
+    assert 'task_authority' not in refused
+    assert writes == []

@@ -728,7 +728,8 @@ class TypedRequestContract:
             "rows": rows,
         }
 
-    def as_gateway_payload(self) -> dict[str, Any]:
+    def as_gateway_payload(self, *, design: bool = False) -> dict[str, Any]:
+        intent = "design" if design else "apply"
         if not self.fields:
             gateway_argv = [
                 "typed-zero-call",
@@ -737,14 +738,14 @@ class TypedRequestContract:
                 self.schema_digest,
             ]
             if self.effect != "read":
-                gateway_argv.append("--apply")
+                gateway_argv.append(f"--{intent}")
             continuation: dict[str, Any] = {
                 "subcommand": "typed-zero-call",
                 "uri": self.uri,
                 "schema_digest": self.schema_digest,
                 "gateway_argv": gateway_argv,
                 "business_values_required": False,
-                **({"apply": True} if self.effect != "read" else {}),
+                **({intent: True} if self.effect != "read" else {}),
             }
             if self.route == "fixed_command" and self.uri != "ak.wwise.core.getInfo":
                 command = self.gateway_commands[0].split()
@@ -794,7 +795,7 @@ class TypedRequestContract:
                     self.schema_digest,
                 ]
                 if self.effect != "read":
-                    gateway_argv_prefix.append("--apply")
+                    gateway_argv_prefix.append(f"--{intent}")
                 if self.route == "isolated_transaction":
                     gateway_argv_prefix.extend(
                         ("--io-root", "<absolute-allowed-root>")
@@ -812,7 +813,7 @@ class TypedRequestContract:
                         "submission_scope": "one_complete_typed_call",
                         "draft_batch_size_applies": False,
                     },
-                    **({"apply": True} if self.effect != "read" else {}),
+                    **({intent: True} if self.effect != "read" else {}),
                 }
                 if not flat_inline:
                     continuation["dynamic_container_commands"] = {
@@ -839,9 +840,9 @@ class TypedRequestContract:
                 continuation = {
                     "subcommand": "draft-start",
                     "operation": self.uri,
-                    "gateway_argv_prefix": ["draft-start", self.uri],
+                    "gateway_argv_prefix": ["draft-start", self.uri, *(["--design"] if design else [])],
                     "start_command": {
-                        "argv": ["draft-start", self.uri],
+                        "argv": ["draft-start", self.uri, *(["--design"] if design else [])],
                         "execute_alone": True,
                         "typed_facts_on_draft_start": "invalid",
                     },
@@ -912,6 +913,7 @@ class TypedRequestContract:
                     "completion": (
                         "draft-check executes this read directly"
                         if self.effect == "read"
+                        else "draft-check returns a Design Preview" if design
                         else "draft-check then preview-from-draft"
                     ),
                 }

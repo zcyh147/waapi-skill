@@ -171,16 +171,18 @@ Conditional read for a query not fully covered by the fixed commands, exact-iden
 
 ### Operate lane
 
-Use operate for project-changing work: create, move, copy, delete, property/reference edits, imports, soundbanks, switch assignments, and design previews. An exact path/GUID identity preflight inside a change request is part of the operate lane; read only `references/waapi-operate.md` for that task.
+Use operate for changes and design previews. An exact path/GUID identity preflight inside a change request is part of the operate lane; read only `references/waapi-operate.md` for that task.
+
+Clarify ambiguous intent first. For review only, add `--design` to `operation-schema` or `request-schema`. Follow its returned route, report effects and limits, then stop at Design Preview under every policy. Never confirm or execute it.
 
 Finish any required selected-subset exact-ID readback first. Finish any user-requested exact path/type preflight before `operation-schema object.create`. Only an explicit before-preview type/path check of the same-name request root triggers it; a parent path, preserved sibling, or post-execution verification does not.
-After that preflight, use `operation-schema` and its sole continuation. Business declarations start the Draft first, bind the exact owner or new-object kind, and use returned discovery commands for requested dynamic fields. Common fields use disclosed business parameters; dynamic fields use copied Field Handles. The operate reference owns this sequence for creation, edits, and imports; never infer a native token or scope.
+After that preflight, use `operation-schema` and its sole continuation. Business declarations start the Draft first, bind the exact owner or new-object kind, and use returned discovery commands for requested dynamic fields. Common fields use disclosed business parameters; dynamic fields use copied Field Handles. In every case, never infer a native token or scope.
 
-Apply the latest `session_context` policy and copy the returned Preview exactly. For Business Drafts, copy the returned `preview-from-draft` continuation exactly; it is executable without the flag. Never append `--apply` to `preview-from-draft`.
+For actual changes follow `session_context` policy. Copy `preview-from-draft` exactly, never append `--apply`.
 
-- `read_only`: keep the project unchanged; stop after schema or a design-only non-executable Preview.
+- `read_only` blocks changes.
 - `ask_before_changes`: create the executable Preview without asking first, summarize it, state nothing changed, ask to proceed, and end the turn. Even when the same request names later independent changes, run no more Gateway commands in that turn.
-- `allow_changes`: an unambiguous actual change may return `policy_authorized`; name its root/major children, execute once from `next_command.copy_instruction.source_field`, then verify. Preview/plan/explain requests stop at the non-executable Preview.
+- `allow_changes`: an unambiguous actual change may return `policy_authorized`; name its root/major children, execute once from `next_command.copy_instruction.source_field`, then verify.
 
 In prose, describe objects, changes, results, and risks. Hide API names, Draft/transaction internals, ids, hashes, tokens, states, and commands; preserve machine `agent_result`.
 
