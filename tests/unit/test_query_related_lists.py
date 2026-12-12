@@ -338,7 +338,10 @@ def test_owned_member_limits_fail_before_truncating_or_returning_partial_members
     if bound == 'occurrences': monkeypatch.setattr(lists,'MAX_RELATED_MEMBER_OCCURRENCES',1)
     elif bound == 'unique': monkeypatch.setattr(lists,'MULTI_IDENTITY_READ_MAX_IDS',1)
     else:
-        monkeypatch.setattr(gateway,'MAX_GATEWAY_RESULT_JSON_BYTES',5000)
+        from wwise_waapi import gateway_contracts
+        # Two 3,000-byte notes exceed the composed observation budget (64 × 80).
+        # Keep the outer reply limit intact so the related failure stays visible.
+        monkeypatch.setattr(gateway_contracts, 'MAX_GATEWAY_RESULT_JSON_BYTES', 80)
         task.members[SOUND]['notes'] = 'x' * 3000
         task.rows[0]['children'] = [task.reference(SOUND)] * 2
         task.rows[1]['children'] = []
@@ -346,7 +349,10 @@ def test_owned_member_limits_fail_before_truncating_or_returning_partial_members
     code,result = task.run('query-object',*args)
     assert code == 2, result
     assert result.get('agent_result') is None
-    assert result['error_code'] in {'RELATED_QUERY_MEMBER_LIMIT','RELATED_QUERY_OBSERVATION_LIMIT','RELATED_QUERY_READ_FAILED'}, result
+    if bound == 'bytes':
+        assert result['error_code'] == 'RELATED_QUERY_OBSERVATION_LIMIT', result
+    else:
+        assert result['error_code'] in {'RELATED_QUERY_MEMBER_LIMIT','RELATED_QUERY_OBSERVATION_LIMIT','RELATED_QUERY_READ_FAILED'}, result
 
 
 @pytest.mark.parametrize('version',['2022.1'])
