@@ -453,6 +453,31 @@ def test_query_schema_rejects_conflicting_views(tmp_path: Path, options: list[st
     assert rejected.value.code == 2
 
 
+@pytest.mark.parametrize("version", SUPPORTED_WWISE_VERSION_KEYS)
+def test_query_schema_directory_fits_one_offline_reply(
+    tmp_path: Path, version: str, monkeypatch, capsys,
+) -> None:
+    for name, value in _env(tmp_path, version).items():
+        monkeypatch.setenv(name, value)
+
+    assert gateway.main(["--version", version, "query-schema"]) == 0
+    document = capsys.readouterr().out
+    schema = json.loads(document)
+    assert len(document.encode("utf-8")) <= 32 * 1024
+    assert schema["offline"] and schema["version"] == version
+    assert schema["view"] == "summary"
+    assert schema["source_rules"]["exactly_one_source"]
+    assert schema["sources"]["common_kind"].startswith("--kind ")
+    assert "all-sounds" in schema["predicates"]["kind-is"]["choices"]
+    assert schema["predicates"]["name-contains"]["value_type"] == "string"
+    assert "volume-db" in schema["business_outputs"]
+    assert ("conversion-format" in schema["business_outputs"]) == (version == "2025.1")
+    assert schema["continuation"]["result_bound"] == "--max-results <1..1000>"
+    assert schema["details"]["full"] == f"--version {version} query-schema --full"
+    for section in ("related-outputs", "field-conditions"):
+        assert schema["details"][section] == f"--version {version} query-schema --section {section}"
+
+
 @pytest.mark.parametrize("advanced", (False, True))
 def test_query_schema_discloses_one_business_continuation_without_typed_facts(
     tmp_path: Path,

@@ -109,6 +109,7 @@ class CompoundUndoSnapshotScope:
     version: str
     schema_digest_for: Callable[[str, str], str]
     composer_digest_for: Callable[[str, str], str]
+    parent_intent: str = "standard"
 
 
 def snapshot_checked_compound_undo_children(
@@ -126,6 +127,8 @@ def snapshot_checked_compound_undo_children(
             binding.draft_id,
             task_authority=binding.task_authority,
         )
+        if child_record.intent != scope.parent_intent or scope.parent_intent is None:
+            raise ValueError("Compound Undo child and parent intents must match")
         if child_record.draft_id == scope.parent_draft_id:
             raise ValueError("A Compound Undo plan cannot include itself")
         raw_parent = (

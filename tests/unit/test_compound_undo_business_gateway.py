@@ -5699,3 +5699,35 @@ def test_uncertified_existing_field_history_does_not_gate_platform_independent_e
         {"status": "unobserved", "field_read_platform": proof, "fields": [{"field_kind": "scalar"}]}]},
         read=lambda *_: {"currentPlatformId": mac, "platforms": platforms})
     assert observed is None
+
+
+def test_design_undo_group_shows_child_effects_without_child_authority(tmp_path: Path) -> None:
+    state = tmp_path / "state"
+    client = ObjectLifecycleClient()
+
+    def submit(*argv, expected=0):
+        code, payload = waapi_gateway.execute_gateway(
+            ["--state-dir", str(state), *argv],
+            env=gateway_env(tmp_path), client_factory=lambda _url: client,
+        )
+        assert code == expected, payload
+        return payload
+
+    parent = submit("draft-start", "waapi.undoGroup", "--design")
+    owner = parent["draft"]["draft_id"], parent["task_authority"], 1
+    child = _checked_object_child(
+        tmp_path, state, operation="object.setName", value_flag="--new-name",
+        value="Rain", client=client, parent=owner,
+    )
+    child_owner = child[0], "--task-authority", child[1]
+    reviewed = submit("draft-inspect", *child_owner)
+    assert reviewed["draft"]["intent"] == "design"
+    assert child[1] not in json.dumps(reviewed)
+    submit("preview-from-draft", *child_owner, "--expected-revision", "4", expected=2)
+    binding = owner[0], "--task-authority", owner[1]
+    submit("draft-declare-undo-plan", *binding, "--expected-revision", "1",
+           "--display-name", "Weather", "--child-draft", child[0], child[1])
+    result = submit("draft-check", *binding, "--expected-revision", "2")
+    assert result["design_preview"]["children"][0]["expected"]["expected_name"] == "Rain"
+    assert "next_command" not in result
+    assert all(secret not in json.dumps(result) for secret in (owner[1], child[1]))

@@ -359,6 +359,17 @@ class OperationDraftRecord:
     check: Mapping[str, Any] | None = None
     seal: Mapping[str, Any] | None = None
     connection_binding: Mapping[str, Any] | None = None
+    intent: str | None = None
+
+    def require_standard_intent(self) -> None:
+        if self.intent is None:
+            raise OperationDraftRecreateRequired(
+                "This Draft predates intent binding. Recreate it before continuing."
+            )
+        if self.intent != "standard":
+            raise OperationDraftInvalidTransition(
+                "A Design Preview cannot be sealed, confirmed or executed."
+            )
 
     def as_digest_material_dict(self) -> dict[str, Any]:
         payload = {
@@ -389,6 +400,8 @@ class OperationDraftRecord:
                     "seal": None if self.seal is None else dict(self.seal),
                 }
             )
+        if self.intent is not None:
+            payload["intent"] = self.intent
         if self.connection_binding is not None:
             payload["connection_binding"] = dict(self.connection_binding)
         return payload
@@ -484,9 +497,12 @@ class OperationDraftStore:
         source_copy_save_origin: Mapping[str, Any] | None = None,
         source_copy_parent_return: Mapping[str, Any] | None = None,
         connection_binding: Mapping[str, Any] | None = None,
+        intent: str = "standard",
         now: datetime | None = None,
     ) -> OperationDraftStart:
         _require_binding(operation, version, schema_digest)
+        if intent not in ("standard", "design"):
+            raise ValueError("Invalid Draft intent")
         if composer_digest is not None and (
             not isinstance(composer_digest, str)
             or not _SHA256_PATTERN.fullmatch(composer_digest)
@@ -558,6 +574,7 @@ class OperationDraftStore:
                 record = OperationDraftRecord(
                     draft_id=draft_id,
                     connection_binding=connection_binding,
+                    intent=intent,
                     state=OperationDraftState.EDITABLE,
                     revision=1,
                     operation=operation,
@@ -774,6 +791,7 @@ class OperationDraftStore:
                 previous_event_hash = str(event["event_hash"])
             updated = OperationDraftRecord(
                 connection_binding=record.connection_binding,
+                intent=record.intent,
                 draft_id=record.draft_id,
                 state=record.state,
                 revision=record.revision + len(ordered_actions),
@@ -972,6 +990,7 @@ class OperationDraftStore:
             updated_at = _timestamp(current)
             updated = OperationDraftRecord(
                 connection_binding=record.connection_binding,
+                intent=record.intent,
                 draft_id=record.draft_id,
                 state=record.state,
                 revision=record.revision + 1,
@@ -1024,6 +1043,8 @@ class OperationDraftStore:
         prepared_digest: str,
         source_copy_file_binding: Mapping[str, Any] | None = None,
         business_preview: BusinessPreview | None = None,
+        design_preview: Mapping[str, Any] | None = None,
+        design_policy: str | None = None,
         now: datetime | None = None,
     ) -> OperationDraftRecord:
         """CAS-publish bounded successful live-check evidence."""
@@ -1129,6 +1150,11 @@ class OperationDraftStore:
                 "schema_digest": record.schema_digest,
                 "source_revision": record.revision,
             }
+            if (record.intent == "design") != (design_preview is not None):
+                raise OperationDraftInvalidTransition("The check must match the Draft intent.")
+            if design_preview is not None:
+                check["design_preview"] = dict(design_preview)
+                check["design_policy"] = design_policy
             if source_copy_file_binding is not None:
                 from .source_copy_proof import validate_file_binding
                 validate_file_binding(source_copy_file_binding, record.version)
@@ -1142,6 +1168,7 @@ class OperationDraftStore:
                 )
             updated = OperationDraftRecord(
                 connection_binding=record.connection_binding,
+                intent=record.intent,
                 draft_id=record.draft_id,
                 state=record.state,
                 revision=record.revision + 1,
@@ -1217,6 +1244,7 @@ class OperationDraftStore:
                 now=current,
             )
             record = loaded.record
+            record.require_standard_intent()
             if record.schema_version != OPERATION_DRAFT_SCHEMA_VERSION:
                 raise OperationDraftRecreateRequired(
                     "This legacy Operation Draft must be recreated before it can be sealed."
@@ -1297,6 +1325,7 @@ class OperationDraftStore:
             }
             reserved = OperationDraftRecord(
                 connection_binding=record.connection_binding,
+                intent=record.intent,
                 draft_id=record.draft_id,
                 state=OperationDraftState.SEAL_RESERVED,
                 revision=record.revision + 1,
@@ -1365,6 +1394,7 @@ class OperationDraftStore:
                 now=current,
             )
             record = loaded.record
+            record.require_standard_intent()
             seal = record.seal
             if not isinstance(seal, Mapping):
                 raise OperationDraftInvalidTransition(
@@ -1413,6 +1443,7 @@ class OperationDraftStore:
             }
             sealed = OperationDraftRecord(
                 connection_binding=record.connection_binding,
+                intent=record.intent,
                 draft_id=record.draft_id,
                 state=OperationDraftState.SEALED,
                 revision=record.revision + 1,
@@ -1491,6 +1522,7 @@ class OperationDraftStore:
         parent = origin['parent']
         loaded = self._require_unexpired(self._load_available(parent['draft_id']), now=_utc_datetime(None))
         record = loaded.record
+        record.require_standard_intent()
         require(record.version == origin['version'] and record.authority_digest == parent['authority_digest'],
             'Baseline parent version or authority changed')
         from .operation_registry import operation_request_schema_digest
@@ -1627,6 +1659,7 @@ class OperationDraftStore:
             cancelled_at = _timestamp(current)
             cancelled = OperationDraftRecord(
                 connection_binding=record.connection_binding,
+                intent=record.intent,
                 draft_id=record.draft_id,
                 state=OperationDraftState.CANCELLED,
                 revision=record.revision + 1,
@@ -1700,6 +1733,7 @@ class OperationDraftStore:
     def _expired_record(record: OperationDraftRecord) -> OperationDraftRecord:
         return OperationDraftRecord(
             connection_binding=record.connection_binding,
+            intent=record.intent,
             draft_id=record.draft_id,
             state=OperationDraftState.EXPIRED,
             revision=record.revision + 1,
@@ -2505,6 +2539,12 @@ def _validate_durable_check(
         "schema_digest",
         "source_revision",
     }
+    if "design_preview" in check:
+        from .design_preview import validate_design_preview
+        validate_design_preview(check["design_preview"])
+        if check.get("design_policy") not in ("read_only", "ask_before_changes", "allow_changes"):
+            raise ValueError("draft design policy is invalid")
+        expected.update({"design_preview", "design_policy"})
     if 'source_copy_file_binding' in check:
         from .source_copy_proof import validate_file_binding
         validate_file_binding(check['source_copy_file_binding'], operation_version)
@@ -2861,6 +2901,10 @@ def _validate_record_envelope(
         expected.update({"check", "composer_digest", "composition", "seal"})
     elif schema_version != LEGACY_OPERATION_DRAFT_SCHEMA_VERSION:
         raise ValueError("draft schema version is invalid")
+    if "intent" in payload:
+        expected.add("intent")
+        if payload["intent"] not in ("standard", "design"):
+            raise ValueError("draft intent is invalid")
     if "connection_binding" in payload:
         expected.add("connection_binding")
         if not isinstance(payload["connection_binding"], dict):
@@ -3018,6 +3062,12 @@ def _record_from_mapping(
             composer_digest=composer_digest,
             updated_at=payload["updated_at"],
         )
+        if check is not None and check.get("design_preview", {}).get("operation", payload["operation"]) != payload["operation"]:
+            raise ValueError("design operation differs from Draft operation")
+        if payload.get("intent") == "design" and payload.get("seal") is not None:
+            raise ValueError("a design cannot have a seal")
+        if check is not None and (payload.get("intent") == "design") != ("design_preview" in check):
+            raise ValueError("draft intent does not match checked evidence")
         seal = _validate_durable_seal(
             payload["seal"],
             revision=revision,
@@ -3057,6 +3107,7 @@ def _record_from_mapping(
         seal = None
     return OperationDraftRecord(
         connection_binding=payload.get("connection_binding"),
+        intent=payload.get("intent"),
         draft_id=payload["draft_id"],
         state=state,
         revision=revision,
