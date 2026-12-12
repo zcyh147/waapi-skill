@@ -79,7 +79,21 @@ from . import (
     operation_soundbank_workflow,
     operation_transfer,
 )
-from . import operation_blend_assignment, operation_conversion_plugin, operation_soundengine
+from . import (
+    operation_blend_assignment,
+    operation_conversion_plugin,
+    operation_soundengine,
+    operation_transport,
+)
+from .operation_contracts import ROLE_VALIDATION_CONTRACT
+from .operation_transport import _valid_transport_id
+from .runtime_inspection_business_contracts import (
+    TRANSPORT_CREATE_URI,
+    TRANSPORT_DESTROY_URI,
+    TRANSPORT_EXECUTE_ACTION_URI,
+    TRANSPORT_GET_STATE_URI,
+)
+from .transport_action import LIST as TRANSPORT_GET_LIST_URI
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -114,7 +128,6 @@ from .operation_languages import (
 from .operation_object_reads import (
     _bounded_multi_identity_read,
     _import_object_get_options,
-    _PLUGIN_GUID,
     OBJECT_GET_TYPES_URI,
 )
 from .operation_platform_link import OBJECT_IS_LINKED_URI
@@ -186,7 +199,6 @@ from .owned_control_inputs import OwnedControlInputDescriptor
 
 OPERATION_REQUEST_CONTRACT = "waapi-skill.operation-request/v1"
 PREPARED_OPERATION_CONTRACT = "waapi-skill.prepared-operation/v1"
-ROLE_VALIDATION_CONTRACT = "waapi-skill.role-validation/v1"
 INTERNAL_CANONICAL_INPUT_MODE = "internal_canonical"
 COMPOSER_INPUT_MODE = "composer"
 BUSINESS_DECLARATION_INPUT_MODE = "business_declaration"
@@ -203,11 +215,6 @@ REMOTE_GET_CONNECTION_STATUS_URI = "ak.wwise.core.remote.getConnectionStatus"
 REMOTE_GET_AVAILABLE_CONSOLES_URI = "ak.wwise.core.remote.getAvailableConsoles"
 REMOTE_CONNECT_URI = "ak.wwise.core.remote.connect"
 REMOTE_DISCONNECT_URI = "ak.wwise.core.remote.disconnect"
-TRANSPORT_CREATE_URI = "ak.wwise.core.transport.create"
-TRANSPORT_DESTROY_URI = "ak.wwise.core.transport.destroy"
-TRANSPORT_GET_LIST_URI = "ak.wwise.core.transport.getList"
-TRANSPORT_GET_STATE_URI = "ak.wwise.core.transport.getState"
-TRANSPORT_EXECUTE_ACTION_URI = "ak.wwise.core.transport.executeAction"
 CLI_CONVERT_EXTERNAL_SOURCE_URI = "ak.wwise.cli.convertExternalSource"
 AUTHORING_AUDIO_CONVERT_URI = "ak.wwise.core.audio.convert"
 UI_COMMAND_OPERATIONS = frozenset(
@@ -254,7 +261,6 @@ PACKAGED_TRANSACTION_READBACK_URIS = frozenset({MODEL_READ_URI}) | (LAYOUT_READ_
         UI_COMMAND_GET_COMMANDS_URI,
     }
 )
-TRANSPORT_STATES = frozenset({"playing", "stopped", "paused"})
 UNDO_BEGIN_GROUP_URI = "ak.wwise.core.undo.beginGroup"
 UNDO_END_GROUP_URI = "ak.wwise.core.undo.endGroup"
 UNDO_CANCEL_GROUP_URI = "ak.wwise.core.undo.cancelGroup"
@@ -1625,52 +1631,15 @@ def _public_call_verification_plan(
             "base_result_strategy": strategy,
         }
     if api == TRANSPORT_EXECUTE_ACTION_URI:
-        return {"kind": "transport-action-state", **common,
-            "strategy": "operation_specific_readback", "base_result_strategy": strategy,
-            "action": args["action"],
-            **({"transport_id": args["transport"]} if "transport" in args else {})}
+        return operation_transport.action_plan(common, args, strategy)
     if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI} and version in {"2023.1", "2024.1", "2025.1"}:
         return {"kind": "log-channel-effect", **common, "strategy": "operation_specific_readback",
             "base_result_strategy": strategy, "channel": args.get("channel", "general"),
             **({"message": args["message"], "severity": args.get("severity", "Message")} if api == LOG_ADD_ITEM_URI else {})}
     if api == TRANSPORT_CREATE_URI:
-        object_id = args.get("object")
-        if not isinstance(object_id, str) or _PLUGIN_GUID.fullmatch(object_id) is None:
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "Transport creation verification requires the selected object GUID.",
-            )
-        game_object_id = args.get("gameObject")
-        if "gameObject" in args and (
-            type(game_object_id) is not int or not 0 <= game_object_id <= 0xFFFFFFFFFFFFFFFF
-        ):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "Transport creation verification requires an explicit uint64 Game Object ID.",
-            )
-        return {
-            "kind": "transport-created",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "expected_object_id": object_id,
-            **({"expected_game_object_id": game_object_id} if "gameObject" in args else {}),
-        }
+        return operation_transport.creation_plan(common, args, strategy)
     if api == TRANSPORT_DESTROY_URI:
-        transport_id = args.get("transport")
-        if not _valid_transport_id(transport_id):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "ak.wwise.core.transport.destroy requires a uint32 transport ID.",
-                details={"api": api, "transport": transport_id},
-            )
-        return {
-            "kind": "transport-destroyed",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "transport_id": transport_id,
-        }
+        return operation_transport.removal_plan(common, api, args, strategy)
     return {
         "kind": "result-schema",
         **common,
@@ -2116,12 +2085,9 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             ),
         )
         if api == TRANSPORT_EXECUTE_ACTION_URI:
-            from .transport_action import snapshot as transport_action_snapshot
-            try:
-                metadata["transport_action_before"] = transport_action_snapshot(call_args, version=request.version, read=read)
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_TRANSPORT_OBSERVATION", str(exc)) from exc
-            verification["before"] = metadata["transport_action_before"]
+            operation_transport.prepare_action(
+                metadata=metadata, call_args=call_args, request=request, read=read, verification=verification,
+            )
         if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI}:
             from .runtime_log_effects import channel_snapshot
             host = read(GET_INFO_URI, {}, {})
@@ -2626,21 +2592,12 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             raise OperationContractError("INVALID_PREVIEW", "waapi.call preview lacks versioned arguments.")
         api, call_args, call_options, execution_contract = _public_call_arguments(version, arguments)
         if api == TRANSPORT_EXECUTE_ACTION_URI:
-            from .transport_action import snapshot as transport_action_snapshot
-            def action_guard_read(uri, args, options):
-                result = read_call(uri, args, options)
-                readbacks.append({"uri": uri, "args": dict(args), "options": dict(options), "result": result})
-                return result
-            before = prepared.get("pre_state", {}).get("transport_action_before")
-            try:
-                current = transport_action_snapshot(call_args, version=version, read=action_guard_read)
-            except (ValueError, SemanticValidationError) as exc:
-                current = {"error": str(exc)}
-            if not isinstance(before, Mapping) or dict(before) != current:
-                return {"contract": ROLE_VALIDATION_CONTRACT, "operation": operation, "ok": False,
-                    "status": "repreview_required", "assertions": [{"name": "Transport targets and toggle prestate remain unchanged",
-                        "passed": False, "evidence": {"expected": before, "actual": current,
-                            "transport_mutation_dispatched": False}}], "readbacks": readbacks}
+            terminal = operation_transport.guard_action(
+                prepared=prepared, call_args=call_args, version=version, operation=operation,
+                read_call=read_call, readbacks=readbacks,
+            )
+            if terminal is not None:
+                return terminal
         if api == SAVE_CAPTURE_URI:
             try:
                 validate_capture_artifact(prepared.get("verification_plan", {}), call_args,
@@ -3548,149 +3505,18 @@ def verify_prepared_operation(
                     business_state_verified = matches and all(item["passed"] for item in assertions)
             readbacks.append(observation)
     elif kind == "transport-action-state":
-        from .transport_action import expected_state, snapshot as transport_action_snapshot
-        uri, version, action = plan.get("uri"), plan.get("version"), plan.get("action")
-        before = plan.get("before")
-        if (uri != TRANSPORT_EXECUTE_ACTION_URI or not isinstance(version, str)
-                or action not in {"play", "stop", "pause", "playStop", "playDirectly"}
-                or not isinstance(before, Mapping) or not isinstance(before.get("targets"), list)):
-            raise OperationContractError("INVALID_PREVIEW", "Transport action lacks its bound URI/version/action/targets.")
-        business_state_verified = False
-        success_status = "result_schema_checked"
-        verification_strength = "bounded_transport_state_observation"
-        check_result_schema(uri, version)
-        args = {"action": "stop", **({"transport": plan["transport_id"]} if "transport_id" in plan else {})}
-        def action_read(uri, args, options):
-            return verified_readback(uri, args, version=version)
-        try:
-            current = transport_action_snapshot(args, version=version, read=action_read)
-        except OperationContractError:
-            raise
-        except (ValueError, SemanticValidationError) as exc:
-            check("Transport target associations remain observable", False, {"error": str(exc)})
-            current = {"scope": before.get("scope"), "targets": []}
-        expected_rows = [{key: row[key] for key in ("transport", "object", "gameObject")} for row in before["targets"]]
-        same_targets = expected_rows == current["targets"] and before.get("scope") == current.get("scope")
-        check("Transport target associations match the bounded Preview scope", same_targets,
-            {"before": expected_rows, "observed": current["targets"]})
-        observation = {"kind": "transport-action-observation", "action": action,
-            "scope": before.get("scope"), "membership_matches": same_targets, "targets": []}
-        if same_targets:
-            for target in before["targets"]:
-                native_id = target["transport"]
-                observed = verified_readback(TRANSPORT_GET_STATE_URI, {"transport": native_id}, version=version)
-                state = observed.get("state")
-                expected, unresolved = expected_state(action, target)
-                valid_state = isinstance(state, str) and state in TRANSPORT_STATES
-                check("Selected transport has a valid observed state", valid_state, {"transport": native_id, "state": state})
-                outcome = ("malformed" if not valid_state else "semantics_unresolved" if unresolved else
-                    "matched" if state == expected else "transient_play_unobserved" if expected == "playing" else "different_state")
-                if outcome == "different_state":
-                    check("Selected transport matches the requested state at observation", False,
-                        {"transport": native_id, "expected": expected, "observed": state})
-                observation["targets"].append({"transport": native_id, "before_state": target.get("state"),
-                    "expected_state": expected, "observed_state": state, "outcome": outcome,
-                    **({"unresolved": unresolved} if unresolved else {})})
-        readbacks.append(observation)
-        business_state_verified = (bool(observation["targets"]) and same_targets
-            and all(row["outcome"] == "matched" for row in observation["targets"])
-            and all(item["passed"] for item in assertions))
-        success_status = "verified" if business_state_verified else "result_schema_checked"
+        success_status, verification_strength, business_state_verified = operation_transport.verify_action(
+            plan=plan, assertions=assertions, readbacks=readbacks, check=check,
+            check_result_schema=check_result_schema, verified_readback=verified_readback,
+        )
     elif kind == "transport-created":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        expected_object = plan.get("expected_object_id")
-        expected_game_object = plan.get("expected_game_object_id")
-        if (
-            uri != TRANSPORT_CREATE_URI
-            or not isinstance(version, str)
-            or not isinstance(expected_object, str)
-            or _PLUGIN_GUID.fullmatch(expected_object) is None
-            or ("expected_game_object_id" in plan and (
-                type(expected_game_object) is not int
-                or not 0 <= expected_game_object <= 0xFFFFFFFFFFFFFFFF
-            ))
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Transport creation verification lacks its URI, version, selected object GUID, or explicit Game Object ID.",
-            )
-        check_result_schema(uri, version)
-        transport_id = _execution_payload(execution_result).get("transport")
-        valid_transport_id = _valid_transport_id(transport_id)
-        check(
-            "transport.create returned a uint32 transport ID",
-            valid_transport_id,
-            {"transport": transport_id},
+        operation_transport.verify_creation(
+            plan=plan, execution_result=execution_result, check=check,
+            check_result_schema=check_result_schema, verified_readback=verified_readback,
         )
-        if valid_transport_id:
-            transport_list = verified_readback(TRANSPORT_GET_LIST_URI, {}, version=version)
-            rows, list_shape_ok = _transport_list_rows(transport_list)
-            check(
-                "transport.getList returned transport rows with valid IDs",
-                list_shape_ok,
-                {"list": transport_list.get("list")},
-            )
-            matches = [row for row in rows if row.get("transport") == transport_id]
-            check(
-                "created transport ID appears exactly once in transport.getList",
-                list_shape_ok and len(matches) == 1,
-                {"transport": transport_id, "matches": matches},
-            )
-            if list_shape_ok and len(matches) == 1:
-                actual_object = matches[0].get("object")
-                check(
-                    "created transport controls the selected object GUID",
-                    isinstance(actual_object, str)
-                    and _PLUGIN_GUID.fullmatch(actual_object) is not None
-                    and _same_identity(actual_object, expected_object),
-                    {"expected": expected_object, "actual": actual_object},
-                )
-                if "expected_game_object_id" in plan:
-                    actual_game_object = matches[0].get("gameObject")
-                    check(
-                        "created transport uses the explicit Game Object ID",
-                        type(actual_game_object) is int
-                        and actual_game_object == expected_game_object,
-                        {"expected": expected_game_object, "actual": actual_game_object},
-                    )
-            transport_state = verified_readback(
-                TRANSPORT_GET_STATE_URI,
-                {"transport": transport_id},
-                version=version,
-            )
-            state = transport_state.get("state")
-            check(
-                "created transport ID resolves through transport.getState",
-                isinstance(state, str) and state in TRANSPORT_STATES,
-                {"transport": transport_id, "state": state},
-            )
     elif kind == "transport-destroyed":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        transport_id = plan.get("transport_id")
-        if (
-            uri != TRANSPORT_DESTROY_URI
-            or not isinstance(version, str)
-            or not _valid_transport_id(transport_id)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Transport destruction verification lacks a valid uri/version/transport ID.",
-            )
-        check_result_schema(uri, version)
-        transport_list = verified_readback(TRANSPORT_GET_LIST_URI, {}, version=version)
-        rows, list_shape_ok = _transport_list_rows(transport_list)
-        check(
-            "transport.getList returned transport rows with valid IDs",
-            list_shape_ok,
-            {"list": transport_list.get("list")},
-        )
-        matches = [row for row in rows if row.get("transport") == transport_id]
-        check(
-            "destroyed transport ID is absent from transport.getList",
-            list_shape_ok and not matches,
-            {"transport": transport_id, "matches": matches},
+        operation_transport.verify_removal(
+            plan=plan, check=check, check_result_schema=check_result_schema, verified_readback=verified_readback,
         )
     elif kind == "soundbank-artifact-exact":
         return operation_soundbank_workflow.verify_artifacts(
@@ -3884,14 +3710,7 @@ def verify_prepared_operation(
     if kind == "authoring-project-create":
         return operation_project_files.authoring_creation_outcome(outcome)
     if kind == "transport-action-state":
-        message = ("Requested transport states matched one bounded observation. Continuing playback, causality and an atomic all-transport snapshot are unverified."
-            if outcome.business_state_verified else
-            "The later transport observation did not establish every requested state. Transient playback may have ended before observation. State does not establish acoustic output or restart position. Do not replay the executed action.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            {"comparison": "one_state_read_per_preview_target", "continuous_state_verified": False,
-                "atomic_scope_verified": False, "causality_verified": False,
-                "observation": next((dict(row) for row in outcome.readbacks if row.get("kind") == "transport-action-observation"), {})})
+        return operation_transport.action_outcome(outcome)
     if kind == "log-channel-effect":
         observation = next((dict(row) for row in outcome.readbacks if row.get("kind") == "log-channel-observation"), {"outcome": "malformed_control_result"})
         message = ("The requested log addition was delivered in one bounded execute-time event. Exclusive writer causation, individual entry identity and continuing channel contents are unverified."
@@ -4687,18 +4506,6 @@ def _validate_nested_request_shape(
         for field_name in switch_assignment.ROLES:
             _validate_identity_payload_shape(arguments.get(field_name), role=field_name)
         return
-
-
-def _valid_transport_id(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= 0xFFFFFFFF
-
-
-def _transport_list_rows(result: Mapping[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    value = result.get("list")
-    if not isinstance(value, list) or not all(isinstance(item, Mapping) for item in value):
-        return [], False
-    rows = [dict(item) for item in value]
-    return rows, all(_valid_transport_id(row.get("transport")) for row in rows)
 
 
 _UNAVAILABLE_VERSION_SCHEMA = object()
