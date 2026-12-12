@@ -549,7 +549,6 @@ from wwise_waapi.safety import (  # noqa: E402  # pyright: ignore[reportMissingI
     BOUNDED_CALL_CANDIDATES,
     EXPLICIT_UNSUPPORTED_LIVE_URIS,
     EXPLICIT_UNSUPPORTED_TOPIC_URIS,
-    REVIEWED_TOPIC_URIS,
 )
 from wwise_waapi.subscriptions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_LISTENER_QUEUE_SIZE,
