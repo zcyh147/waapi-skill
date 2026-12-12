@@ -26,6 +26,7 @@ from ci.test_driver import (
     parse_request,
     validate_test_environment,
 )
+from tests.support.real_test_selection import EXPECTED_DESTRUCTIVE_TEST_NODES
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -733,14 +734,7 @@ def test_python_driver_includes_shared_gateway_nodes_for_every_matrix_version() 
     )
     for version in ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1"):
         assert shared_live in LIVE_TEST_NODES[version]
-        assert (
-            "tests/destructive/test_gateway_transaction_matrix.py"
-            in DESTRUCTIVE_TEST_NODES[version]
-        )
-        assert (
-            "tests/destructive/test_gateway_workflow_transaction_matrix.py"
-            in DESTRUCTIVE_TEST_NODES[version]
-        )
+    assert DESTRUCTIVE_TEST_NODES == EXPECTED_DESTRUCTIVE_TEST_NODES
 
 
 def test_python_driver_includes_task_91_topic_business_live_node() -> None:
@@ -775,6 +769,8 @@ def test_ci_test_bat_all_mode_defaults_to_all_and_runs_full_matrix(tmp_path: Pat
         ("2025.1", "1", "0"),
         ("2025.1", "1", "1"),
     ]
+    for call, nodes in zip(calls[2::2], EXPECTED_DESTRUCTIVE_TEST_NODES.values(), strict=True):
+        assert _pytest_argv(call) == ["-m", "pytest", *nodes, "-q", "-ra"]
     assert all(_pytest_argv(call)[-2:] == ["-q", "-ra"] for call in calls if _pytest_argv(call) and _pytest_argv(call)[0] == "-m")
 
 
@@ -921,8 +917,10 @@ def test_ci_test_bat_supports_positional_matrix_mode(tmp_path: Path) -> None:
     assert _pytest_argv(calls[0])[2].startswith("tests/live/test_2021_1_live_prerequisites.py")
     assert calls[2]["WWISE_VERSION"] == "2022.1"
     assert _pytest_argv(calls[2])[2].startswith("tests/live/test_2022_live_prerequisites.py")
-    assert calls[-1]["WWISE_VERSION"] == "2025.1"
-    assert _pytest_argv(calls[-1])[2] == "tests/destructive/test_2025_1_project_mutation_sandbox.py"
+    for call, (version, nodes) in zip(calls[1::2], EXPECTED_DESTRUCTIVE_TEST_NODES.items(), strict=True):
+        assert call["WWISE_VERSION"] == version
+        assert call["WWISE_DESTRUCTIVE"] == "1"
+        assert _pytest_argv(call) == ["-m", "pytest", *nodes, "-q"]
     assert all(_pytest_argv(call)[-1:] == ["-q"] for call in calls)
 
 
