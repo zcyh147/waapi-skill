@@ -563,3 +563,32 @@ def _resolve_object_type(
             details={"requested": requested, "resolved": row.as_dict()},
         )
     return row
+
+
+def _resolve_import_audio_source_class(version, *, catalog):
+    from .metadata_catalog import ObjectTypeCatalogStore
+    pinned = ObjectTypeCatalogStore().load(version).by_name(
+        "AudioSource" if version == "2021.1" else "AudioFileSource")
+    matches = [row for row in catalog if pinned is not None
+        and row.class_id == pinned.class_id and row.name == pinned.name and row.type == pinned.type]
+    if len(matches) != 1 or len([row for row in catalog if pinned is not None and row.class_id == pinned.class_id]) != 1:
+        raise OperationContractError("INVALID_OBJECT_TYPE", "Imported AudioFileSource requires its version-pinned semantic class and one matching live getTypes row.")
+    _require_object_class_id(matches[0].class_id)
+    return matches[0]
+
+
+def _absolute_live_object_path(value: Any, *, field: str) -> str:
+    if not isinstance(value, str) or not value.startswith("\\"):
+        raise OperationContractError(
+            "INVALID_READBACK",
+            f"{field} must be an absolute Wwise object path.",
+            details={"field": field, "actual": value},
+        )
+    return value
+
+
+def _is_strict_descendant_object_path(path: str, owned_root_path: str) -> bool:
+    root = owned_root_path.rstrip("\\")
+    if not root:
+        return path != "\\" and path.startswith("\\")
+    return path != root and path.startswith(root + "\\")

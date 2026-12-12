@@ -103,3 +103,20 @@ def _execution_payload(result: Mapping[str, Any]) -> Mapping[str, Any]:
             continue
         break
     return current
+
+
+def _execution_result_id(result: Mapping[str, Any]) -> Any:
+    current: Any = result
+    for _ in range(3):
+        if isinstance(current, Mapping) and current.get("id") is not None:
+            return current.get("id")
+        if isinstance(current, Mapping) and isinstance(current.get("return"), list):
+            rows = current["return"]
+            if len(rows) == 1 and isinstance(rows[0], Mapping):
+                return rows[0].get("id")
+            return None
+        if isinstance(current, Mapping) and isinstance(current.get("result"), Mapping):
+            current = current["result"]
+            continue
+        break
+    return None
