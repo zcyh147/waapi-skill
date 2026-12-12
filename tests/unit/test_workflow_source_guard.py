@@ -316,7 +316,7 @@ def test_full_source_hash_rejects_windows_reparse_metadata(tmp_path, workflow, m
         workflow._hash_mutation_bearing_project_files(source)
 
 
-def _fixture_run(tmp_path, workflow, monkeypatch, *, tamper_on_shutdown=False):
+def _fixture_run(tmp_path, workflow, monkeypatch, *, tamper_on_shutdown=False, request=None):
     source = tmp_path / "source"
     media = _source(source)
     events, records = [], []
@@ -385,9 +385,52 @@ def _fixture_run(tmp_path, workflow, monkeypatch, *, tamper_on_shutdown=False):
         path=workflow.__file__, nodeid="tests/native.py::test_source",
         _waapi_phase_reports={"setup": "passed", "call": "passed"},
     )
-    request = SimpleNamespace(module=workflow, session=SimpleNamespace(items=[item]))
+    if request is None:
+        request = SimpleNamespace(module=workflow, session=SimpleNamespace(items=[item]))
     factory = SimpleNamespace(mktemp=lambda _name: task_root)
     return workflow.workflow_sandbox_runtime.__wrapped__(request, factory), events, records
+
+
+def test_migration_requires_creation_evidence_before_copy(tmp_path, workflow, monkeypatch):
+    node = "tests/destructive/test_gateway_workflow_transaction_matrix.py::test_console_project_migrate_created_fixture_acceptance"
+    item = SimpleNamespace(path=workflow.__file__, nodeid=node)
+    request = SimpleNamespace(module=workflow, session=SimpleNamespace(items=[item]))
+    fixture, events, records = _fixture_run(tmp_path, workflow, monkeypatch, request=request)
+    monkeypatch.setenv("WWISE_VERSION", "2025.1")
+    monkeypatch.delenv("WAAPI_CONSOLE184_CREATED_MANIFEST", raising=False)
+    with pytest.raises(AssertionError, match="original successful CLI-create manifest"):
+        next(fixture)
+    assert not list((tmp_path / "sandboxes").iterdir())
+    assert events == records == []
+
+
+def test_workflow_evidence_is_scoped_to_the_current_fixture(tmp_path, workflow, monkeypatch):
+    from tests.destructive.support import category_evidence
+
+    fixture_name = "workflow_sandbox_runtime"
+    module = "tests/destructive/test_gateway_workflow_transaction_matrix.py"
+    current = module + "::test_closed_gateway_workflows_across_selected_version"
+    passed = {"setup": "passed", "call": "passed"}
+    items = [
+        SimpleNamespace(path=workflow.__file__, nodeid=current, fixturenames=[fixture_name],
+                        _waapi_phase_reports=passed),
+        SimpleNamespace(path=workflow.__file__, nodeid=module + "::test_localized[japanese]",
+                        fixturenames=[fixture_name], callspec=SimpleNamespace(params={fixture_name: ("Japanese",)}),
+                        _waapi_phase_reports=passed),
+        SimpleNamespace(path=workflow.__file__, nodeid=module + "::test_other", fixturenames=["other"]),
+    ]
+    request = SimpleNamespace(module=workflow, session=SimpleNamespace(items=items), fixturename=fixture_name)
+    fixture, _, _ = _fixture_run(tmp_path, workflow, monkeypatch, request=request)
+    target = tmp_path / "category.jsonl"
+    monkeypatch.setenv("WWISE_CATEGORY_EVIDENCE_PATH", str(target))
+    monkeypatch.setattr(exact_real_evidence, "append_category_evidence", category_evidence.append_category_evidence)
+    next(fixture)
+    with pytest.raises(StopIteration):
+        next(fixture)
+    rows = [json.loads(line)["invocation"] for line in target.read_text().splitlines()]
+    assert rows[-1]["selected_test_nodeids"] == [current]
+    assert rows[-1]["node_outcomes"] == [{"nodeid": current, "outcome": "PASS"}]
+    assert [row["phase"] for row in rows] == ["prepared", "final"]
 
 
 def test_workflow_failure_captures_owned_process_before_cleanup_with_bounded_tails(tmp_path, workflow, monkeypatch):

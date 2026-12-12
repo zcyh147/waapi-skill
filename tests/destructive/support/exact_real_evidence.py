@@ -28,13 +28,19 @@ def _selected_node_outcomes(
     *,
     active_error: BaseException | None,
 ) -> list[dict[str, str]]:
-    selected = [
-        item
-        for item in request.session.items
-        if Path(str(item.path)).resolve(strict=False) == module_file.resolve(strict=True)
-    ]
+    module = module_file.resolve(strict=True)
+    fixture = getattr(request, "fixturename", None)
+    parameter = getattr(request, "param", None)
     outcomes: list[dict[str, str]] = []
-    for item in selected:
+    for item in request.session.items:
+        if Path(item.path).resolve() != module:
+            continue
+        # Indirect profiles (e.g. Japanese) use separate sandbox lifecycles
+        # within one module. Keep missing reports for the owning profile.
+        if fixture is not None:
+            params = getattr(getattr(item, "callspec", None), "params", {})
+            if fixture not in item.fixturenames or params.get(fixture) != parameter:
+                continue
         reports = getattr(item, "_waapi_phase_reports", {})
         setup = reports.get("setup")
         call = reports.get("call")

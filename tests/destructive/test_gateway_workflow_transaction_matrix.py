@@ -1224,6 +1224,8 @@ def workflow_sandbox_runtime(
     from tests.destructive.support.console_project_acceptance import (
         select_console_project_case, prepare_console_project_environment, stage_media_storage_fixture,
     )
+    from tests.destructive.support.console_selection import select_console_workflow
+    capture_media = select_console_workflow(request.session.items, version, repo_root=REPO_ROOT)
     console_project_case = select_console_project_case(
         [item.nodeid for item in request.session.items if Path(item.path).resolve() == Path(__file__).resolve()], version)
     if console_project_case:
@@ -1320,15 +1322,7 @@ def workflow_sandbox_runtime(
             custom_fixture_io = case_sandbox_root / 'namespaced-query-prelaunch-io'
             custom_fixture_io.mkdir(exist_ok=False)
             namespaced_query_prelaunch = prepare_namespaced_query_fixture(sandbox, owned_root=case_sandbox_root, io_root=custom_fixture_io)
-        from tests.destructive.support.console_profiler_probe import NODEID as console_probe_node, DIAGNOSTIC_NODEID, OLDER_NODEID, BATCH_NODEID, ADDITIONAL_NODEID, CONTROL_NODEID
-        selected_console = [item.nodeid for item in request.session.items
-            if Path(item.path).resolve() == Path(__file__).resolve()]
-        if any(node in selected_console for node in (console_probe_node, DIAGNOSTIC_NODEID, OLDER_NODEID, BATCH_NODEID, ADDITIONAL_NODEID, CONTROL_NODEID)):
-            assert len(selected_console) == 1, 'Console probe requires one exact node'
-            assert (version in ('2021.1', '2022.1', '2023.1', '2024.1') if selected_console[0] == OLDER_NODEID
-                else version in ('2023.1','2024.1','2025.1') if selected_console[0] == ADDITIONAL_NODEID
-                else version in ('2021.1', '2022.1', '2023.1', '2024.1', '2025.1') if selected_console[0] == BATCH_NODEID
-                else version == '2025.1'), 'Console probe node/version mismatch'
+        if capture_media:
             from tests.destructive.support.profiler_capture import stage_owned_capture_read_media
             state_dir.mkdir(parents=True, exist_ok=True)
             stage_owned_capture_read_media(sandbox, state_dir, version=version)
