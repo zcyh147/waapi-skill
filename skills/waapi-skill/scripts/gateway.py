@@ -10,7 +10,6 @@ import os
 import re
 import secrets
 from contextlib import nullcontext
-import shlex
 import stat
 import sys
 import time
@@ -21,11 +20,25 @@ from typing import Any, Callable, Mapping, Sequence
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
-GATEWAY_RUNNER_PATH = SKILL_ROOT / "scripts" / "run.py"
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config  # noqa: E402
+from wwise_waapi import gateway_copy  # noqa: E402
+from wwise_waapi.gateway_copy import (  # noqa: E402
+    GATEWAY_RUNNER_PATH,
+    OPERATION_DRAFT_COMMAND_COPY_INSTRUCTION_CONTRACT,
+    operation_draft_copy_command,
+    operation_draft_exact_copy_binding,
+    operation_draft_prefix_copy_binding,
+)
+from wwise_waapi.gateway_encoding import (  # noqa: E402
+    bounded_gateway_label,
+    constrain_live_gateway_result,
+    gateway_json_document_size,
+    gateway_stdout_json_encoder,
+    probe_gateway_json_document_size,
+)
 from wwise_waapi.gateway_config import (  # noqa: E402
     load_gateway_config,
     require_runtime_directory_outside_project,
@@ -49,7 +62,6 @@ from wwise_waapi.gateway_contracts import (  # noqa: E402
     DEFAULT_TIMEOUT,
     DEFAULT_TRANSACTION_TIMEOUT,
     ENV_EVIDENCE_DIR,
-    GATEWAY_RESULT_CEILING_PROVENANCE,
     GATEWAY_RESULT_CONTRACT,
     GET_INFO_URI,
     GET_PROJECT_INFO_URI,
@@ -170,12 +182,6 @@ from wwise_waapi.host_paths import (  # noqa: E402  # pyright: ignore[reportMiss
 )
 from wwise_waapi.platform_commands import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     GATEWAY_SHELL_TOOL_TIMEOUT_MS,
-    PlatformCommandError,
-    WINDOWS_MODEL_COMMAND_FAMILY,
-    WINDOWS_POWERSHELL_ENCODED_FAMILY,
-    encode_posix_gateway_argv,
-    encode_windows_model_argv,
-    encode_windows_powershell_argv,
 )
 from wwise_waapi.builders.query import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     ADVANCED_QUERY_CONTRACT,
@@ -708,13 +714,6 @@ TRANSACTION_SHOW_SUMMARY_FIXED_BUDGET_BYTES = 6 * 1024
 # be reduced further without losing required evidence.
 TRANSACTION_SHOW_SUMMARY_TARGET_BYTES = 4 * 1024
 TRANSACTION_SHOW_SUMMARY_CONTRACT = "waapi-skill.transaction-show-summary/v1"
-TRANSACTION_NEXT_COMMAND_CONTRACT = "waapi-skill.gateway-next-command/v2"
-TRANSACTION_COMMAND_COPY_INSTRUCTION_CONTRACT = (
-    "waapi-skill.gateway-command-copy-instruction/v2"
-)
-OPERATION_DRAFT_COMMAND_COPY_INSTRUCTION_CONTRACT = (
-    "waapi-skill.operation-draft-command-copy-instruction/v1"
-)
 TRANSACTION_CONFIRMATION_BINDING_CONTRACT = (
     "waapi-skill.confirmation-binding/v1"
 )
@@ -3368,7 +3367,7 @@ def _execute_gateway_unconstrained(
                 for issue in details["issues"]
             )
         ):
-            error_payload["next_command"] = transaction_next_command(
+            error_payload["next_command"] = gateway_copy.transaction_next_command(
                 "metadata", ["metadata", "types", "--meaning", "Language", "--page-size", "64"],
                 state_dir=args.state_dir,
             )
@@ -3389,102 +3388,6 @@ def _execute_gateway_unconstrained(
     # mutation execution facts and must not infer that retrying is safe.
     exit_code = 2 if post_result_cleanup_failed else (0 if payload.get("ok") else 2)
     return finish(exit_code, payload)
-
-
-def constrain_live_gateway_result(
-    exit_code: int,
-    payload: dict[str, Any],
-    *,
-    limit_bytes: int = MAX_GATEWAY_RESULT_JSON_BYTES,
-) -> tuple[int, dict[str, Any]]:
-    """Bound the complete live gateway document, including its outer envelope."""
-
-    probe = probe_gateway_json_document_size(payload, limit_bytes)
-    if probe == "ok":
-        return exit_code, payload
-    error_code = "RESULT_TOO_LARGE" if probe == "too_large" else "RESULT_NOT_JSON"
-    reason = (
-        "The final live gateway result exceeded the public JSON size limit"
-        if probe == "too_large"
-        else "The final live gateway result is not a strict JSON document"
-    )
-    details: dict[str, Any] = {
-        "provenance": GATEWAY_RESULT_CEILING_PROVENANCE,
-        "original_ok": payload.get("ok") is True,
-        "original_status": bounded_gateway_label(payload.get("status"), 80),
-    }
-    if probe == "too_large":
-        details.update(
-            {
-                "limit_bytes": limit_bytes,
-                "observed_at_least_bytes": limit_bytes + 1,
-            }
-        )
-    result: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "error",
-        "command": bounded_gateway_label(payload.get("command"), 80),
-        "error_code": error_code,
-        "message": reason,
-        "details": details,
-    }
-    session_context = payload.get("session_context")
-    if isinstance(session_context, Mapping):
-        result["session_context"] = dict(session_context)
-    for key, maximum in (
-        ("detected_version", 32),
-        ("transaction_id", 128),
-        ("state", 80),
-        ("artifact_hash", 128),
-    ):
-        value = bounded_gateway_label(payload.get(key), maximum)
-        if value is not None:
-            result[key] = value
-    for key in ("executed", "verified", "automatic_retry"):
-        if isinstance(payload.get(key), bool):
-            result[key] = payload[key]
-    recovery = payload.get("recovery")
-    if (payload.get("write_dispatch") == PREWRITE_GUARD_REJECTION
-            and isinstance(recovery, Mapping)
-            and recovery.get("stage") == "pre_dispatch_rejection"
-            and gateway_json_document_size(recovery) <= 4096):
-        # Keep bounded proof that this rejection preceded any write, even when
-        # bulky guard diagnostics must be replaced by a result-ceiling error.
-        result["write_dispatch"] = dict(PREWRITE_GUARD_REJECTION)
-        result["recovery"] = dict(recovery)
-    return 2, result
-
-
-def probe_gateway_json_document_size(value: Any, limit_bytes: int) -> str:
-    """Return ok/too_large/not_json for the exact terminal stdout document."""
-
-    try:
-        observed = gateway_json_document_size(value, stop_after_bytes=limit_bytes)
-    except (RecursionError, TypeError, UnicodeEncodeError, ValueError):
-        return "not_json"
-    return "too_large" if observed > limit_bytes else "ok"
-
-
-def gateway_json_document_size(
-    value: Any,
-    *,
-    stop_after_bytes: int | None = None,
-) -> int:
-    """Return the exact UTF-8 byte size printed by :func:`main`.
-
-    The optional early ceiling keeps hostile or malformed nested values from
-    forcing an unbounded sizing pass.  Returning ``ceiling + 1`` is sufficient
-    for every caller that supplied a ceiling.
-    """
-
-    encoder = gateway_stdout_json_encoder(value)
-    observed = 0
-    for chunk in encoder.iterencode(value):
-        observed += len(chunk.encode("utf-8"))
-        if stop_after_bytes is not None and observed > stop_after_bytes:
-            return stop_after_bytes + 1
-    return observed + 1  # print() appends one newline
 
 
 def _typed_container_response_end() -> dict[str, Any]:
@@ -3873,46 +3776,6 @@ def gateway_stdout_payload(value: Any) -> Any:
         projected["child_contract"] = projected_child_contract
     projected["response_end"] = _typed_container_response_end()
     return projected
-
-
-def gateway_stdout_json_encoder(value: Any | None = None) -> json.JSONEncoder:
-    """Build the strict, insertion-ordered encoder used for gateway stdout.
-
-    Schema-discovery payloads use compact JSON to reduce output size. Other
-    gateway documents retain the existing pretty representation.
-    """
-
-    options: dict[str, Any] = {
-        "ensure_ascii": False,
-        "sort_keys": False,
-        "allow_nan": False,
-        "check_circular": True,
-    }
-    if (
-        isinstance(value, Mapping)
-        and value.get("command")
-        in {
-            "operations",
-            "operation-schema",
-            "query-schema",
-            "topic-schema",
-            "request-map-container",
-            "request-array-item",
-        }
-    ):
-        options["separators"] = (",", ":")
-    else:
-        options["indent"] = 2
-    return json.JSONEncoder(**options)
-
-
-def bounded_gateway_label(value: Any, maximum_bytes: int) -> str | None:
-    if not isinstance(value, str) or len(value) > maximum_bytes:
-        return None
-    try:
-        return value if len(value.encode("utf-8")) <= maximum_bytes else None
-    except UnicodeEncodeError:
-        return None
 
 
 def query_object_required_payload(*, common: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -8063,16 +7926,16 @@ def _dynamic_disclosure_copy_commands(value: Any) -> Any:
             argv = concrete_disclosure_argv(candidate)
             if not isinstance(shape, str) or argv is None:
                 continue
-            copy_by_shape[shape] = operation_draft_copy_command(
-                ["python", GATEWAY_RUNNER_PATH.as_posix(), "gateway.py", *argv]
+            copy_by_shape[shape] = gateway_copy.operation_draft_copy_command(
+                ["python", gateway_copy.GATEWAY_RUNNER_PATH.as_posix(), "gateway.py", *argv]
             )
         if copy_by_shape:
             projected["copy_command_by_shape"] = copy_by_shape
 
     argv = concrete_disclosure_argv(value.get("argv"))
     if argv is not None:
-        projected["copy_command"] = operation_draft_copy_command(
-            ["python", GATEWAY_RUNNER_PATH.as_posix(), "gateway.py", *argv]
+        projected["copy_command"] = gateway_copy.operation_draft_copy_command(
+            ["python", gateway_copy.GATEWAY_RUNNER_PATH.as_posix(), "gateway.py", *argv]
         )
     return projected
 
@@ -9987,7 +9850,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             gateway_argv = start.pop("gateway_argv", None)
             if gateway_argv is not None:
                 start.pop("copy_instruction", None)
-                start["next_command"] = transaction_next_command(
+                start["next_command"] = gateway_copy.transaction_next_command(
                     "draft-start",
                     gateway_argv,
                     state_dir=args.state_dir,
@@ -10086,7 +9949,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                         "last_event_hash": record.last_event_hash,
                     },
                 }
-                payload["next_command"] = transaction_next_command(
+                payload["next_command"] = gateway_copy.transaction_next_command(
                     "confirm",
                     [
                         "confirm",
@@ -10109,7 +9972,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                     "current_policy": current_policy,
                 }
                 if current_policy == "allow_changes":
-                    payload["next_command"] = transaction_next_command(
+                    payload["next_command"] = gateway_copy.transaction_next_command(
                         "execute",
                         ["execute", transaction_id],
                         state_dir=args.state_dir,
@@ -11358,7 +11221,7 @@ def runtime_observation_page_payload(args, *, env):
         raise GatewayInputError(str(exc)) from exc
     token = page.pop("next_page")
     if token is not None:
-        page["next_command"] = transaction_next_command("core-call", ["core-call", args.api,
+        page["next_command"] = gateway_copy.transaction_next_command("core-call", ["core-call", args.api,
             "--runtime-observation", args.runtime_observation_record["handle"], "--runtime-page", token], state_dir=args.state_dir)
     return {"ok": True, "status": "ok" if page["complete"] else "partial", "command": "core-call",
         "api_attempted": args.api, "retained_observation": True, "native_read_dispatched": False, "agent_result": page}
@@ -11768,7 +11631,7 @@ def _wal_peak_next_command(args, *, kind, observed_at, page_argv,
             record = {"contract": store.CONTRACT, "handle": handle, "plan": plan,
                 "context": context, "expires_at": observed_at + 900}
             seal = canonical_sha256(record)
-        return transaction_next_command(args.command, [*prefix, *page_argv(
+        return gateway_copy.transaction_next_command(args.command, [*prefix, *page_argv(
             native_page_token(kind, observed_at, offset, record["handle"], seal))])
 
     return next_command
@@ -11868,7 +11731,7 @@ def dispatch_media_build_business_read(
             if exc.field_choices is not None:
                 choices = [name for name in exc.field_choices if len(name) <= 256][:20]
                 details = {"field_choices": choices, "field_choices_complete": len(choices) == len(exc.field_choices),
-                           "next_command": transaction_next_command("metadata", ["metadata", "media-pool-fields"])}
+                           "next_command": gateway_copy.transaction_next_command("metadata", ["metadata", "media-pool-fields"])}
             if details is not None:
                 raise BusinessFieldInputError(str(exc), details=details, error_code=exc.code) from exc
             raise GatewayInputError(str(exc)) from exc
@@ -12101,7 +11964,7 @@ def dispatch_media_build_business_read(
                 state_dir = None
                 if handle is not None:
                     state_dir = resolve_transaction_state_directory(args, env=env)
-                next_command = transaction_next_command("core-call", media_pool_continuation_argv(args.media_build_plan, token=next_page, maximum=next_maximum))
+                next_command = gateway_copy.transaction_next_command("core-call", media_pool_continuation_argv(args.media_build_plan, token=next_page, maximum=next_maximum))
                 if handle is None and probe_gateway_json_document_size(next_command, 64 * 1024) != "ok":
                     try:
                         state_dir = resolve_transaction_state_directory(args, env=env)
@@ -12110,7 +11973,7 @@ def dispatch_media_build_business_read(
                     except (MediaPoolContinuationError, GatewayInputError, OSError) as exc:
                         normalized["page"]["query_state_unavailable"] = str(exc)[:512]
                 if handle is not None:
-                    next_command = transaction_next_command("core-call", ["core-call", MEDIA_POOL_GET_URI,
+                    next_command = gateway_copy.transaction_next_command("core-call", ["core-call", MEDIA_POOL_GET_URI,
                         "--max-results", str(next_maximum), "--media-query", handle, "--media-page", next_page], state_dir=state_dir)
                 if probe_gateway_json_document_size(next_command, 64 * 1024) == "ok":
                     normalized["next_command"] = next_command
@@ -12196,7 +12059,7 @@ def dispatch_media_build_business_read(
                 "combined_native_result_limit_bytes": int(capability.execution_contract["result_limit_bytes"]),
                 "native_capability_or_completion_proven": False,
                 "next_step": "Review the disclosed schema and choose an explicit smaller read; original resolution, region and channel mode are preserved and never silently changed",
-            }, "next_command": transaction_next_command("request-schema", ["request-schema", args.api])}
+            }, "next_command": gateway_copy.transaction_next_command("request-schema", ["request-schema", args.api])}
            if is_peak and result.get("error_code") == "RESULT_TOO_LARGE" else {}),
         "agent_result": None if incomplete_media_pool else normalized,
     }
@@ -14979,14 +14842,14 @@ def dispatch_command(
                         meanings=args.queries or (), page=args.page, page_size=page_size,
                         selection=args.selection, detail_page=args.detail_page, fragment_size=fragment_size)
                     if fields.get("next_page"):
-                        fields["next_command"] = transaction_next_command("metadata", ["metadata", "media-pool-fields", *filters,
+                        fields["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "media-pool-fields", *filters,
                             "--page-size", str(args.page_size), "--page", fields["next_page"]])
                     for field in fields.get("fields", []):
                         if field.get("detail_required"):
-                            field["next_command"] = transaction_next_command("metadata", ["metadata", "media-pool-fields", *filters,
+                            field["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "media-pool-fields", *filters,
                                 "--selection", field["selection"]])
                     if fields.get("next_detail_page"):
-                        fields["next_command"] = transaction_next_command("metadata", ["metadata", "media-pool-fields", *filters,
+                        fields["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "media-pool-fields", *filters,
                             "--selection", args.selection, "--detail-page", fields["next_detail_page"]])
                     if probe_gateway_json_document_size({**base, "agent_result": fields}, 28 * 1024) == "ok":
                         break
@@ -15012,17 +14875,17 @@ def dispatch_command(
             filters = [token for meaning in args.queries or () for token in ("--meaning", meaning)]
             def decorate_types(page):
                 if page.get("next_page"):
-                    page["next_command"] = transaction_next_command("metadata", ["metadata", "types", *filters, "--page-size", str(args.page_size), "--page", page["next_page"]])
+                    page["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "types", *filters, "--page-size", str(args.page_size), "--page", page["next_page"]])
                 for row in page["types"]:
                     if row.get("details_complete") is False or row.get("name") == "Language":
                         # Cover the admitted 64-row Project inventory and any
                         # additional native Language rows within the public cap.
                         maximum = "1000" if row.get("name") == "Language" else "20"
-                        row["query_command"] = transaction_next_command("query-object", ["query-object", "--type-selection", row["selection"], "--max-results", maximum])
+                        row["query_command"] = gateway_copy.transaction_next_command("query-object", ["query-object", "--type-selection", row["selection"], "--max-results", maximum])
                     if row.get("details_complete") is False:
-                        row["detail_command"] = transaction_next_command("metadata", ["metadata", "types", "--selection", row["selection"]])
+                        row["detail_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "types", "--selection", row["selection"]])
                         if isinstance(row.get("classId"), int):
-                            row["fields_command"] = transaction_next_command("metadata", ["metadata", "list", "--type-selection", row["selection"]])
+                            row["fields_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "list", "--type-selection", row["selection"]])
             result = browse_metadata_types(
                 read_call=transaction_read_call(dispatcher, connection=connection, version=detected_version, call_sink=metadata_calls),
                 context={"endpoint": dict(common["endpoint"]), "version": detected_version, "live_info": dict(live_info)},
@@ -15033,7 +14896,7 @@ def dispatch_command(
                 from wwise_waapi.metadata_detail import fit_detail_continuations
                 def decorate_type_detail(page):
                     if page.get("next_detail_page"):
-                        page["next_command"] = transaction_next_command("metadata", ["metadata", "types", "--selection", args.selection, "--detail-page", page["next_detail_page"]])
+                        page["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "types", "--selection", args.selection, "--detail-page", page["next_detail_page"]])
                 result = fit_detail_continuations(result, decorate_type_detail)
             return {"ok": True, "status": "ok", **common, "operation": args.operation,
                     "metadata_authority": "live-waapi", **metadata_call_evidence_projection(metadata_calls), "agent_result": result}
@@ -15115,13 +14978,13 @@ def dispatch_command(
                 for segment in args.metadata_path_segments or []:
                     scope_argv.extend(["--path-segment", segment])
                 if result.get("next_page"):
-                    result["next_command"] = transaction_next_command("metadata", ["metadata", "list", *scope_argv, "--page-size", str(args.page_size), "--page", result["next_page"]])
+                    result["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "list", *scope_argv, "--page-size", str(args.page_size), "--page", result["next_page"]])
                 def continue_detail(target, view, item=None):
                     extra = ["--detail-item", str(item)] if item is not None else []
                     if target.get("next_detail_page"):
-                        target["next_command"] = transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", args.selection, "--detail-view", view, *extra, "--detail-page", target["next_detail_page"]])
+                        target["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", args.selection, "--detail-view", view, *extra, "--detail-page", target["next_detail_page"]])
                     if target.get("detail_required"):
-                        target["next_command"] = transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", args.selection, "--detail-view", target["detail_view"], "--detail-item", str(target["detail_item"])])
+                        target["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", args.selection, "--detail-view", target["detail_view"], "--detail-item", str(target["detail_item"])])
                     for row in target.get("items", []):
                         if isinstance(row, Mapping) and row.get("detail_required"):
                             continue_detail(row, row["detail_view"], row["detail_item"])
@@ -15181,7 +15044,7 @@ def dispatch_command(
                     for segment in args.metadata_path_segments or []:
                         scope_argv.extend(["--path-segment", segment])
                     for candidate in detail_candidates:
-                        candidate["next_command"] = transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", selections[candidate["name"]], "--detail-view", "choices" if candidate["metadata"].get("restriction", {}).get("type") == "enum" else "dependencies"])
+                        candidate["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", selections[candidate["name"]], "--detail-view", "choices" if candidate["metadata"].get("restriction", {}).get("type") == "enum" else "dependencies"])
                 payload["agent_result"] = projected
                 return payload
             candidates = (({"name": selected_state["selected_field_token"], "kind": selected_state["selected_field_kind"]},)
@@ -16205,7 +16068,7 @@ def dispatch_voice_source_continuation(args, *, env, connection, detected_versio
         payload["staged_completion"].update(source_transaction=source_snapshot.record.transaction_id,
             source_state=source_snapshot.record.state.value, current_stage="complete" if complete else "Source_incomplete_no_replay")
     if child.state is OperationDraftState.EDITABLE:
-        payload["next_command"] = transaction_next_command("draft-check", ["draft-check", child.draft_id,
+        payload["next_command"] = gateway_copy.transaction_next_command("draft-check", ["draft-check", child.draft_id,
             "--task-authority", started.task_authority, "--expected-revision", str(child.revision)], state_dir=args.state_dir)
     return payload
 
@@ -16228,7 +16091,7 @@ def source_copy_save_choice(next_command, *, stage, state_dir):
             'remaining_scope': 'ordinary_live_copy_observations',
             'remaining_action': ('normal_copy_preview_and_authorization' if stage == 'baseline'
                 else 'finalize_existing_copy_without_complete_saved_proof')},
-        'next_command': transaction_next_command('continue-source-copy-proof',
+        'next_command': gateway_copy.transaction_next_command('continue-source-copy-proof',
             [*next_command['gateway_argv'], '--decline-save'], state_dir=state_dir),
     }
 
@@ -16301,7 +16164,7 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
         started = store.bind_source_copy_decision(origin, receipt=receipt)
         parent = started.record
         payload = operation_draft_payload(args.command, parent, offline=False, state_dir=args.state_dir)
-        payload['next_command'] = transaction_next_command('draft-check', ['draft-check', parent.draft_id,
+        payload['next_command'] = gateway_copy.transaction_next_command('draft-check', ['draft-check', parent.draft_id,
             '--task-authority', started.task_authority, '--expected-revision', str(parent.revision)], state_dir=args.state_dir)
         return payload
     parent = store.inspect(args.owner_id, task_authority=args.task_authority)
@@ -16330,7 +16193,7 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
     if args.decline_save:
         started = store.bind_source_copy_decision(origin, task_authority=args.task_authority, expected_revision=args.expected_revision)
         payload = operation_draft_payload(args.command, started.record, offline=False, state_dir=args.state_dir)
-        payload['next_command'] = transaction_next_command('draft-check', ['draft-check', parent.draft_id,
+        payload['next_command'] = gateway_copy.transaction_next_command('draft-check', ['draft-check', parent.draft_id,
             '--task-authority', args.task_authority, '--expected-revision', str(started.record.revision)], state_dir=args.state_dir)
         return payload
     envelope = {'draft_id': parent.draft_id, 'task_authority': args.task_authority,
@@ -16369,7 +16232,7 @@ def _source_copy_child_payload(args, child, origin, *, state_dir, common, detect
     else:
         command = None
     if command is not None:
-        payload['next_command'] = transaction_next_command(command[0], command, state_dir=args.state_dir)
+        payload['next_command'] = gateway_copy.transaction_next_command(command[0], command, state_dir=args.state_dir)
     payload['source_copy_saved_proof'] = {'stage': origin['stage'],
         'parent': {key: value for key, value in origin['parent'].items() if key in {'draft_id', 'transaction_id'}},
         'save_notice': 'Save persists all pending changes in the current project, including changes outside this copy.',
@@ -16457,7 +16320,7 @@ def dispatch_operation_draft_check(
                 original_request_sha256=materialized.request_digest,
                 staged_completion={"complete": False, "atomic_requirement": atomic_required, "declarations_preserved": True})
             if not atomic_required:
-                payload["next_command"] = transaction_next_command("draft-business-configure", ["draft-business-configure",
+                payload["next_command"] = gateway_copy.transaction_next_command("draft-business-configure", ["draft-business-configure",
                     inspected.draft_id, "--task-authority", args.task_authority, "--expected-revision", str(inspected.revision),
                     "--voice-source-completion", "separate-previews"], state_dir=args.state_dir)
             return payload
@@ -16665,7 +16528,7 @@ def dispatch_operation_draft_check(
             deadline: Any,
         ) -> Mapping[str, Any]:
             deadline.checkpoint()
-            return transaction_next_command(
+            return gateway_copy.transaction_next_command(
                 "preview-from-draft",
                 [
                     "preview-from-draft",
@@ -16802,7 +16665,7 @@ def dispatch_operation_draft_check(
     if saved_baseline.get('status') == 'baseline_save_pending':
         payload['source_copy_saved_proof'] = {'status': 'baseline_save_pending', 'complete_copy_preservation': False,
             'save_notice': 'Save persists all pending changes in the current project, including changes outside this copy.'}
-        payload['next_command'] = transaction_next_command('continue-source-copy-proof',
+        payload['next_command'] = gateway_copy.transaction_next_command('continue-source-copy-proof',
             ['continue-source-copy-proof', record.draft_id, '--task-authority', args.task_authority,
                 '--expected-revision', str(record.revision)], state_dir=args.state_dir)
         payload['continuation'] = source_copy_save_choice(payload['next_command'], stage='baseline', state_dir=args.state_dir)
@@ -18959,7 +18822,7 @@ def dispatch_switch_child_context_binding(args, *, env, connection, detected_ver
     payload = operation_draft_payload(args.command, record, offline=False, state_dir=args.state_dir, task_authority=args.task_authority)
     payload["bound_context"] = {"handle": captured[0].handle, "context_id": proof["context_id"],
         "business_role": "switch_child_context", "native_identity": proof["rows"]["context"]}
-    payload["next_actions"] = {"discover_fields": transaction_next_command("draft-discover-fields", ["draft-discover-fields", record.draft_id,
+    payload["next_actions"] = {"discover_fields": gateway_copy.transaction_next_command("draft-discover-fields", ["draft-discover-fields", record.draft_id,
         "--task-authority", args.task_authority, "--expected-revision", str(record.revision), "--object-handle", captured[0].handle,
         "--meaning", "<requested-property-meaning>"], state_dir=args.state_dir)}
     return payload
@@ -19591,13 +19454,13 @@ def dispatch_business_field_discovery(
                     continuation.extend(["--detail-item", str(item if item is not None else args.detail_item)])
                 if args.platform:
                     continuation.extend(["--platform", args.platform])
-                result["next_command"] = transaction_next_command("draft-discover-fields", continuation, state_dir=args.state_dir)
+                result["next_command"] = gateway_copy.transaction_next_command("draft-discover-fields", continuation, state_dir=args.state_dir)
             if result.get("detail_required"):
                 scope_flag, scope_handle = (("--object-handle", args.object_handle) if args.object_handle else ("--type-handle", args.type_handle) if args.type_handle else ("--semantic-kind", args.semantic_kind))
                 continuation = ["draft-discover-fields", args.draft_id, "--task-authority", args.task_authority, "--expected-revision", str(revision), scope_flag, scope_handle, "--selection", args.selection, "--detail-view", result["detail_view"], "--detail-item", str(result["detail_item"])]
                 if args.platform:
                     continuation.extend(["--platform", args.platform])
-                result["next_command"] = transaction_next_command("draft-discover-fields", continuation, state_dir=args.state_dir)
+                result["next_command"] = gateway_copy.transaction_next_command("draft-discover-fields", continuation, state_dir=args.state_dir)
             for item_row in result.get("items", []):
                 if isinstance(item_row, Mapping) and item_row.get("detail_required"):
                     detail_continuation(item_row, revision, item_row["detail_view"], item_row["detail_item"])
@@ -20823,7 +20686,7 @@ def create_transaction_preview(
             "explicit_confirmation": False,
             "notice_required": True,
         }
-        next_command = transaction_next_command(
+        next_command = gateway_copy.transaction_next_command(
             "execute",
             ["execute", transaction_id],
             state_dir=args.state_dir,
@@ -20840,7 +20703,7 @@ def create_transaction_preview(
         }
         if decision.confirmation_only and not decision.read:
             authorization["reason"] = "dangerous_host_control_requires_confirmation"
-        next_command = transaction_next_command(
+        next_command = gateway_copy.transaction_next_command(
             "transaction-show",
             ["transaction-show", transaction_id, "--summary-only"],
             state_dir=args.state_dir,
@@ -21006,7 +20869,7 @@ def _resume_reserved_transaction_preview(
             "explicit_confirmation": False,
             "notice_required": True,
         }
-        next_command = transaction_next_command(
+        next_command = gateway_copy.transaction_next_command(
             "execute",
             ["execute", transaction_id],
             state_dir=continuation_state_dir,
@@ -21021,7 +20884,7 @@ def _resume_reserved_transaction_preview(
         }
         if decision.confirmation_only and not decision.read:
             authorization["reason"] = "dangerous_host_control_requires_confirmation"
-        next_command = transaction_next_command(
+        next_command = gateway_copy.transaction_next_command(
             "transaction-show",
             ["transaction-show", transaction_id, "--summary-only"],
             state_dir=continuation_state_dir,
@@ -21593,7 +21456,7 @@ def _dispatch_transaction_command_with_execution_lease(
                     execution_result=result,
                 ),
                 "automatic_retry": False,
-                "next_command": transaction_next_command(
+                "next_command": gateway_copy.transaction_next_command(
                     "verify",
                     ["verify", transaction_id],
                     state_dir=args.state_dir,
@@ -22342,7 +22205,7 @@ def _dispatch_transaction_command_with_execution_lease(
             ),
             "reply_before_next_command": "invalid",
         }
-        execute_payload["next_command"] = transaction_next_command(
+        execute_payload["next_command"] = gateway_copy.transaction_next_command(
             "verify",
             ["verify", transaction_id],
             state_dir=args.state_dir,
@@ -22593,7 +22456,7 @@ def _dispatch_transaction_command_with_execution_lease(
             except Exception as exc:  # A missing file/transport/lock is not a failed graph comparison.
                 payload = verification_deferred_payload(common, transaction_id=transaction_id, state=record.state.value,
                     exc=exc, cleanup=transaction_cleanup_payload(prepared, phase='executed', execution_result=execution_result))
-                payload['next_command'] = transaction_next_command('verify', ['verify', transaction_id], state_dir=args.state_dir)
+                payload['next_command'] = gateway_copy.transaction_next_command('verify', ['verify', transaction_id], state_dir=args.state_dir)
                 return payload
             if saved_outcome is not None:
                 verification = VerificationResult(verification.operation, verification.status,
@@ -22603,7 +22466,7 @@ def _dispatch_transaction_command_with_execution_lease(
                     'saved_source_graph_and_live_roles', True,
                     {**dict(verification.verification_scope), **saved_outcome, 'unobserved': ['media_bytes_and_audio_effect']})
         if verification.status == 'verified' and saved_baseline.get('status') == 'ready' and saved_outcome is None and getattr(args, 'source_copy_decline', None) is None:
-            next_command = transaction_next_command('continue-source-copy-proof',
+            next_command = gateway_copy.transaction_next_command('continue-source-copy-proof',
                 ['continue-source-copy-proof', transaction_id], state_dir=args.state_dir)
             cleanup = transaction_cleanup_payload(prepared, phase='executed', execution_result=execution_result)
             return {'ok': True, 'status': 'source_copy_saved_proof_pending', **common,
@@ -22694,11 +22557,11 @@ def _dispatch_transaction_command_with_execution_lease(
                     identity_source="independently_verified_creation_occurrences")
             save_origin = prepared.get('pre_state', {}).get('source_copy_save_origin')
             if isinstance(save_origin, Mapping) and save_origin.get('stage') == 'final':
-                payload['next_command'] = transaction_next_command('verify', ['verify', save_origin['parent']['transaction_id']], state_dir=args.state_dir)
+                payload['next_command'] = gateway_copy.transaction_next_command('verify', ['verify', save_origin['parent']['transaction_id']], state_dir=args.state_dir)
             elif isinstance(save_origin, Mapping) and save_origin.get('stage') == 'baseline':
                 from wwise_waapi.source_copy_proof import child_capability
                 child_id, _ = child_capability(save_origin)
-                payload['next_command'] = transaction_next_command('continue-source-copy-proof',
+                payload['next_command'] = gateway_copy.transaction_next_command('continue-source-copy-proof',
                     ['continue-source-copy-proof', child_id], state_dir=args.state_dir)
             transaction_arguments = transaction_request.get("arguments")
             if transaction_arguments.get("voice_source_staging") is not None:
@@ -22710,7 +22573,7 @@ def _dispatch_transaction_command_with_execution_lease(
                 if staged_record["stage"] == "voice":
                     agent_result["business_result"]["configuration_complete"] = False
                     payload["creation_result"]["configuration_complete"] = False
-                    payload["next_command"] = transaction_next_command("continue-voice-source",
+                    payload["next_command"] = gateway_copy.transaction_next_command("continue-voice-source",
                         ["continue-voice-source", transaction_id], state_dir=args.state_dir)
             transaction_api = (
                 transaction_arguments.get("api")
@@ -24772,10 +24635,10 @@ def _query_mutation_selection(
                     "type": object_type,
                     "path": path,
                 },
-                "copy_command": operation_draft_copy_command(
+                "copy_command": gateway_copy.operation_draft_copy_command(
                     [
                         "python",
-                        GATEWAY_RUNNER_PATH.as_posix(),
+                        gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                         "gateway.py",
                         "query-object",
                         *_query_return_scope_argv(args),
@@ -24838,7 +24701,7 @@ def _query_business_continuations(
                 {
                     "purpose": "read the exact active source file and language",
                     "source_id": source_id,
-                    "next_command": transaction_next_command(
+                    "next_command": gateway_copy.transaction_next_command(
                         "query-object",
                         [
                             "query-object",
@@ -24858,7 +24721,7 @@ def _query_business_continuations(
                 {
                     "purpose": "read the exact output Bus volume",
                     "output_bus_id": bus_id,
-                    "next_command": transaction_next_command(
+                    "next_command": gateway_copy.transaction_next_command(
                         "query-object",
                         [
                             "query-object",
@@ -24879,7 +24742,7 @@ def _query_business_continuations(
                 {
                     "purpose": "read the exact Event Action hop",
                     "source_event_id": event_id,
-                    "next_command": transaction_next_command(
+                    "next_command": gateway_copy.transaction_next_command(
                         "query-object",
                         [
                             "query-object",
@@ -24905,7 +24768,7 @@ def _query_business_continuations(
                 "purpose": "inspect the exact Action target as a Sound routing hop",
                 "source_action_id": row.get("id"),
                 "target_id": target_id,
-                "next_command": transaction_next_command(
+                "next_command": gateway_copy.transaction_next_command(
                     "query-object",
                     [
                         "query-object",
@@ -25220,7 +25083,7 @@ def _render_retained_object_query_page(args, record, *, env, seal, offset, chara
     try:
         page = build_page(page_payload, offset=offset, character=character, seal=seal,
             native_result_sha256=projection["native_result_sha256"], expires_at=record["expires_at"],
-            next_command=(lambda token: transaction_next_command("query-object", [*prefix, "query-object",
+            next_command=(lambda token: gateway_copy.transaction_next_command("query-object", [*prefix, "query-object",
                 "--result-query", handle, "--result-page", token])) if handle is not None else None,
             fits_document=fits_document, unavailable_reason=unavailable_reason)
         return response(page)
@@ -26450,158 +26313,6 @@ def prepare_read_only_metadata_cache_state_directory(
     return state_dir
 
 
-def transaction_next_command(
-    command: str,
-    gateway_argv: Sequence[str],
-    *,
-    state_dir: str | Path | None = None,
-    requires_explicit_user_confirmation: bool = False,
-    requires_later_user_message: bool = False,
-) -> dict[str, Any]:
-    """Return one canonical continuation without model-rebuilt path segments."""
-
-    normalized = [str(value) for value in gateway_argv]
-    full_argv = [
-        "python",
-        GATEWAY_RUNNER_PATH.as_posix(),
-        "gateway.py",
-    ]
-    if state_dir is not None:
-        configured_state_dir = Path(state_dir)
-        if not configured_state_dir.is_absolute():
-            raise GatewayInputError("continuation state directory must be absolute")
-        normalized_state_dir = configured_state_dir.resolve(strict=False)
-        full_argv.extend(["--state-dir", str(normalized_state_dir)])
-    full_argv.extend(normalized)
-    payload: dict[str, Any] = {
-        "contract": TRANSACTION_NEXT_COMMAND_CONTRACT,
-        "command": command,
-        "gateway_argv": normalized,
-        "full_argv": full_argv,
-        "copy_exactly": True,
-        "shell_tool_timeout_ms": GATEWAY_SHELL_TOOL_TIMEOUT_MS,
-    }
-    if requires_explicit_user_confirmation:
-        payload["requires_explicit_user_confirmation"] = True
-    if requires_later_user_message:
-        payload["requires_later_user_message"] = True
-    model_command: str | None = None
-    if os.name == "nt":
-        payload["shell_family"] = WINDOWS_POWERSHELL_ENCODED_FAMILY
-        shell_command = encode_windows_powershell_argv(full_argv)
-        try:
-            model_command = encode_windows_model_argv(full_argv)
-        except PlatformCommandError:
-            model_command = None
-    else:
-        payload["shell_family"] = "posix-sh"
-        shell_command = encode_posix_gateway_argv(full_argv)
-    if model_command is not None:
-        payload["shell_command"] = shell_command
-        payload["model_shell_family"] = WINDOWS_MODEL_COMMAND_FAMILY
-    payload["copy_instruction"] = {
-        "contract": TRANSACTION_COMMAND_COPY_INSTRUCTION_CONTRACT,
-        "source_field": (
-            "model_command" if model_command is not None else "shell_command"
-        ),
-        "action": "execute_verbatim_as_one_shell_tool_call",
-        "forbidden_transformations": [
-            "reconstruct",
-            "shorten",
-            "normalize",
-            "substitute_path_segments",
-            "select_another_field",
-        ],
-    }
-    if model_command is not None:
-        payload["model_command"] = model_command
-    else:
-        payload["shell_command"] = shell_command
-    return payload
-
-
-def operation_draft_copy_command(
-    full_argv: Sequence[str],
-    *,
-    platform_name: str | None = None,
-) -> str:
-    """Render one exact compact Draft continuation for the active shell host."""
-
-    active_platform = os.name if platform_name is None else platform_name
-    normalized = [str(value) for value in full_argv]
-    if active_platform == "nt":
-        try:
-            return encode_windows_model_argv(normalized)
-        except PlatformCommandError:
-            return encode_windows_powershell_argv(normalized)
-    return shlex.join(normalized)
-
-
-def operation_draft_prefix_copy_binding(
-    full_argv: Sequence[str],
-    *,
-    append_action: str = "copy_verbatim_then_append_complete_typed_action_groups",
-) -> dict[str, Any]:
-    """Return one copy-ready Draft prefix plus its closed append policy."""
-
-    normalized = [str(value) for value in full_argv]
-    return {
-        "fixed_argv_prefix": normalized,
-        "fixed_argv_prefix_copy": operation_draft_copy_command(normalized),
-        "fixed_argv_prefix_copy_instruction": {
-            "contract": OPERATION_DRAFT_COMMAND_COPY_INSTRUCTION_CONTRACT,
-            "source_field": "fixed_argv_prefix_copy",
-            "action": append_action,
-            "forbidden_transformations": [
-                "reconstruct",
-                "shorten",
-                "normalize",
-                "substitute_path_segments",
-                "select_another_field",
-            ],
-            "opaque_token_guard": {
-                "task_authority": {
-                    "prefix": "da1-",
-                    "hex_characters_after_prefix": 40,
-                    "truncate_to_32_hex_characters": "invalid",
-                }
-            },
-        },
-    }
-
-
-def operation_draft_exact_copy_binding(
-    full_argv: Sequence[str],
-) -> dict[str, Any]:
-    """Return one complete Draft command with a closed exact-copy policy."""
-
-    normalized = [str(value) for value in full_argv]
-    return {
-        "fixed_full_argv": normalized,
-        "copy_command": operation_draft_copy_command(normalized),
-        "copy_exactly": True,
-        "copy_instruction": {
-            "contract": OPERATION_DRAFT_COMMAND_COPY_INSTRUCTION_CONTRACT,
-            "source_field": "copy_command",
-            "action": "copy_and_execute_verbatim_once",
-            "forbidden_transformations": [
-                "reconstruct",
-                "shorten",
-                "normalize",
-                "substitute_path_segments",
-                "select_another_field",
-            ],
-            "opaque_token_guard": {
-                "task_authority": {
-                    "prefix": "da1-",
-                    "hex_characters_after_prefix": 40,
-                    "truncate_to_32_hex_characters": "invalid",
-                }
-            },
-        },
-    }
-
-
 def _add_field_browsing(value: Any) -> None:
     if isinstance(value, dict):
         prefix = value.get("fixed_argv_prefix", ())
@@ -26716,7 +26427,7 @@ def _compact_object_set_update_continuation(
             )
     inspect_argv = [
         "python",
-        GATEWAY_RUNNER_PATH.as_posix(),
+        gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
         "gateway.py",
         "draft-inspect",
         draft_id,
@@ -26850,7 +26561,7 @@ def transaction_state_payload(
         "artifact_hash": record.artifact_hash,
     }
     if command == "confirm" and record.state is TransactionState.CONFIRMED:
-        payload["next_command"] = transaction_next_command(
+        payload["next_command"] = gateway_copy.transaction_next_command(
             "execute",
             ["execute", record.transaction_id],
             state_dir=state_dir,
@@ -26933,7 +26644,7 @@ def _draft_preview_command(
     task_authority: str,
     state_dir: str | Path | None,
 ) -> dict[str, Any]:
-    return transaction_next_command(
+    return gateway_copy.transaction_next_command(
         "preview-from-draft",
         [
             "preview-from-draft",
@@ -26957,7 +26668,7 @@ def _business_next_action_binding(
     authority = task_authority or "<task-authority-from-draft-start>"
     base = [
         "python",
-        GATEWAY_RUNNER_PATH.as_posix(),
+        gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
         "gateway.py",
     ]
     binding = [
@@ -30047,10 +29758,10 @@ def _operation_draft_root_array_next_item_disclosure(
                 )
                 if len(choices) != 1:
                     continue
-                copy_command_by_shape[shape] = operation_draft_copy_command(
+                copy_command_by_shape[shape] = gateway_copy.operation_draft_copy_command(
                     [
                         "python",
-                        GATEWAY_RUNNER_PATH.as_posix(),
+                        gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                         "gateway.py",
                         "request-array-item",
                         operation,
@@ -30759,7 +30470,7 @@ def operation_draft_payload(
                 )
             check_argv = [
                 "python",
-                GATEWAY_RUNNER_PATH.as_posix(),
+                gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                 "gateway.py",
                 "draft-check",
                 record.draft_id,
@@ -30887,7 +30598,7 @@ def operation_draft_payload(
                 "projection": "business_declaration_batch_receipt_and_check",
                 "compact_projection_is_not_truncation": True,
             }
-            draft["next_command"] = transaction_next_command(
+            draft["next_command"] = gateway_copy.transaction_next_command(
                 "draft-check",
                 check_argv[3:],
                 state_dir=state_dir,
@@ -30904,7 +30615,7 @@ def operation_draft_payload(
                 )
             check_argv = [
                 "python",
-                GATEWAY_RUNNER_PATH.as_posix(),
+                gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                 "gateway.py",
                 "draft-check",
                 record.draft_id,
@@ -31142,7 +30853,7 @@ def operation_draft_payload(
                 {
                     "fixed_full_argv_template": [
                         "python",
-                        GATEWAY_RUNNER_PATH.as_posix(),
+                        gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                         "gateway.py",
                         "preview-from-draft",
                         record.draft_id,
@@ -31162,7 +30873,7 @@ def operation_draft_payload(
         else:
             draft_apply_prefix = [
                 "python",
-                GATEWAY_RUNNER_PATH.as_posix(),
+                gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                 "gateway.py",
                 "draft-apply",
                 record.draft_id,
@@ -31229,7 +30940,7 @@ def operation_draft_payload(
             ):
                 completion_argv = [
                     "python",
-                    GATEWAY_RUNNER_PATH.as_posix(),
+                    gateway_copy.GATEWAY_RUNNER_PATH.as_posix(),
                     "gateway.py",
                     "draft-check",
                     record.draft_id,
@@ -31265,7 +30976,7 @@ def operation_draft_payload(
                             "select_another_field",
                         ],
                     },
-                    "copy_command": operation_draft_copy_command(
+                    "copy_command": gateway_copy.operation_draft_copy_command(
                         completion_argv
                     ),
                     "allowed_suffix_source": (
@@ -31491,7 +31202,7 @@ def none_state_outcome_continuation(transaction_id, artifact_hash, view, *, stat
         argv += ['--outcome-event-hash', event_hash]
     if page is not None:
         argv += ['--outcome-page', page]
-    return transaction_next_command('transaction-show', argv, state_dir=state_dir)
+    return gateway_copy.transaction_next_command('transaction-show', argv, state_dir=state_dir)
 
 
 def none_state_actual_continuation(payload, verification, *, state_dir):
@@ -31577,7 +31288,7 @@ def history_view_continuation(transaction_id, artifact_hash, view, *, state_dir,
         argv += ['--outcome-event-hash', event_hash]
     if page is not None:
         argv += ['--outcome-page', page]
-    return transaction_next_command('transaction-show', argv, state_dir=state_dir)
+    return gateway_copy.transaction_next_command('transaction-show', argv, state_dir=state_dir)
 
 
 def stored_history_binding(artifact, *, state_dir):

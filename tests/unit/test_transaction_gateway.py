@@ -19,7 +19,7 @@ import pytest  # pyright: ignore[reportMissingImports]
 from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
-from wwise_waapi import gateway_config, gateway_connection
+from wwise_waapi import gateway_config, gateway_connection, gateway_copy
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -164,7 +164,7 @@ def test_transaction_next_command_preserves_explicit_state_dir_in_copy_envelope(
 ) -> None:
     state_dir = (tmp_path / "isolated state").resolve()
 
-    continuation = waapi_gateway.transaction_next_command(
+    continuation = gateway_copy.transaction_next_command(
         "confirm",
         ["confirm", "tx1-example", "--confirmation-token", "ct1-example"],
         state_dir=state_dir,
@@ -2343,14 +2343,14 @@ def test_transaction_show_summary_omits_raw_artifact_bulk_but_keeps_review_evide
 def test_transaction_next_command_quotes_posix_shell_arguments_without_reconstruction(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(waapi_gateway, "os", type("PosixOS", (), {"name": "posix"})())
+    monkeypatch.setattr(gateway_copy, "os", type("PosixOS", (), {"name": "posix"})())
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_copy,
         "GATEWAY_RUNNER_PATH",
         PurePosixPath("/tmp/WAAPI Skill/scripts/run.py"),
     )
 
-    payload = waapi_gateway.transaction_next_command(
+    payload = gateway_copy.transaction_next_command(
         "confirm",
         [
             "confirm",
@@ -2388,10 +2388,10 @@ def test_transaction_next_command_uses_short_task_local_posix_runner(
     runner = (
         tmp_path / ".agents" / "skills" / "waapi-skill" / "scripts" / "run.py"
     )
-    monkeypatch.setattr(waapi_gateway, "os", type("PosixOS", (), {"name": "posix"})())
-    monkeypatch.setattr(waapi_gateway, "GATEWAY_RUNNER_PATH", runner)
+    monkeypatch.setattr(gateway_copy, "os", type("PosixOS", (), {"name": "posix"})())
+    monkeypatch.setattr(gateway_copy, "GATEWAY_RUNNER_PATH", runner)
 
-    payload = waapi_gateway.transaction_next_command(
+    payload = gateway_copy.transaction_next_command(
         "execute",
         ["execute", "tx1-task-local"],
     )
@@ -2413,10 +2413,10 @@ def test_transaction_next_command_uses_short_task_local_posix_runner(
 def test_windows_generated_runner_has_no_json_separator_ambiguity(
     runner: PureWindowsPath, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(waapi_gateway, "os", type("WindowsOS", (), {"name": "nt"})())
-    monkeypatch.setattr(waapi_gateway, "GATEWAY_RUNNER_PATH", runner)
+    monkeypatch.setattr(gateway_copy, "os", type("WindowsOS", (), {"name": "nt"})())
+    monkeypatch.setattr(gateway_copy, "GATEWAY_RUNNER_PATH", runner)
     business_value = r"\Actor-Mixer Hierarchy\Default Work Unit"
-    payload = waapi_gateway.transaction_next_command(
+    payload = gateway_copy.transaction_next_command(
         "status", ["status", business_value],
     )
     wire = json.loads(json.dumps(payload))
@@ -2429,14 +2429,14 @@ def test_windows_generated_runner_has_no_json_separator_ambiguity(
 def test_transaction_next_command_adds_one_short_copy_source_on_windows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(waapi_gateway, "os", type("WindowsOS", (), {"name": "nt"})())
+    monkeypatch.setattr(gateway_copy, "os", type("WindowsOS", (), {"name": "nt"})())
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_copy,
         "GATEWAY_RUNNER_PATH",
         PureWindowsPath(r"C:\WAAPI Skill\scripts\run.py"),
     )
 
-    payload = waapi_gateway.transaction_next_command(
+    payload = gateway_copy.transaction_next_command(
         "execute",
         ["execute", "tx1-windows"],
     )
@@ -2494,10 +2494,10 @@ def test_transaction_next_command_falls_back_to_legacy_source_when_short_form_is
     runner_path: PureWindowsPath,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(waapi_gateway, "os", type("WindowsOS", (), {"name": "nt"})())
-    monkeypatch.setattr(waapi_gateway, "GATEWAY_RUNNER_PATH", runner_path)
+    monkeypatch.setattr(gateway_copy, "os", type("WindowsOS", (), {"name": "nt"})())
+    monkeypatch.setattr(gateway_copy, "GATEWAY_RUNNER_PATH", runner_path)
 
-    payload = waapi_gateway.transaction_next_command(
+    payload = gateway_copy.transaction_next_command(
         "execute",
         ["execute", "tx1-windows"],
     )
@@ -2540,14 +2540,14 @@ def test_transaction_next_command_uses_the_v2_windows_shape_for_every_phase(
     gateway_argv: list[str],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(waapi_gateway, "os", type("WindowsOS", (), {"name": "nt"})())
+    monkeypatch.setattr(gateway_copy, "os", type("WindowsOS", (), {"name": "nt"})())
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_copy,
         "GATEWAY_RUNNER_PATH",
         PureWindowsPath(r"C:\WAAPI Skill\scripts\run.py"),
     )
 
-    payload = waapi_gateway.transaction_next_command(command, gateway_argv)
+    payload = gateway_copy.transaction_next_command(command, gateway_argv)
 
     assert payload["contract"] == "waapi-skill.gateway-next-command/v2"
     assert payload["command"] == command

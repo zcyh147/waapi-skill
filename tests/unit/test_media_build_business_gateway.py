@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 import pytest
+from wwise_waapi import gateway_copy
 from wwise_waapi.media_build_business_contracts import (
     MEDIA_POOL_GET_URI,
     PEAKS_REGION_URI,
@@ -990,7 +991,7 @@ def test_media_pool_long_windows_continuation_roundtrips_through_short_durable_p
             import os
             return getattr(os, name)
 
-    monkeypatch.setattr(gateway, "os", WindowsEnvelopeOS())
+    monkeypatch.setattr(gateway_copy, "os", WindowsEnvelopeOS())
     rows = [{**row, "Filename": "Rain.wav"} for row in _pool_rows(3)]
     client = FakeClient({"ak.wwise.core.getInfo": [_info()] * 2, "ak.wwise.core.getProjectInfo": [_project(tmp_path)] * 2,
         "ak.wwise.core.mediaPool.getFields": [{"return": ["Filename"]}] * 2, MEDIA_POOL_GET_URI: [{"return": rows[:2]}, {"return": rows}]})
@@ -1186,7 +1187,7 @@ def test_media_pool_field_pages_budget_actual_windows_detail_continuations(tmp_p
             import os
             return getattr(os, name)
 
-    monkeypatch.setattr(gateway, "os", WindowsEnvelopeOS())
+    monkeypatch.setattr(gateway_copy, "os", WindowsEnvelopeOS())
     api = "ak.wwise.core.mediaPool.getFields"
     fields = [f"IXML/{index}/" + "雨" * 3200 for index in range(20)]
     client = FakeClient({"ak.wwise.core.getInfo": [_info()] * 30, api: [{"return": fields}] * 30})
@@ -1437,7 +1438,7 @@ def test_large_peak_read_follows_bounded_exact_result_pages_without_losing_chann
             def __getattr__(self, name):
                 import os
                 return getattr(os, name)
-        monkeypatch.setattr(gateway, "os", WindowsEnvelopeOS())
+        monkeypatch.setattr(gateway_copy, "os", WindowsEnvelopeOS())
     pair_count = 1024
     binary = base64.b64encode(struct.pack("<2h", -16384, 8192) * pair_count).decode()
     native = {"numChannels": 2, "peaksArrayLength": pair_count,
@@ -1613,7 +1614,7 @@ def test_peak_decoded_large_header_has_lossless_bounded_continuation(tmp_path: P
             def __getattr__(self, name):
                 import os
                 return getattr(os, name)
-        monkeypatch.setattr(gateway, "os", WindowsEnvelopeOS())
+        monkeypatch.setattr(gateway_copy, "os", WindowsEnvelopeOS())
     text = "声\\\"" * 6000
     raw = {"numChannels": 1, "peaksArrayLength": 0, "peaksBinaryStrings": [""],
         "peaksDataSize": 0, "maxAbsValue": 1, "channelConfig": text}
