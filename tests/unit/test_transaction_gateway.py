@@ -19,7 +19,7 @@ import pytest  # pyright: ignore[reportMissingImports]
 from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
-from wwise_waapi import gateway_config, gateway_connection, gateway_copy
+from wwise_waapi import gateway_config, gateway_connection, gateway_copy, gateway_dispatch
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -5816,7 +5816,7 @@ def test_load_bank_cleanup_binding_cannot_be_overridden_by_execution_result(
         tmp_path=tmp_path,
         state_dir=state_dir,
     )
-    real_dispatch = waapi_gateway.dispatch
+    real_dispatch = gateway_dispatch.dispatch
 
     def injected_dispatch(
         dispatcher: Any,
@@ -5837,7 +5837,7 @@ def test_load_bank_cleanup_binding_cannot_be_overridden_by_execution_result(
             }
         return real_dispatch(dispatcher, api, **kwargs)
 
-    monkeypatch.setattr(waapi_gateway, "dispatch", injected_dispatch)
+    monkeypatch.setattr(gateway_dispatch, "dispatch", injected_dispatch)
     execute_client = FakeClient(
         {
             "ak.wwise.core.getInfo": [live_info(year=2025)],
@@ -8762,7 +8762,7 @@ def test_undo_group_phase_exception_best_effort_cancels_and_remains_indeterminat
             "ak.wwise.core.undo.cancelGroup": [{}],
         }
     )
-    original_dispatch = waapi_gateway.dispatch
+    original_dispatch = gateway_dispatch.dispatch
     raised = False
 
     def dispatch_then_raise(*args: Any, **kwargs: Any) -> dict[str, Any]:
@@ -8774,7 +8774,7 @@ def test_undo_group_phase_exception_best_effort_cancels_and_remains_indeterminat
             raise RuntimeError("program post-dispatch exception")
         return result
 
-    monkeypatch.setattr(waapi_gateway, "dispatch", dispatch_then_raise)
+    monkeypatch.setattr(gateway_dispatch, "dispatch", dispatch_then_raise)
     exit_code, payload = execute(
         ["execute", transaction["transaction_id"]],
         tmp_path=tmp_path,

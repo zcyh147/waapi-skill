@@ -26,7 +26,7 @@ from tests.semantic.support.codex_filesystem_security import (
 )
 
 import wwise_waapi.dispatcher as dispatcher_module
-from wwise_waapi import gateway_config, gateway_contracts, gateway_transport
+from wwise_waapi import gateway_config, gateway_contracts, gateway_dispatch, gateway_transport
 from wwise_waapi.operation_registry import OPERATION_SPECS
 from wwise_waapi.builders.query import (  # pyright: ignore[reportMissingImports]
     MAX_ADVANCED_RETURN_EXPRESSION_BYTES,
@@ -5853,7 +5853,7 @@ def test_ordinary_wait_topic_honors_explicit_long_timeout_without_contract_cap(
             "details": {"operation_timeout_seconds": operation_timeout},
         }
 
-    monkeypatch.setattr(waapi_gateway, "dispatch", record_dispatch)
+    monkeypatch.setattr(gateway_dispatch, "dispatch", record_dispatch)
     client = FakeClient({"ak.wwise.core.getInfo": live_info()})
 
     exit_code, payload = waapi_gateway.execute_gateway(
@@ -5893,7 +5893,7 @@ def test_ordinary_wait_topic_reports_default_ten_second_budget(
             "details": {"operation_timeout_seconds": operation_timeout},
         }
 
-    monkeypatch.setattr(waapi_gateway, "dispatch", record_dispatch)
+    monkeypatch.setattr(gateway_dispatch, "dispatch", record_dispatch)
     client = FakeClient({"ak.wwise.core.getInfo": live_info()})
 
     exit_code, payload = waapi_gateway.execute_gateway(

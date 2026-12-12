@@ -25,6 +25,33 @@ if str(SKILL_ROOT) not in sys.path:
 
 from wwise_waapi import gateway_config  # noqa: E402
 from wwise_waapi import gateway_copy  # noqa: E402
+from wwise_waapi import gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_identity import (  # noqa: E402
+    MAX_BUSINESS_OBJECT_PATH_SEGMENTS,
+    _business_object_path_from_segments,
+    _canonical_guid,
+    _canonical_wwise_path,
+    _normalize_wwise_identity_path,
+    _single_exact_lookup,
+    normalize_exact_object_absence,
+)
+from wwise_waapi.gateway_reads import (  # noqa: E402
+    _opening_project_timeout_allows_read,
+    _retained_read_get_info,
+    _retained_read_has_session,
+    _retained_read_host_scope,
+    authoring_resource_context,
+    current_project,
+    transaction_read_call,
+)
+from wwise_waapi.gateway_response import (  # noqa: E402
+    dispatch_call_summary,
+    require_project_identity,
+    require_single_result_row,
+    require_status_info,
+    strict_call_result_mapping,
+    strict_object_get_rows,
+)
 from wwise_waapi.gateway_copy import (  # noqa: E402
     GATEWAY_RUNNER_PATH,
     OPERATION_DRAFT_COMMAND_COPY_INSTRUCTION_CONTRACT,
@@ -72,7 +99,6 @@ from wwise_waapi.gateway_contracts import (  # noqa: E402
     OBJECT_GET_URI,
     OFFLINE_CATALOG_COMMANDS,
     OFFLINE_COMMANDS,
-    PROJECT_IDENTITY_FIELDS,
     SUBSCRIPTION_CLEANUP_AFTER_RETRY,
     TOPIC_STREAM_DEFAULT_IDLE_SECONDS,
     TOPIC_STREAM_RECORD_CONTRACT,
@@ -119,7 +145,7 @@ from wwise_waapi.authoring_layout import (  # noqa: E402
     layout_read_arguments, layout_read_contract, layout_catalog_rows, validate_layout_read_result, layout_identity_rows,
 )
 from wwise_waapi.layout_blueprint import validate_blueprint  # noqa: E402
-from wwise_waapi.authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, VERSIONS as MODEL_VERSIONS, model_business_contract, model_catalog_rows, validate_model_plan, PINNED as MODEL_PINNED, model_resource_roles, creation_resource_receipt, canonical_state_result, model_file_audit  # noqa: E402
+from wwise_waapi.authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, VERSIONS as MODEL_VERSIONS, model_business_contract, model_catalog_rows, validate_model_plan, model_resource_roles, creation_resource_receipt, canonical_state_result, model_file_audit  # noqa: E402
 from wwise_waapi.authoring_resources import AuthoringResourceStore  # noqa: E402
 from wwise_waapi.authoring_layout_handles import LayoutHandleStore, LayoutHandleError  # noqa: E402
 from wwise_waapi.authoring_layout_business import (  # noqa: E402
@@ -311,7 +337,6 @@ from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[re
     COMPOSER_INPUT_MODE,
     INLINE_TYPED_INPUT_MODE,
     OPERATION_REQUEST_CONTRACT,
-    PACKAGED_TRANSACTION_READBACK_URIS,
     PREPARED_OPERATION_CONTRACT,
     UNDO_GROUP_MAX_CALLS,
     UI_COMMAND_OPERATIONS,
@@ -806,7 +831,6 @@ ORIGINAL_FILE_REFERENCE_RETURN_FIELDS = ("id", "path", "originalFilePath")
 MAX_ORIGINAL_FILE_PATH_CANDIDATES = 64
 MAX_ORIGINAL_FILE_PATH_BYTES = 1024
 MAX_ORIGINAL_FILE_REFERENCE_PATH_BYTES = 512
-MAX_BUSINESS_OBJECT_PATH_SEGMENTS = 64
 MAX_QUERY_MUTATION_SELECTION_CANDIDATES = 8
 _METADATA_SESSION_CACHE = SessionMetadataCache()
 MAX_ORIGINAL_FILE_REFERENCE_DETAILS_PER_CANDIDATE = 4
@@ -10377,7 +10401,7 @@ def resolve_profiler_voice_path(
 
     if isinstance(args.time, str):
         choice = args.time
-        cursor = dispatch(dispatcher, PROFILER_GET_CURSOR_TIME_URI, connection=connection, version=detected_version,
+        cursor = gateway_dispatch.dispatch(dispatcher, PROFILER_GET_CURSOR_TIME_URI, connection=connection, version=detected_version,
             args={"cursor": choice}, options={}, allow_destructive=True, result_limit_bytes=4096)
         raw_cursor = cursor.get("result")
         args.time = raw_cursor.get("return") if cursor.get("ok") and isinstance(raw_cursor, Mapping) else None
@@ -10405,7 +10429,7 @@ def resolve_profiler_voice_path(
             request_options,
             version=detected_version,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             api,
             connection=connection,
@@ -10567,7 +10591,7 @@ def dispatch_profiler_voice_contributions_request(
         request.options,
         version=detected_version,
     )
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         request.uri,
         connection=connection,
@@ -10631,7 +10655,7 @@ def dispatch_debug_validation(
     request_validation = validate_semantic_payload(
         api, normalized_args, {}, version=detected_version
     )
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         api,
         connection=connection,
@@ -10794,7 +10818,7 @@ def dispatch_soundengine_business_read(
         from wwise_waapi.object_query_related_runtime import RelatedQueryError
         def read_getter(options):
             validate_semantic_payload(args.api, native_args, options, version=detected_version)
-            observation = dispatch(dispatcher, args.api, connection=connection, version=detected_version,
+            observation = gateway_dispatch.dispatch(dispatcher, args.api, connection=connection, version=detected_version,
                 args=native_args, options=options, allow_destructive=True,
                 result_limit_bytes=int(capability.execution_contract["result_limit_bytes"]),
                 operation_timeout=float(capability.execution_contract["timeout_seconds"]))
@@ -10821,7 +10845,7 @@ def dispatch_soundengine_business_read(
         version=detected_version,
     )
     before_getter()
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         args.api,
         connection=connection,
@@ -10928,7 +10952,7 @@ def dispatch_source_control_status_read(args, *, connection, detected_version, l
         native_args = {"files": [path]}
         request_validation = validate_resolved_semantic_payload(args.api, native_args, {}, version=detected_version)
         try:
-            outcome = dispatch(dispatcher, args.api, connection=connection, version=detected_version,
+            outcome = gateway_dispatch.dispatch(dispatcher, args.api, connection=connection, version=detected_version,
                 args=native_args, options={}, allow_destructive=True,
                 result_limit_bytes=min(MAX_STATUS_NATIVE_BYTES, int(capability.execution_contract["result_limit_bytes"])),
                 operation_timeout=float(capability.execution_contract["timeout_seconds"]))
@@ -11157,7 +11181,7 @@ def dispatch_core_business_read(
         args.api,
         live_info=live_info,
     )
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         request["api"],
         connection=connection,
@@ -11310,7 +11334,7 @@ def dispatch_runtime_inspection_business_read(
             "project": {key: project.get(key) for key in ("id", "path", "filePath")},
             "live": {key: live_info.get(key) for key in ("version", "sessionId", "processId")}}
         if isinstance(request["args"]["time"], str):
-            cursor = dispatch(dispatcher, PROFILER_GET_CURSOR_TIME_URI, connection=connection, version=detected_version,
+            cursor = gateway_dispatch.dispatch(dispatcher, PROFILER_GET_CURSOR_TIME_URI, connection=connection, version=detected_version,
                 args={"cursor": request["args"]["time"]}, options={}, allow_destructive=True,
                 result_limit_bytes=4096)
             position = cursor.get("result", {}).get("return") if cursor.get("ok") else None
@@ -11324,7 +11348,7 @@ def dispatch_runtime_inspection_business_read(
             # Check the same frozen position and canonical identity fields. This
             # is capture evidence, never proof of instantaneous native life.
             identity_api = "ak.wwise.core.profiler.getBusses" if binding["kind"] == "bus" else "ak.wwise.core.profiler.getVoices"
-            checked = dispatch(dispatcher, identity_api, connection=connection, version=detected_version,
+            checked = gateway_dispatch.dispatch(dispatcher, identity_api, connection=connection, version=detected_version,
                 args={"time": binding["time"]}, options={"return": list(PROFILER_PIPELINE_IDENTITY_RETURN_FIELDS)},
                 allow_destructive=True, result_limit_bytes=STABLE_READ_RESULT_LIMIT_BYTES)
             check_rows = checked.get("result", {}).get("return") if checked.get("ok") else None
@@ -11338,7 +11362,7 @@ def dispatch_runtime_inspection_business_read(
     if meter_options is not None:
         from wwise_waapi.object_query_related_runtime import RelatedQueryError
         def read_meter(options):
-            observed = dispatch(dispatcher, args.api, connection=connection, version=detected_version,
+            observed = gateway_dispatch.dispatch(dispatcher, args.api, connection=connection, version=detected_version,
                 args=request['args'], options=options, allow_destructive=True,
                 result_limit_bytes=MAX_GATEWAY_RESULT_JSON_BYTES)
             if not observed.get('ok'):
@@ -11374,7 +11398,7 @@ def dispatch_runtime_inspection_business_read(
             "ak.wwise.core.transport.getList",
             live_info=live_info,
         )
-        transport_binding_call = dispatch(
+        transport_binding_call = gateway_dispatch.dispatch(
             dispatcher,
             "ak.wwise.core.transport.getList",
             connection=connection,
@@ -11428,7 +11452,7 @@ def dispatch_runtime_inspection_business_read(
                 details=exc.details,
                 error_code=exc.error_code,
             ) from exc
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         request["api"],
         connection=connection,
@@ -11576,38 +11600,6 @@ def dispatch_runtime_inspection_business_read(
     }
 
 
-def _retained_read_has_session(live_info: Mapping[str, Any]) -> bool:
-    session = live_info.get("sessionId")
-    process = live_info.get("processId")
-    return (_canonical_guid(session) and session != "{00000000-0000-0000-0000-000000000000}"
-            and type(process) is int and process > 0)
-
-
-def _retained_read_host_scope(live_info: Mapping[str, Any]) -> dict[str, Any]:
-    return {key: live_info.get(key) for key in ("sessionId", "processId", "version", "isCommandLine")}
-
-
-def _opening_project_timeout_allows_read(project_call, *, connection):
-    """Only a prompt client exception can leave this optional witness missing."""
-    details = project_call.get("details")
-    return (project_call.get("error_code") == "TIMEOUT"
-            and project_call.get("failure_origin") == "exception"
-            and isinstance(details, Mapping)
-            and details.get("provenance") is None
-            and all(details.get(key) is False for key in
-                    ("deadline_exhausted", "cleanup_pending", "abort_requested"))
-            and connection.deadline.remaining() > 0)
-
-
-def _retained_read_get_info(dispatcher, *, connection, version, error_code):
-    call = dispatch(dispatcher, GET_INFO_URI, connection=connection, version=version)
-    if call.get("ok") is not True:
-        raise GatewayResultShapeError("Host session could not be rechecked for the retained observation",
-            details={"call": dispatch_call_summary(call)},
-            error_code="TIMEOUT" if call.get("error_code") == "TIMEOUT" else error_code)
-    return strict_call_result_mapping(call, command="retained observation host", error_code=error_code)
-
-
 def _wal_peak_observation_store(args, *, env, project):
     from wwise_waapi.wal_peak_observations import WalPeakObservationStore
 
@@ -11684,7 +11676,7 @@ def dispatch_media_build_business_read(
             field_api,
             live_info=live_info,
         )
-        field_discovery_call = dispatch(
+        field_discovery_call = gateway_dispatch.dispatch(
             dispatcher,
             field_api,
             connection=connection,
@@ -11847,7 +11839,7 @@ def dispatch_media_build_business_read(
         args.api,
         live_info=live_info,
     )
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         request["api"],
         connection=connection,
@@ -13022,14 +13014,6 @@ def dispatch_business_source_control_plan(
     return payload
 
 
-def authoring_resource_context(args: argparse.Namespace, *, env: Mapping[str, str], connection: GatewayConnection,
-    detected_version: str, live_info: Mapping[str, Any], dispatcher: WwiseDispatcher) -> dict[str, Any]:
-    project, _ = current_project(dispatcher, connection=connection, version=detected_version)
-    identity = MetadataSessionIdentity.from_live_context(endpoint=connection.url, live_info=live_info,
-        project=project, resource_digest=MODEL_PINNED[detected_version])
-    return {'session': identity.as_dict(), 'configuration': selected_connection_binding(env), 'project_path': project['path']}
-
-
 def dispatch_business_model_plan(args: argparse.Namespace, *, env: Mapping[str, str], connection: GatewayConnection,
     detected_version: str, live_info: Mapping[str, Any], dispatcher: WwiseDispatcher, common: Mapping[str, Any]) -> dict[str, Any]:
     state_dir = resolve_transaction_state_directory(args, env=env)
@@ -13187,7 +13171,7 @@ def dispatch_business_layout_plan(args: argparse.Namespace, *, env: Mapping[str,
 
 def read_layout_observation(subject: str, native_args: Mapping[str, Any], *,
     dispatcher: WwiseDispatcher, connection: GatewayConnection, version: str) -> Any:
-    result = dispatch(dispatcher, LAYOUT_READS[subject], connection=connection, version=version,
+    result = gateway_dispatch.dispatch(dispatcher, LAYOUT_READS[subject], connection=connection, version=version,
         args=native_args, options={}, operation_timeout=10, result_limit_bytes=MAX_LAYOUT_RESULT_BYTES)
     if not result.get('ok'):
         raise GatewayResultShapeError('Bounded layout identity observation failed',
@@ -13349,7 +13333,7 @@ def dispatch_command(
                 connection=connection, version=detected_version, dispatcher=dispatcher)
             native_id = record['native_id']
         native_args = layout_read_arguments(args.subject, args.layout_name, native_id)
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher, api, connection=connection, version=detected_version,
             args=native_args, options={}, operation_timeout=10,
             result_limit_bytes=MAX_LAYOUT_RESULT_BYTES,
@@ -13605,7 +13589,7 @@ def dispatch_command(
             {},
             version=detected_version,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             api,
             connection=connection,
@@ -13663,7 +13647,7 @@ def dispatch_command(
             "agent_result": raw_result,
         }
     if args.command == "status":
-        info = dispatch(
+        info = gateway_dispatch.dispatch(
             dispatcher,
             GET_INFO_URI,
             connection=connection,
@@ -13682,7 +13666,7 @@ def dispatch_command(
             else None
         )
         if detected_version == "2021.1":
-            project_call = dispatch(
+            project_call = gateway_dispatch.dispatch(
                 dispatcher,
                 OBJECT_GET_URI,
                 connection=connection,
@@ -13710,7 +13694,7 @@ def dispatch_command(
                 else None
             )
         else:
-            project_call = dispatch(
+            project_call = gateway_dispatch.dispatch(
                 dispatcher,
                 GET_PROJECT_INFO_URI,
                 connection=connection,
@@ -13786,7 +13770,7 @@ def dispatch_command(
             request.options,
             version=detected_version,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             request.uri,
             connection=connection,
@@ -13879,7 +13863,7 @@ def dispatch_command(
             version=detected_version,
             authoring_ui_profile=live_info.get("isCommandLine") is False,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             typed_request.uri,
             connection=connection,
@@ -13999,7 +13983,7 @@ def dispatch_command(
             version=detected_version,
             authoring_ui_profile=live_info.get("isCommandLine") is False,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             typed_request.uri,
             connection=connection,
@@ -14065,7 +14049,7 @@ def dispatch_command(
             request.options,
             version=detected_version,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             request.uri,
             connection=connection,
@@ -14168,7 +14152,7 @@ def dispatch_command(
             return ["debug-wal-tree", "--max-nodes", str(args.max_nodes), "--wal-page", token]
 
         def wal_project_scope(observed_info, *, opening=False):
-            project_call = dispatch(dispatcher, GET_PROJECT_INFO_URI, connection=connection, version=detected_version)
+            project_call = gateway_dispatch.dispatch(dispatcher, GET_PROJECT_INFO_URI, connection=connection, version=detected_version)
             if project_call.get("ok"):
                 try:
                     project = require_project_identity(strict_call_result_mapping(project_call, command=args.command,
@@ -14221,7 +14205,7 @@ def dispatch_command(
             {},
             version=detected_version,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             api,
             connection=connection,
@@ -14366,7 +14350,7 @@ def dispatch_command(
             version=detected_version,
         )
         envelope = preview.envelope
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             envelope.uri,
             connection=connection,
@@ -14430,7 +14414,7 @@ def dispatch_command(
                 {"return": list(return_fields)},
                 version=detected_version,
             )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             GET_SELECTED_URI,
             connection=connection,
@@ -14541,7 +14525,7 @@ def dispatch_command(
             maximum_rows = int(
                 advanced_preview.envelope.metadata["query_bound"]["value"]
             )
-            result = dispatch(
+            result = gateway_dispatch.dispatch(
                 dispatcher,
                 envelope.uri,
                 connection=connection,
@@ -14605,7 +14589,7 @@ def dispatch_command(
             )
         source_resolution = None
         if args.short_id is not None:
-            source_call = dispatch(dispatcher, OBJECT_GET_URI, connection=connection, version=detected_version,
+            source_call = gateway_dispatch.dispatch(dispatcher, OBJECT_GET_URI, connection=connection, version=detected_version,
                 args=args.short_id_query_args,
                 options=args.short_id_query_options, exact_object_lookup=False)
             if not source_call.get("ok"):
@@ -14709,7 +14693,7 @@ def dispatch_command(
                         raise GatewayResultShapeError(str(exc),details=exc.details,error_code=exc.code) from exc
                     call = {'ok':True,'result':observed,**args.query_related_read_evidence[-1]['call']}
                 else:
-                    call = dispatch(dispatcher, api, connection=connection, version=detected_version,
+                    call = gateway_dispatch.dispatch(dispatcher, api, connection=connection, version=detected_version,
                         args=native_args, options=native_options)
                 result_bytes = len(canonical_json_bytes(call.get("result")))
                 if result_bytes > read_limit * MAX_GATEWAY_RESULT_JSON_BYTES - observed_bytes:
@@ -14760,7 +14744,7 @@ def dispatch_command(
         preview = related_business_preview(return_fields)
         _require_explicit_query_bound(args)
         envelope = preview.envelope
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             envelope.uri,
             connection=connection,
@@ -14826,7 +14810,7 @@ def dispatch_command(
             from wwise_waapi.metadata_discovery import MetadataDiscoveryError
             api = "ak.wwise.core.mediaPool.getFields"
             capability = live_capability(detected_version, api, live_info=live_info)
-            result = dispatch(dispatcher, api, connection=connection, version=detected_version, args={}, options={},
+            result = gateway_dispatch.dispatch(dispatcher, api, connection=connection, version=detected_version, args={}, options={},
                 result_limit_bytes=int(capability.execution_contract["result_limit_bytes"]),
                 operation_timeout=float(capability.execution_contract["timeout_seconds"]))
             base = {**common, "operation": args.operation, "metadata_authority": "live-waapi", "call": dispatch_call_summary(result)}
@@ -15120,7 +15104,7 @@ def dispatch_command(
                 platform=args.platform,
             )
             envelope = preview.envelope
-            result = dispatch(
+            result = gateway_dispatch.dispatch(
                 dispatcher,
                 envelope.uri,
                 connection=connection,
@@ -15162,7 +15146,7 @@ def dispatch_command(
             }
         preview = build_metadata_command_preview(args, version=detected_version)
         envelope = preview.envelope
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             envelope.uri,
             connection=connection,
@@ -15244,7 +15228,7 @@ def dispatch_command(
         validate_event = compile_monitored_topic_event_validator(
             args.api, version=detected_version, authoring_ui_profile=live_info.get("isCommandLine") is False,
         )
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             args.api,
             connection=connection,
@@ -16372,7 +16356,7 @@ def dispatch_operation_draft_check(
                     return locality
                 prepare_operation(status_request, read_call=transaction_read_call(
                     dispatcher, connection=connection, version=detected_version))
-            result = dispatch(
+            result = gateway_dispatch.dispatch(
                 dispatcher,
                 inspected.operation,
                 connection=connection,
@@ -18483,47 +18467,6 @@ def _runtime_game_object_context_from_live(
         wwise_version=transport_context.wwise_version,
         wwise_build=transport_context.wwise_build,
     )
-
-
-def _business_object_path_from_segments(values: Any) -> str:
-    if (
-        not isinstance(values, list)
-        or not 1 <= len(values) <= MAX_BUSINESS_OBJECT_PATH_SEGMENTS
-    ):
-        raise GatewayInputError(
-            "Business object path requires 1.."
-            f"{MAX_BUSINESS_OBJECT_PATH_SEGMENTS} ordered path segments."
-        )
-    segments: list[str] = []
-    for value in values:
-        if (
-            not isinstance(value, str)
-            or not value
-            or value != value.strip()
-            or len(value.encode("utf-8")) > MAX_BUSINESS_NAME_BYTES
-            or "\\" in value
-            or "/" in value
-            or '"' in value
-            or "<" in value
-            or ">" in value
-            or any(
-                ord(character) < 32
-                or ord(character) == 127
-                or character in {"\u2028", "\u2029"}
-                for character in value
-            )
-        ):
-            raise GatewayInputError(
-                "Each business object path segment must be one bounded literal name "
-                "without a path separator or Wwise type syntax."
-            )
-        segments.append(value)
-    path = "\\" + "\\".join(segments)
-    if len(path.encode("utf-8")) > MAX_BUSINESS_PATH_BYTES:
-        raise GatewayInputError(
-            "Business object path segments exceed the fixed path byte limit."
-        )
-    return path
 
 
 @dataclass(frozen=True, slots=True)
@@ -21987,14 +21930,14 @@ def _dispatch_transaction_command_with_execution_lease(
                 from wwise_waapi.runtime_log_observer import observe_console_log_add
                 result = observe_console_log_add(client=dispatcher.client,
                     plan=prepared['verification_plan'], remaining=connection.deadline.remaining,
-                    dispatch_once=lambda: dispatch(dispatcher, call_uri,
+                    dispatch_once=lambda: gateway_dispatch.dispatch(dispatcher, call_uri,
                         connection=connection, version=detected_version,
                         args=runtime_call_args, options=runtime_call_options,
                         allow_destructive=True,
                         operation_timeout=float(capability.execution_contract['timeout_seconds']),
                         result_limit_bytes=int(capability.execution_contract['result_limit_bytes'])))
             else:
-                result = dispatch(
+                result = gateway_dispatch.dispatch(
                     dispatcher,
                     call_uri,
                     connection=connection,
@@ -23030,7 +22973,7 @@ def dispatch_host_control_transaction(
     result: Mapping[str, Any] | None = None
     exception_evidence: Mapping[str, Any] | None = None
     try:
-        result = dispatch(
+        result = gateway_dispatch.dispatch(
             dispatcher,
             call_uri,
             connection=connection,
@@ -23183,7 +23126,7 @@ def dispatch_owned_result_stages(dispatcher, *, connection, version, prepared, o
         remaining = connection.deadline.require_remaining("owned result stage") - cancel_reserve_seconds
         if remaining <= 0:
             raise OperationContractError('OWNED_RESULT_STAGE_DEADLINE', 'Owned stage stopped before consuming the reserved group cancellation budget')
-        result = dispatch(dispatcher, uri, connection=connection, version=version, args=args, options=options,
+        result = gateway_dispatch.dispatch(dispatcher, uri, connection=connection, version=version, args=args, options=options,
             allow_destructive=write, operation_timeout=min(operation_timeout, contract.timeout_seconds, remaining),
             result_limit_bytes=contract.result_limit_bytes)
         if write:
@@ -23300,7 +23243,7 @@ def dispatch_undo_group_execution_plan(
             result = dispatch_owned_result_stages(dispatcher, connection=connection, version=version,
                 prepared=prepared_child, operation_timeout=operation_timeout, context=context, cancel_reserve_seconds=cancel_reserve)
         else:
-            result = dispatch(
+            result = gateway_dispatch.dispatch(
                 dispatcher,
                 uri_value,
                 connection=connection,
@@ -23393,7 +23336,7 @@ def dispatch_undo_group_execution_plan(
             contract = ExecutionContractRegistry().describe(version, uri)
             if contract.effect != "read":
                 raise ValueError("Sealed cancellation observation is not a catalog-proven read")
-            result = dispatch(dispatcher, uri, connection=connection, version=version,
+            result = gateway_dispatch.dispatch(dispatcher, uri, connection=connection, version=version,
                               args=args, options=options, allow_destructive=False,
                               operation_timeout=min(contract.timeout_seconds, connection.deadline.require_remaining("compound cancellation readback")),
                               result_limit_bytes=contract.result_limit_bytes)
@@ -23578,85 +23521,6 @@ def undo_group_role_validation_summary(
     }
 
 
-def dispatch(
-    dispatcher: WwiseDispatcher,
-    api: str,
-    *,
-    connection: GatewayConnection,
-    version: str,
-    args: Mapping[str, Any] | None = None,
-    options: Mapping[str, Any] | None = None,
-    dry_run: bool = False,
-    allow_destructive: bool = False,
-    topic_mode: str = "wait",
-    topic_match: Mapping[str, Any] | None = None,
-    topic_event_count: int = 1,
-    topic_event_validator: Callable[[Any], Any] | None = None,
-    live_behavior: bool = False,
-    exact_object_lookup: bool = False,
-    operation_timeout: float | None = None,
-    result_limit_bytes: int = MAX_GATEWAY_RESULT_JSON_BYTES,
-    protected_provider_binding: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    remaining = connection.deadline.require_remaining(f"dispatch {api}")
-    dispatch_timeout = (
-        remaining
-        if operation_timeout is None
-        else min(remaining, max(0.0, float(operation_timeout)))
-    )
-    if protected_provider_binding is not None:
-        if api != SOURCE_CONTROL_SET_PROVIDER_URI:
-            raise GatewayInputError("Protected provider recipe has the wrong fixed URI")
-        if isinstance(dispatcher.client, GatewayTransport):
-            dispatcher.client.protect_provider_transport()
-    result = dispatcher.dispatch(
-        api,
-        version=version,
-        args=args,
-        options=options,
-        timeout=dispatch_timeout,
-        dry_run=dry_run,
-        allow_destructive=allow_destructive,
-        evidence_dir=connection.evidence_dir,
-        topic_mode=topic_mode,
-        topic_match=topic_match,
-        topic_event_count=topic_event_count,
-        topic_event_validator=topic_event_validator,
-        live_behavior=live_behavior,
-        result_limit_bytes=result_limit_bytes,
-        protected_provider_binding=protected_provider_binding,
-    )
-    if result.get("error_code") == "TIMEOUT":
-        result = dict(result)
-        details = dict(result.get("details") or {})
-        elapsed = connection.deadline.elapsed()
-        unbounded = math.isinf(connection.timeout)
-        details.setdefault("phase", f"dispatch {api}")
-        details.setdefault(
-            "configured_timeout_seconds",
-            None if unbounded else connection.timeout,
-        )
-        details.setdefault("timeout_mode", "unbounded" if unbounded else "finite")
-        details.setdefault(
-            "operation_timeout_seconds",
-            None if math.isinf(dispatch_timeout) else dispatch_timeout,
-        )
-        details.setdefault("elapsed_seconds", elapsed)
-        details.setdefault(
-            "deadline_exhausted",
-            False if unbounded else elapsed >= connection.timeout,
-        )
-        details.setdefault("cleanup_pending", False)
-        details.setdefault("abort_requested", False)
-        result["details"] = details
-    return normalize_exact_object_absence(
-        api=api,
-        args=args,
-        result=result,
-        exact_object_lookup=exact_object_lookup,
-    )
-
-
 def reserved_topic_wait_timeout(connection: GatewayConnection) -> float:
     """Leave bounded in-deadline time for unsubscribe, evidence, and close."""
 
@@ -23666,79 +23530,6 @@ def reserved_topic_wait_timeout(connection: GatewayConnection) -> float:
         remaining * TOPIC_CLEANUP_RESERVE_RATIO,
     )
     return max(0.0, remaining - reserve)
-
-
-def normalize_exact_object_absence(
-    *,
-    api: str,
-    args: Mapping[str, Any] | None,
-    result: Mapping[str, Any],
-    exact_object_lookup: bool = False,
-) -> dict[str, Any]:
-    """Normalize Wwise's unknown-object error for one exact object.get lookup.
-
-    Wwise versions differ on whether a missing GUID/path returns an empty
-    ``return`` array or ``ak.wwise.query.unknown_object``.  For an exact
-    single-identity lookup these mean the same thing.  Broader WAQL/search
-    failures remain errors and are never swallowed.
-    """
-
-    if (
-        result.get("ok") is True
-        or api != OBJECT_GET_URI
-        or not (exact_object_lookup or _single_exact_lookup(args))
-        or result.get("error_code") != "WaapiRequestFailed"
-    ):
-        return dict(result)
-    error_uri = result.get("waapi_error_uri")
-    error_details = result.get("waapi_error_details")
-    if error_uri == "ak.wwise.query.unknown_object":
-        source = "ak.wwise.query.unknown_object"
-    elif error_uri == "ak.wwise.query.invalid_query" and _structured_contains_object_not_found(error_details):
-        source = "ak.wwise.query.invalid_query:object-not-found"
-    else:
-        return dict(result)
-    message = str(result.get("message") or "")
-    original = {
-        "error_code": result.get("error_code"),
-        "waapi_error_uri": error_uri,
-        "waapi_error_details": error_details,
-        "message": message,
-        "evidence_path": result.get("evidence_path"),
-    }
-    return {
-        **dict(result),
-        "ok": True,
-        "result": {"return": []},
-        "error_code": None,
-        "message": "Exact object identity is absent; normalized to an empty object.get result.",
-        "normalization": {
-            "kind": "exact-object-absence",
-            "source": source,
-            "original": original,
-        },
-    }
-
-
-def _single_exact_lookup(args: Mapping[str, Any] | None) -> bool:
-    if not isinstance(args, Mapping):
-        return False
-    if set(args) != {"from"}:
-        return False
-    source = args.get("from")
-    if not isinstance(source, Mapping) or set(source) not in ({"id"}, {"path"}):
-        return False
-    values = source.get("id", source.get("path"))
-    if not (
-        isinstance(values, list)
-        and len(values) == 1
-        and isinstance(values[0], str)
-    ):
-        return False
-    value = values[0]
-    if "id" in source:
-        return _canonical_guid(value)
-    return _canonical_wwise_path(value)
 
 
 def _advanced_query_bound(preview: SemanticPreview) -> dict[str, Any]:
@@ -23981,7 +23772,7 @@ def dispatch_original_file_reference_match(
         language=args.query_language,
     )
     envelope = preview.envelope
-    result = dispatch(
+    result = gateway_dispatch.dispatch(
         dispatcher,
         envelope.uri,
         connection=connection,
@@ -24320,20 +24111,6 @@ def validate_query_business_view_result(
             },
             error_code="QUERY_VIEW_OBJECT_KIND_MISMATCH",
         )
-
-
-def _normalize_wwise_identity_path(value: Any) -> str | None:
-    """Normalize hierarchy separators and case for exact-path identity checks."""
-
-    if not isinstance(value, str) or not value:
-        return None
-    normalized = value.replace("/", "\\")
-    if not normalized.startswith("\\"):
-        return None
-    segments = [segment for segment in normalized.split("\\") if segment]
-    if not segments:
-        return "\\"
-    return ("\\" + "\\".join(segments)).casefold()
 
 
 def _query_bound_summary(args: argparse.Namespace) -> dict[str, Any]:
@@ -24949,7 +24726,7 @@ def _bind_query_custom_fields_from_live_metadata(
 
 def _query_result_context(args, *, env, connection, detected_version, dispatcher, common, live_info,
                           before_read=False):
-    project_call = dispatch(dispatcher, OBJECT_GET_URI if detected_version == "2021.1" else GET_PROJECT_INFO_URI,
+    project_call = gateway_dispatch.dispatch(dispatcher, OBJECT_GET_URI if detected_version == "2021.1" else GET_PROJECT_INFO_URI,
         connection=connection, version=detected_version,
         **({"args": {"waql": "from type Project take 1"}, "options": {"return": ["id", "name", "type", "path", "filePath"]}}
            if detected_version == "2021.1" else {}))
@@ -25144,34 +24921,6 @@ def project_successful_query_object_payload(
     return projected
 
 
-def _canonical_wwise_path(value: Any) -> bool:
-    if not isinstance(value, str) or not value.startswith("\\"):
-        return False
-    if value != "\\" and (value.startswith("\\\\") or value.endswith("\\") or "\\\\" in value):
-        return False
-    if "/" in value or '"' in value:
-        return False
-    if any(ord(character) < 32 or ord(character) == 127 or character in {"\u2028", "\u2029"} for character in value):
-        return False
-    return value == "\\" or all(segment for segment in value[1:].split("\\"))
-
-
-def _canonical_guid(value: Any) -> bool:
-    if not isinstance(value, str) or len(value) != 38 or value[0] != "{" or value[-1] != "}":
-        return False
-    body = value[1:-1]
-    if tuple(index for index, character in enumerate(body) if character == "-") != (8, 13, 18, 23):
-        return False
-    return all(character in "0123456789abcdefABCDEF-" for character in body)
-
-
-def _structured_contains_object_not_found(value: Any) -> bool:
-    if not isinstance(value, Mapping):
-        return False
-    message = value.get("message")
-    return isinstance(message, str) and "object not found" in message.casefold()
-
-
 def selected_ui_boundary(result: Mapping[str, Any], *, live_info: Mapping[str, Any]) -> bool:
     if result.get("error_code") == "API_NOT_FOUND":
         return True
@@ -25197,32 +24946,6 @@ def metadata_call_evidence_projection(
         "calls": [dict(calls[-1])] if calls else [],
         "metadata_evidence_scope": "all calls retained in dispatcher evidence directory",
     }
-
-
-def dispatch_call_summary(result: Mapping[str, Any]) -> dict[str, Any]:
-    """Keep audit identity and evidence without duplicating a potentially huge WAAPI result."""
-
-    keys = (
-        "api",
-        "item_type",
-        "category",
-        "version",
-        "ok",
-        "dry_run",
-        "risk_level",
-        "error_code",
-        "message",
-        "details",
-        "waapi_error_uri",
-        "waapi_error_details",
-        "normalization",
-        "evidence_path",
-        "timeout",
-    )
-    summary = {key: result.get(key) for key in keys if key in result}
-    if "normalization" in result and result.get("result") == {"return": []}:
-        summary["result"] = {"return": []}
-    return summary
 
 
 def successful_role_validation_summary(value: Mapping[str, Any]) -> dict[str, Any]:
@@ -26013,112 +25736,6 @@ def status_project_summary(value: Any) -> dict[str, Any] | None:
     return {key: value.get(key) for key in keys if key in value}
 
 
-def strict_call_result_mapping(
-    result: Mapping[str, Any],
-    *,
-    command: str,
-    error_code: str,
-) -> dict[str, Any]:
-    """Require a successful call result to be one JSON object."""
-
-    payload = result.get("result")
-    if not isinstance(payload, Mapping):
-        raise GatewayResultShapeError(
-            f"{command} expected the successful WAAPI result to be a JSON object.",
-            details={
-                "command": command,
-                "expected": "object",
-                "actual_result_type": type(payload).__name__,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code=error_code,
-        )
-    return dict(payload)
-
-
-def strict_object_get_rows(
-    result: Mapping[str, Any],
-    *,
-    command: str,
-    maximum_rows: int | None = None,
-    required_string_fields: Sequence[str] = (),
-    error_code: str = "INVALID_QUERY_RESULT",
-) -> list[dict[str, Any]]:
-    """Validate the public object.get result shape without converting drift to absence."""
-
-    payload = result.get("result")
-    if not isinstance(payload, Mapping):
-        raise GatewayResultShapeError(
-            f"{command} expected object.get result to be a JSON object.",
-            details={
-                "command": command,
-                "expected": {"return": "array<object>"},
-                "actual_result_type": type(payload).__name__,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code=error_code,
-        )
-    rows = payload.get("return")
-    if not isinstance(rows, list):
-        raise GatewayResultShapeError(
-            f"{command} expected object.get result.return to be an array.",
-            details={
-                "command": command,
-                "expected": {"return": "array<object>"},
-                "actual_return_type": type(rows).__name__,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code=error_code,
-        )
-    invalid_indices = [index for index, row in enumerate(rows) if not isinstance(row, Mapping)]
-    if invalid_indices:
-        raise GatewayResultShapeError(
-            f"{command} expected every object.get result.return row to be a JSON object.",
-            details={
-                "command": command,
-                "expected": {"return": "array<object>"},
-                "invalid_row_indices": invalid_indices,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code=error_code,
-        )
-    if maximum_rows is not None and len(rows) > maximum_rows:
-        raise GatewayResultShapeError(
-            f"{command} returned {len(rows)} rows, exceeding its maximum of {maximum_rows}.",
-            details={
-                "command": command,
-                "maximum_rows": maximum_rows,
-                "actual_count": len(rows),
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code=error_code,
-        )
-    invalid_field_rows = {
-        index: [
-            field
-            for field in required_string_fields
-            if not isinstance(row.get(field), str) or not str(row.get(field)).strip()
-        ]
-        for index, row in enumerate(rows)
-        if isinstance(row, Mapping)
-    }
-    invalid_field_rows = {
-        index: fields for index, fields in invalid_field_rows.items() if fields
-    }
-    if invalid_field_rows:
-        raise GatewayResultShapeError(
-            f"{command} returned rows without the required string fields.",
-            details={
-                "command": command,
-                "required_string_fields": list(required_string_fields),
-                "invalid_rows": invalid_field_rows,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code=error_code,
-        )
-    return [dict(row) for row in rows]
-
-
 def strict_selected_rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
     """Require the exact documented selected-object success shape."""
 
@@ -26182,100 +25799,6 @@ def strict_selected_rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
             error_code="INVALID_SELECTION_RESULT",
         )
     return [dict(row) for row in rows]
-
-
-def require_single_result_row(
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    command: str,
-    error_code: str,
-) -> dict[str, Any]:
-    if len(rows) != 1:
-        raise GatewayResultShapeError(
-            f"{command} expected exactly one row, received {len(rows)}.",
-            details={
-                "command": command,
-                "expected_count": 1,
-                "actual_count": len(rows),
-            },
-            error_code=error_code,
-        )
-    return dict(rows[0])
-
-
-def require_project_identity(
-    value: Mapping[str, Any],
-    *,
-    command: str,
-    error_code: str = "INVALID_PROJECT_RESULT",
-) -> dict[str, Any]:
-    """Require the stable canonical-id/name/path identity shared by all supported versions."""
-
-    project = dict(value)
-    invalid_fields: list[str] = []
-    if not _canonical_guid(project.get("id")):
-        invalid_fields.append("id")
-    invalid_fields.extend(
-        field
-        for field in ("name", "path")
-        if not isinstance(project.get(field), str) or not str(project.get(field)).strip()
-    )
-    if invalid_fields:
-        raise GatewayResultShapeError(
-            f"{command} requires a canonical project GUID and non-empty name and path fields.",
-            details={
-                "command": command,
-                "required_fields": list(PROJECT_IDENTITY_FIELDS),
-                "id_format": "{8-4-4-4-12}",
-                "invalid_fields": invalid_fields,
-            },
-            error_code=error_code,
-        )
-    return project
-
-
-def require_status_info(
-    value: Mapping[str, Any],
-    *,
-    expected_version: str,
-) -> dict[str, Any]:
-    """Require the stable getInfo fields used by the public status contract."""
-
-    info = dict(value)
-    invalid_fields: list[str] = []
-    if not isinstance(info.get("displayName"), str) or not str(info.get("displayName")).strip():
-        invalid_fields.append("displayName")
-    if not isinstance(info.get("isCommandLine"), bool):
-        invalid_fields.append("isCommandLine")
-    actual_version: str | None = None
-    if not isinstance(info.get("version"), Mapping):
-        invalid_fields.append("version")
-    else:
-        try:
-            actual_version = version_key_from_get_info(info)
-        except (TypeError, ValueError):
-            invalid_fields.append("version")
-    if invalid_fields:
-        raise GatewayResultShapeError(
-            "status getInfo requires displayName, isCommandLine, and version fields.",
-            details={
-                "command": "status getInfo",
-                "required_fields": ["displayName", "isCommandLine", "version"],
-                "invalid_fields": invalid_fields,
-            },
-            error_code="INVALID_STATUS_RESULT",
-        )
-    if actual_version != expected_version:
-        raise GatewayResultShapeError(
-            "status getInfo version does not match the detected live version.",
-            details={
-                "command": "status getInfo",
-                "expected_version": expected_version,
-                "actual_version": actual_version,
-            },
-            error_code="INVALID_STATUS_RESULT",
-        )
-    return info
 
 
 def prepare_read_only_metadata_cache_state_directory(
@@ -32249,150 +31772,6 @@ def strengthen_project_transition_verification(
         verification_strength=f"{verification.verification_strength}+project_transition_readback",
         business_state_verified=business_verified,
     )
-
-
-def current_project(
-    dispatcher: WwiseDispatcher,
-    *,
-    connection: GatewayConnection,
-    version: str,
-    allow_none: bool = False,
-    no_project_operation: str | None = None,
-    live_info: Mapping[str, Any] | None = None,
-) -> tuple[Mapping[str, Any] | None, Mapping[str, Any]]:
-    if allow_none:
-        # Zero rows prove absence. Console open/create additionally admit the
-        # exact native no-project error below, bound to this live runtime.
-        project_call = dispatch(
-            dispatcher,
-            OBJECT_GET_URI,
-            connection=connection,
-            version=version,
-            args={"waql": "from type Project take 2"},
-            options={"return": ["id", "name", "type", "path", "filePath"]},
-        )
-        if project_call.get("ok") is not True:
-            # Console open/create are also legal when object.get itself requires
-            # a project. Only the exact native getProjectInfo absence result can
-            # certify this branch, bound to this invocation's Console runtime.
-            if no_project_operation in CONSOLE_PROJECT_LOAD_URIS:
-                absence_call = dispatch(dispatcher, GET_PROJECT_INFO_URI,
-                    connection=connection, version=version)
-                if exact_console_project_absence(absence_call, version, live_info):
-                    return None, {**absence_call, "prior_project_probe": dispatch_call_summary(project_call)}
-            raise GatewayInputError(
-                "Project transition probe failed; refusing to infer that no project is open"
-            )
-        rows = strict_object_get_rows(
-            project_call,
-            command="transaction project transition guard",
-            maximum_rows=1,
-            error_code="INVALID_PROJECT_RESULT",
-        )
-        if not rows:
-            return None, project_call
-        project = require_single_result_row(
-            rows,
-            command="transaction project transition guard",
-            error_code="INVALID_PROJECT_RESULT",
-        )
-        return require_project_identity(
-            project,
-            command="transaction project transition guard",
-        ), project_call
-    if version == "2021.1":
-        project_call = dispatch(
-            dispatcher,
-            OBJECT_GET_URI,
-            connection=connection,
-            version=version,
-            args={"waql": "from type Project take 1"},
-            options={"return": ["id", "name", "type", "path", "filePath"]},
-        )
-        rows = (
-            strict_object_get_rows(
-                project_call,
-                command="transaction project guard",
-                maximum_rows=1,
-                error_code="INVALID_PROJECT_RESULT",
-            )
-            if project_call.get("ok")
-            else []
-        )
-        if project_call.get("ok") is not True:
-            raise GatewayInputError("2021.1 project guard object.get call failed")
-        project = require_single_result_row(
-            rows,
-            command="transaction project guard",
-            error_code="INVALID_PROJECT_RESULT",
-        )
-        return require_project_identity(project, command="transaction project guard"), project_call
-    project_call = dispatch(
-        dispatcher,
-        GET_PROJECT_INFO_URI,
-        connection=connection,
-        version=version,
-    )
-    if project_call.get("ok") is not True:
-        raise GatewayInputError("getProjectInfo failed while building the transaction project guard")
-    project = strict_call_result_mapping(
-        project_call,
-        command="transaction project guard getProjectInfo",
-        error_code="INVALID_PROJECT_RESULT",
-    )
-    return require_project_identity(project, command="transaction project guard"), project_call
-
-
-def transaction_read_call(
-    dispatcher: WwiseDispatcher,
-    *,
-    connection: GatewayConnection,
-    version: str,
-    call_sink: list[dict[str, Any]] | None = None,
-) -> Callable[[str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]:
-    def read(uri: str, args: Mapping[str, Any], options: Mapping[str, Any]) -> Mapping[str, Any]:
-        if uri not in PACKAGED_TRANSACTION_READBACK_URIS:
-            raise OperationContractError(
-                "UNREVIEWED_READBACK_URI",
-                f"Transaction readback URI {uri!r} is not in the packaged read-only allowlist.",
-                details={"uri": uri},
-            )
-        result = dispatch(
-            dispatcher,
-            uri,
-            connection=connection,
-            version=version,
-            args=args,
-            options=options,
-            # These exact URIs are operation-owned readbacks.  Some are routed
-            # as policy-gated transactions for public use, so the generic
-            # dispatcher gate must be bypassed internally without broadening
-            # the public direct-call surface.
-            allow_destructive=True,
-            operation_timeout=10 if uri in LAYOUT_READ_URIS or uri == "ak.wwise.core.blendContainer.getAssignments" else None,
-            result_limit_bytes=(MAX_LAYOUT_RESULT_BYTES if uri in LAYOUT_READ_URIS else
-                                256 * 1024 if uri == "ak.wwise.core.blendContainer.getAssignments" else MAX_GATEWAY_RESULT_JSON_BYTES),
-        )
-        if result.get("ok") is not True:
-            raise OperationContractError(
-                "READBACK_FAILED",
-                f"Read-only transaction preflight failed for {uri}.",
-                details={"call": result},
-            )
-        if call_sink is not None:
-            call_sink.append(dispatch_call_summary(result))
-        payload = result.get("result")
-        if uri == MODEL_READ_URI and isinstance(payload, list):
-            return payload
-        if not isinstance(payload, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"Read-only transaction preflight for {uri} did not return a JSON object.",
-                details={"call": result},
-            )
-        return dict(payload)
-
-    return read
 
 
 def metadata_cached_read_call(
