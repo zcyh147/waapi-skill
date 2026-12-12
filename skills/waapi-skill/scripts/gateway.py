@@ -7258,6 +7258,7 @@ def dispatch_business_model_plan(args: argparse.Namespace, *, env: Mapping[str, 
         resources['registration_name'] = 'Gateway_' + secrets.token_hex(16)
         if plan.get('registration_medium', 'inline') == 'file':
             from wwise_waapi.authoring_wafm import compile_template_registration
+            from wwise_waapi.filesystem_security import path_is_link_or_reparse
             from wwise_waapi.operation_import import regular_file_proof
             from wwise_waapi.transactions import _atomic_write_json
             if not is_loopback_waapi_host(connection.host):
