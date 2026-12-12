@@ -146,7 +146,6 @@ from .operation_undo_group import (
     UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH as UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH,
 )
 from .operation_verification import (
-    _execution_result_id,
     _verification,
     VERIFICATION_RESULT_CONTRACT,
     VerificationResult,
@@ -2365,37 +2364,12 @@ def verify_prepared_operation(
     # Compatibility for already-persisted legacy previews only. Current public
     # object.create producers emit object-create-graph.
     elif kind == "created-guid-present":
-        created_id = _execution_result_id(execution_result)
-        if created_id is None:
-            check("execution returned created GUID", False, dict(execution_result))
-            return _verification(operation, assertions, readbacks)
-        rows = read_object(object_id=created_id, fields=("id", "name", "type", "path", "parent", "notes"))
-        check("created GUID resolves exactly once", len(rows) == 1, rows)
-        if len(rows) == 1:
-            row = rows[0]
-            expected = plan.get("expected", {})
-            check("created GUID is stable", _same_identity(row.get("id"), created_id), {"actual": row.get("id"), "expected": created_id})
-            check("created name matches", row.get("name") == expected.get("name"), {"actual": row.get("name"), "expected": expected.get("name")})
-            check(
-                "created parent matches",
-                _same_identity(_parent_value(row.get("parent")), expected.get("parent_id")),
-                {"actual": _parent_value(row.get("parent")), "expected": expected.get("parent_id")},
-            )
-            path = row.get("path")
-            check("created path ends with name", isinstance(path, str) and path.rstrip("\\").endswith("\\" + str(expected.get("name"))), path)
-            if expected.get("notes") is not None:
-                check("created notes match", row.get("notes") == expected.get("notes"), {"actual": row.get("notes"), "expected": expected.get("notes")})
-            assertions.append(
-                {
-                    "name": "created type is captured",
-                    "passed": True,
-                    "evidence": {
-                        "requested_type": expected.get("requested_type"),
-                        "reflected_type": row.get("type"),
-                        "boundary": "Wwise reflection may expose a canonical base type such as PropertyContainer.",
-                    },
-                }
-            )
+        terminal = operation_object_create.verify_legacy(
+            operation=operation, plan=plan, execution_result=execution_result,
+            assertions=assertions, readbacks=readbacks, check=check, read_object=read_object,
+        )
+        if terminal is not None:
+            return terminal
     elif kind == "guid-absent":
         operation_delete.verify(plan=plan, read_object=read_object, check=check)
     elif kind in {"copied-guid-under-parent", "moved-guid-under-parent"}:
