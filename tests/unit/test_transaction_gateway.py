@@ -20,7 +20,7 @@ from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
 from wwise_waapi import gateway_config, gateway_connection, gateway_copy, gateway_dispatch, gateway_operations
-from wwise_waapi import gateway_transaction_limits, gateway_transaction_review
+from wwise_waapi import gateway_transaction_limits, gateway_transaction_preview, gateway_transaction_review
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -4110,7 +4110,7 @@ def test_direct_transaction_preview_ingress_rejects_prevalidated_bypasses_before
             raise AssertionError(f"preview bypass reached dependency {name}")
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_preview,
         "TransactionStore",
         lambda *args, **kwargs: pytest.fail("preview bypass reached the store"),
     )
@@ -4123,6 +4123,7 @@ def test_direct_transaction_preview_ingress_rejects_prevalidated_bypasses_before
             bypass,  # type: ignore[arg-type]
             args=ForbiddenDependency(),
             env=ForbiddenDependency(),
+            metadata_cached_read_call=ForbiddenDependency(),
             connection=ForbiddenDependency(),
             detected_version="2022.1",
             live_info=ForbiddenDependency(),

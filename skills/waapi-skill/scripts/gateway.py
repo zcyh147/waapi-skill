@@ -14,7 +14,6 @@ from contextvars import ContextVar
 import stat
 import sys
 import time
-from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, NoReturn, Sequence
 
@@ -24,6 +23,10 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_transaction_preview import create_transaction_preview  # noqa: E402
+from wwise_waapi.gateway_transaction_reservation import (  # noqa: E402
+    dispatch_operation_draft_preview,
+)
 from wwise_waapi.gateway_transaction_decision import (  # noqa: E402
     confirm_transaction,
     reject_transaction,
@@ -32,7 +35,6 @@ from wwise_waapi.gateway_transaction_decision import (  # noqa: E402
 from wwise_waapi.gateway_transaction_policy import (  # noqa: E402
     POLICY_AUTHORIZATION_AUTHORITY,
     _verify_is_executed_project_transition,
-    require_current_preview_authority,
     require_project_modification_policy,
     require_transaction_execution_authorization,
     require_transaction_preconnection_policy,
@@ -380,10 +382,6 @@ from wwise_waapi.builders.schema import (  # noqa: E402  # pyright: ignore[repor
     validate_semantic_payload,
     validate_semantic_result,
 )
-from wwise_waapi.authorization import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
-    AUTHORIZATION_MODE_POLICY,
-)
 from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     WwiseDispatcher,
     _safe_type_name as safe_type_name,
@@ -397,7 +395,6 @@ from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[r
 from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     INLINE_TYPED_INPUT_MODE,
     OPERATION_REQUEST_CONTRACT,
-    PREPARED_OPERATION_CONTRACT,
     UNDO_GROUP_MAX_CALLS,
     OperationContractError,
     VerificationResult,
@@ -426,10 +423,8 @@ from wwise_waapi.typed_operations import (  # noqa: E402  # pyright: ignore[repo
 from wwise_waapi.operation_drafts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     OPERATION_DRAFT_CONTRACT,
     OperationDraftBindingDrift,
-    OperationDraftCheckRequired,
     OperationDraftNotAvailable,
     OperationDraftRecord,
-    OperationDraftSealReplayMismatch,
     OperationDraftState,
     OperationDraftStore,
 )
@@ -648,7 +643,6 @@ from wwise_waapi.transaction_locality import (  # noqa: E402  # pyright: ignore[
 from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_PREVIEW_TTL_SECONDS,
     PROJECT_GUARD_PHASE_POST_VERIFICATION,
-    TRANSACTION_PREVIEW_CONTRACT,
     TransactionGuardError,
     build_project_guard,
     build_transaction_preview_artifact,
@@ -658,12 +652,9 @@ from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[r
 from wwise_waapi.transactions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     STATE_DIRECTORY_ENV,
     InvalidTransition,
-    PreviewAlreadyExists,
     TransactionExecutionInProgress,
-    TransactionNotFound,
     TransactionState,
     TransactionStore,
-    new_transaction_id,
 )
 
 
@@ -7303,6 +7294,7 @@ def dispatch_command(
         return dispatch_operation_draft_preview(
             args,
             env=env,
+            metadata_cached_read_call=metadata_cached_read_call,
             connection=connection,
             detected_version=detected_version,
             live_info=live_info,
@@ -7601,6 +7593,7 @@ def dispatch_command(
                 request_payload,
                 args=args,
                 env=env,
+                metadata_cached_read_call=metadata_cached_read_call,
                 connection=connection,
                 detected_version=detected_version,
                 live_info=live_info,
@@ -7668,6 +7661,7 @@ def dispatch_command(
             args.typed_operation_request,
             args=args,
             env=env,
+            metadata_cached_read_call=metadata_cached_read_call,
             connection=connection,
             detected_version=detected_version,
             live_info=live_info,
@@ -7719,6 +7713,7 @@ def dispatch_command(
                 request_payload,
                 args=args,
                 env=env,
+                metadata_cached_read_call=metadata_cached_read_call,
                 connection=connection,
                 detected_version=detected_version,
                 live_info=live_info,
@@ -12190,810 +12185,6 @@ def dispatch_business_type_discovery(
         }
     )
     return payload
-
-
-def dispatch_operation_draft_preview(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-    connection: GatewayConnection,
-    detected_version: str,
-    live_info: Mapping[str, Any],
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Reserve, create/resume through canonical ingress, then commit the seal."""
-
-    state_dir = resolve_transaction_state_directory(args, env=env)
-    draft_store = OperationDraftStore(state_dir)
-    inspected = draft_store.inspect(
-        args.draft_id,
-        task_authority=args.task_authority,
-    )
-    if (
-        inspected.composition is not None
-        and inspected.composition.get("compound_parent") is not None
-    ):
-        raise GatewayInputError(
-            "Compound Undo child Drafts return to their parent and cannot be "
-            "previewed independently"
-        )
-    schema_digest = operation_draft_schema_digest(
-        inspected.operation, inspected.version
-    )
-    composer_digest = operation_composer_digest(
-        inspected.operation,
-        inspected.version,
-    )
-    if inspected.version != detected_version:
-        raise OperationDraftBindingDrift(
-            "Operation Draft version does not match the connected Wwise version.",
-            details={
-                "draft_version": inspected.version,
-                "live_version": detected_version,
-            },
-        )
-    inspected.require_standard_intent()
-    # Some checked Business Drafts are themselves closed requests to preview a
-    # project change.  Do not make the caller restate that fact with the easily
-    # misread generic ``--apply`` transport flag.
-    action = draft_action(inspected.operation, inspected.version)
-    if action is DraftAction.CHANGE_WITH_IMPLICIT_APPLY:
-        args.apply = True
-    elif action is DraftAction.CHANGE and not args.apply:
-        raise GatewayInputError("Change intent is missing. Follow the exact checked continuation.")
-    policy = load_gateway_config(env).config.project_modification_policy
-    reservation: Any | None = None
-    reserve_transaction_id: Callable[[], str] | None = None
-    if inspected.state is OperationDraftState.EDITABLE:
-        materialized = draft_store.materialize_request(
-            args.draft_id,
-            task_authority=args.task_authority,
-            expected_revision=args.expected_revision,
-            schema_digest=schema_digest,
-            composer_digest=composer_digest,
-        )
-        check = inspected.check
-        if (
-            not isinstance(check, Mapping)
-            or check.get("source_revision") != inspected.revision - 1
-            or check.get("request_digest") != materialized.request_digest
-            or check.get("schema_digest") != inspected.schema_digest
-            or check.get("composer_digest") != inspected.composer_digest
-            or check.get("live_version") != inspected.version
-            or not isinstance(check.get("project_guard"), Mapping)
-            or not isinstance(check.get("prepared_digest"), str)
-            or not isinstance(check.get("runtime_guard_fingerprint"), str)
-        ):
-            raise OperationDraftCheckRequired(
-                "The current Operation Draft revision needs matching successful "
-                "live-check evidence before Preview."
-            )
-        request_payload = materialized.request
-        preview_draft = materialized.record
-        request_digest = materialized.request_digest
-        expected_project_guard = check["project_guard"]
-        expected_prepared_digest = check["prepared_digest"]
-        expected_runtime_guard_fingerprint = check[
-            "runtime_guard_fingerprint"
-        ]
-
-        def reserve_after_live_validation() -> str:
-            nonlocal reservation
-            reservation = draft_store.reserve_seal(
-                args.draft_id,
-                task_authority=args.task_authority,
-                expected_revision=args.expected_revision,
-                schema_digest=schema_digest,
-                composer_digest=composer_digest,
-                transaction_id=new_transaction_id(),
-                apply=bool(args.apply),
-                ttl_seconds=args.ttl,
-                policy=policy,
-            )
-            return reservation.transaction_id
-
-        reserve_transaction_id = reserve_after_live_validation
-    else:
-        reservation = draft_store.reserve_seal(
-            args.draft_id,
-            task_authority=args.task_authority,
-            expected_revision=args.expected_revision,
-            schema_digest=schema_digest,
-            composer_digest=composer_digest,
-            transaction_id=new_transaction_id(),
-            apply=bool(args.apply),
-            ttl_seconds=args.ttl,
-            policy=policy,
-        )
-        request_payload = reservation.request
-        preview_draft = reservation.record
-        request_digest = reservation.record.check["request_digest"]
-        expected_project_guard = reservation.project_guard
-        expected_prepared_digest = reservation.check_prepared_digest
-        expected_runtime_guard_fingerprint = (
-            reservation.check_runtime_guard_fingerprint
-        )
-    sealed_transaction_state: str | None = None
-    sealed_artifact_hash: str | None = None
-    if (
-        reservation is not None
-        and reservation.record.state is OperationDraftState.SEALED
-    ):
-        seal = reservation.record.seal
-        if not isinstance(seal, Mapping):
-            raise OperationDraftSealReplayMismatch(
-                "Sealed Operation Draft is missing its durable Preview binding."
-            )
-        sealed_transaction_state = seal.get("transaction_state")
-        sealed_artifact_hash = seal.get("artifact_hash")
-        if not isinstance(sealed_transaction_state, str) or not isinstance(
-            sealed_artifact_hash, str
-        ):
-            raise OperationDraftSealReplayMismatch(
-                "Sealed Operation Draft has an incomplete durable Preview binding."
-            )
-        transaction_store = TransactionStore(state_dir)
-        try:
-            sealed_snapshot = transaction_store.load_snapshot(
-                reservation.transaction_id
-            )
-        except TransactionNotFound as exc:
-            raise OperationDraftSealReplayMismatch(
-                "Sealed Operation Draft cannot be replayed because its immutable "
-                "transaction Preview is missing."
-            ) from exc
-        _validate_draft_transaction_snapshot(
-            snapshot=sealed_snapshot,
-            reservation=reservation,
-            artifact_hash=sealed_artifact_hash,
-            transaction_state=sealed_transaction_state,
-            ttl_seconds=args.ttl,
-        )
-    previewed = create_transaction_preview(
-        request_payload,
-        args=args,
-        env=env,
-        connection=connection,
-        detected_version=detected_version,
-        live_info=live_info,
-        dispatcher=dispatcher,
-        common=common,
-        reserved_transaction_id=(
-            None if reservation is None else reservation.transaction_id
-        ),
-        reserve_transaction_id=reserve_transaction_id,
-        expected_project_guard=expected_project_guard,
-        expected_policy=policy,
-        expected_prepared_digest=expected_prepared_digest,
-        expected_runtime_guard_fingerprint=expected_runtime_guard_fingerprint,
-        existing_preview_required=(
-            reservation is not None
-            and reservation.record.state is OperationDraftState.SEALED
-        ),
-        expected_artifact_hash=sealed_artifact_hash,
-        expected_transaction_state=sealed_transaction_state,
-        preview_draft=preview_draft,
-        request_digest=request_digest,
-    )
-    if previewed.get("ok") is not True:
-        return previewed
-    if reservation is None:
-        raise OperationDraftSealReplayMismatch(
-            "Canonical ingress completed without publishing the Draft seal reservation."
-        )
-    transaction_id = previewed.get("transaction_id")
-    artifact_hash = previewed.get("artifact_hash")
-    transaction_state = previewed.get("state")
-    if (
-        transaction_id != reservation.transaction_id
-        or not isinstance(artifact_hash, str)
-        or not isinstance(transaction_state, str)
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Canonical ingress returned a different reserved Preview binding."
-        )
-    transaction_store = TransactionStore(state_dir)
-    snapshot = transaction_store.load_snapshot(reservation.transaction_id)
-    _validate_draft_transaction_snapshot(
-        snapshot=snapshot,
-        reservation=reservation,
-        artifact_hash=artifact_hash,
-        transaction_state=transaction_state,
-        ttl_seconds=args.ttl,
-    )
-    draft_store.commit_seal(
-        args.draft_id,
-        task_authority=args.task_authority,
-        source_revision=reservation.source_revision,
-        transaction_id=reservation.transaction_id,
-        artifact_hash=artifact_hash,
-        transaction_state=transaction_state,
-    )
-    return previewed
-
-
-def create_transaction_preview(
-    request_payload: Mapping[str, Any],
-    *,
-    args: argparse.Namespace,
-    env: Mapping[str, str],
-    connection: GatewayConnection,
-    detected_version: str,
-    live_info: Mapping[str, Any],
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-    reserved_transaction_id: str | None = None,
-    reserve_transaction_id: Callable[[], str] | None = None,
-    expected_project_guard: Mapping[str, Any] | None = None,
-    expected_policy: str | None = None,
-    expected_prepared_digest: str | None = None,
-    expected_runtime_guard_fingerprint: str | None = None,
-    existing_preview_required: bool = False,
-    expected_artifact_hash: str | None = None,
-    expected_transaction_state: str | None = None,
-    preview_draft: OperationDraftRecord | None = None,
-    request_digest: str | None = None,
-) -> dict[str, Any]:
-    """Create one durable Preview from raw canonical operation-request JSON.
-
-    This is the single production ingress shared by every current or future
-    request Adapter.  It owns the complete fail-fast host/locality checks,
-    project and runtime guards, canonical reparse/preparation, immutable store
-    write, authorization state, and bounded review result.
-    """
-
-    if reserved_transaction_id is not None and reserve_transaction_id is not None:
-        raise ValueError(
-            "reserved_transaction_id and reserve_transaction_id are mutually exclusive"
-        )
-    if not isinstance(request_payload, Mapping) or (
-        request_payload.get("contract")
-        in {PREPARED_OPERATION_CONTRACT, TRANSACTION_PREVIEW_CONTRACT}
-        or "prepared_operation" in request_payload
-    ):
-        raise GatewayInputError(
-            "Transaction preview ingress requires one raw canonical "
-            "operation-request JSON object; parsed, prepared, and Preview "
-            "objects cannot bypass canonical reparse."
-        )
-
-    authoring_boundary = live_authoring_transaction_boundary(
-        request_payload,
-        command=args.command,
-        live_info=live_info,
-        common=common,
-    )
-    if authoring_boundary is not None:
-        return authoring_boundary
-    locality_boundary = local_filesystem_transaction_boundary(
-        request_payload,
-        command=args.command,
-        endpoint_host=connection.host,
-        common=common,
-    )
-    if locality_boundary is not None:
-        return locality_boundary
-
-    # Every request that reaches Preview construction is reparsed here.  The
-    # artifact builder below repeats that parse at the immutable seam.  The
-    # raw host/locality boundaries intentionally precede semantic parsing so
-    # unavailable-host and remote-filesystem failures remain fail-fast.
-    canonical_request = parse_operation_request(
-        request_payload,
-        expected_version=detected_version,
-    ).as_dict()
-    transaction_verify_terminal_budget(canonical_request)
-    project_guard_mode, target_project_path = transaction_project_guard_spec(
-        canonical_request,
-        version=detected_version,
-    )
-    project, project_call = current_project(
-        dispatcher,
-        connection=connection,
-        version=detected_version,
-        allow_none=project_guard_mode != PROJECT_GUARD_INVARIANT,
-        no_project_operation=canonical_request.get("arguments", {}).get("api") if canonical_request.get("operation") == "waapi.call" else None,
-        live_info=live_info,
-    )
-    config_resolution = load_gateway_config(env)
-    configuration = selected_connection_binding(env, resolution=config_resolution)
-    attest_draft_live_connection(
-        args, env=env, live_info=live_info, project=project, configuration=configuration,
-    )
-    state_dir = resolve_transaction_state_directory(args, env=env)
-    if project is not None:
-        require_runtime_directory_outside_project(state_dir, project=project)
-    if target_project_path is not None:
-        require_runtime_directory_outside_project(
-            state_dir,
-            project={"path": target_project_path},
-        )
-    project_guard = build_project_guard(
-        endpoint=common["endpoint"],
-        version=detected_version,
-        live_info=live_info,
-        project=project,
-        project_guard_mode=project_guard_mode,
-        target_project_path=target_project_path,
-    )
-    if expected_project_guard is not None and (
-        not isinstance(expected_project_guard, Mapping)
-        or dict(expected_project_guard) != project_guard
-    ):
-        raise OperationDraftBindingDrift(
-            "Live project/runtime context changed after the Operation Draft check."
-        )
-    current_policy = config_resolution.config.project_modification_policy
-    if expected_policy is not None and current_policy != expected_policy:
-        raise OperationDraftSealReplayMismatch(
-            "Project modification policy changed after the seal reservation.",
-            details={
-                "reserved_policy": expected_policy,
-                "current_policy": current_policy,
-            },
-        )
-    if args.apply and current_policy == "read_only":
-        raise GatewayInputError(
-            "project_modification_policy=read_only blocks transaction "
-            "requested project change"
-        )
-    store = TransactionStore(state_dir)
-    if reserved_transaction_id is not None:
-        try:
-            existing_snapshot = store.load_snapshot(reserved_transaction_id)
-        except TransactionNotFound:
-            existing_snapshot = None
-        if existing_snapshot is not None:
-            return _resume_reserved_transaction_preview(
-                snapshot=existing_snapshot,
-                configuration=configuration,
-                store=store,
-                canonical_request=canonical_request,
-                project_guard=project_guard,
-                ttl_seconds=args.ttl,
-                apply=bool(args.apply),
-                policy=current_policy,
-                common=common,
-                project_call=project_call,
-                continuation_state_dir=args.state_dir,
-                expected_prepared_digest=expected_prepared_digest,
-                expected_runtime_guard_fingerprint=(
-                    expected_runtime_guard_fingerprint
-                ),
-                expected_artifact_hash=expected_artifact_hash,
-                expected_transaction_state=expected_transaction_state,
-            )
-        if existing_preview_required:
-            raise OperationDraftSealReplayMismatch(
-                "Sealed Operation Draft cannot be replayed because its immutable "
-                "transaction Preview is missing."
-            )
-    read_call = transaction_read_call(
-        dispatcher,
-        connection=connection,
-        version=detected_version,
-    )
-    read_call = metadata_cached_read_call(
-        read_call,
-        connection=connection,
-        version=detected_version,
-        live_info=live_info,
-        project=project,
-        state_dir=state_dir,
-    )
-    artifact = build_transaction_preview_artifact(
-        request_payload,
-        live_version=detected_version,
-        read_call=read_call,
-        project_guard=project_guard,
-        history_resolver=gateway_history_resolver(store, project_guard),
-        copy_proof_context=source_copy_preview_context(request=canonical_request, configuration=configuration,
-            project_guard=project_guard, state_dir=state_dir, draft=preview_draft, request_digest=request_digest),
-        skill_root=gateway_config.SKILL_ROOT,
-        ttl_seconds=args.ttl,
-    ).as_dict()
-    if canonical_request.get("arguments", {}).get("api") in soundengine_control_business_operations():
-        artifact["prepared_operation"]["pre_state"]["soundengine_authority"] = soundengine_authority_snapshot(
-            canonical_request, state_dir=state_dir,
-            context=_runtime_game_object_context_from_live(
-                endpoint=common["endpoint"], project=project,
-                detected_version=detected_version, live_info=live_info,
-            ),
-        )
-    if str(canonical_request.get("arguments", {}).get("api")).startswith("ak.wwise.core.transport."):
-        artifact["prepared_operation"]["pre_state"]["transport_authority"] = runtime_transport_authority_snapshot(
-            canonical_request, state_dir=state_dir,
-            context=_runtime_transport_context_from_live(endpoint=common["endpoint"], project=project,
-                detected_version=detected_version, live_info=live_info))
-    artifact["connection_configuration"] = configuration
-    prepared = require_mapping(
-        artifact.get("prepared_operation"),
-        "prepared operation",
-    )
-    pre_state = require_mapping(
-        prepared.get("pre_state"),
-        "prepared pre-state",
-    )
-    if getattr(args, "design", False):
-        operation = canonical_request["operation"]
-        if operation == "waapi.call":
-            operation = canonical_request["arguments"]["api"]
-        review = design_preview(operation, prepared)
-        review["limitations"].append(
-            "No Draft retained. A later explicit change requires a fresh typed request "
-            "and fresh selection of any targets."
-        )
-        return design_receipt(args.command, review)
-    if pre_state.get('source_copy_saved_proof', {}).get('status') == 'baseline_save_pending':
-        raise GatewayInputError('Selected project documents are dirty; follow the checked Draft baseline Save continuation or explicitly decline it before copy Preview.')
-    sealed_contract = pre_state.get("execution_contract")
-    if (
-        isinstance(sealed_contract, Mapping)
-        and sealed_contract.get("effect") == "read"
-    ):
-        if sealed_read_transaction_contract(artifact) is None:
-            raise GatewayInputError(
-                "Read transaction preview did not match its current packaged "
-                "execution contract."
-            )
-        if args.apply:
-            raise GatewayInputError(
-                "preview --apply is reserved for project or process changes; "
-                "omit --apply for this read transaction."
-            )
-    if (
-        expected_prepared_digest is not None
-        and canonical_sha256(prepared) != expected_prepared_digest
-    ):
-        raise OperationDraftBindingDrift(
-            "Live identity, metadata, or pre-state changed after the Operation Draft check."
-        )
-    runtime_guard = require_mapping(artifact.get("runtime_guard"), "runtime guard")
-    if (
-        expected_runtime_guard_fingerprint is not None
-        and runtime_guard.get("fingerprint") != expected_runtime_guard_fingerprint
-    ):
-        raise OperationDraftBindingDrift(
-            "Packaged runtime changed after the Operation Draft check."
-        )
-    decision = PreviewAuthorization.for_artifact(artifact)
-    transaction_id = (
-        reserved_transaction_id
-        or (reserve_transaction_id() if reserve_transaction_id is not None else None)
-        or new_transaction_id()
-    )
-    try:
-        created = store.create_preview(transaction_id, artifact)
-    except PreviewAlreadyExists:
-        if reserved_transaction_id is None:
-            raise
-        existing_snapshot = store.load_snapshot(transaction_id)
-        return _resume_reserved_transaction_preview(
-            snapshot=existing_snapshot,
-            configuration=configuration,
-            store=store,
-            canonical_request=canonical_request,
-            project_guard=project_guard,
-            ttl_seconds=args.ttl,
-            apply=bool(args.apply),
-            policy=current_policy,
-            common=common,
-            project_call=project_call,
-            continuation_state_dir=args.state_dir,
-            candidate_artifact=artifact,
-            expected_prepared_digest=expected_prepared_digest,
-            expected_runtime_guard_fingerprint=(
-                expected_runtime_guard_fingerprint
-            ),
-        )
-    if decision.preview_state(apply=args.apply, policy=current_policy) == "policy_authorized":
-        transaction = store.authorize_by_policy(
-            transaction_id,
-            policy="allow_changes",
-            authority=POLICY_AUTHORIZATION_AUTHORITY,
-        )
-        authorization = {
-            "mode": AUTHORIZATION_MODE_POLICY,
-            "policy": "allow_changes",
-            "authority": POLICY_AUTHORIZATION_AUTHORITY,
-            "explicit_confirmation": False,
-            "notice_required": True,
-        }
-        next_command = gateway_copy.transaction_next_command(
-            "execute",
-            ["execute", transaction_id],
-            state_dir=args.state_dir,
-        )
-        status = TransactionState.POLICY_AUTHORIZED.value
-    else:
-        transaction = store.submit_for_confirmation(transaction_id)
-        authorization = {
-            "mode": AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
-            "policy": current_policy,
-            "explicit_confirmation": False,
-            "notice_required": True,
-            "requires_later_user_message": True,
-        }
-        if decision.confirmation_only and not decision.read:
-            authorization["reason"] = "dangerous_host_control_requires_confirmation"
-        next_command = gateway_copy.transaction_next_command(
-            "transaction-show",
-            ["transaction-show", transaction_id, "--summary-only"],
-            state_dir=args.state_dir,
-            requires_later_user_message=True,
-        )
-        status = TransactionState.AWAITING_CONFIRMATION.value
-    cleanup = transaction_cleanup_payload(prepared, phase="preview")
-    try:
-        review = transaction_show_summary(
-            artifact,
-            store.read_events(transaction_id),
-            state_dir=store.state_dir,
-        )
-    except GatewayResultShapeError as exc:
-        exc.details.update(
-            {
-                "transaction_id": transaction_id,
-                "state": transaction.state.value,
-                "artifact_hash": created.artifact_hash,
-            }
-        )
-        raise
-    project_call_summary = (
-        dispatch_call_summary(project_call)
-        if isinstance(project_call, Mapping)
-        else None
-    )
-    agent_result = transaction_agent_result(
-        request=require_mapping(artifact.get("request"), "transaction request"),
-        transaction_id=transaction_id,
-        artifact_hash=created.artifact_hash,
-        state=transaction.state.value,
-        executed=False,
-        authorization=authorization,
-        cleanup=cleanup,
-        next_command=next_command,
-    )
-    return {
-        "ok": True,
-        "status": status,
-        **common,
-        "transaction_id": transaction_id,
-        "state": transaction.state.value,
-        "artifact_hash": created.artifact_hash,
-        **review,
-        "project_call": project_call_summary,
-        "executed": False,
-        "verified": False,
-        "change_requested": bool(args.apply),
-        "authorization": authorization,
-        "cleanup": cleanup,
-        "next_command": next_command,
-        "agent_result": agent_result,
-    }
-
-
-def _resume_reserved_transaction_preview(
-    *,
-    snapshot: Any,
-    configuration: Mapping[str, Any],
-    store: TransactionStore,
-    canonical_request: Mapping[str, Any],
-    project_guard: Mapping[str, Any],
-    ttl_seconds: int,
-    apply: bool,
-    policy: str,
-    common: Mapping[str, Any],
-    project_call: Mapping[str, Any],
-    continuation_state_dir: str | Path | None = None,
-    candidate_artifact: Mapping[str, Any] | None = None,
-    expected_prepared_digest: str | None = None,
-    expected_runtime_guard_fingerprint: str | None = None,
-    expected_artifact_hash: str | None = None,
-    expected_transaction_state: str | None = None,
-) -> dict[str, Any]:
-    """Resume one reserved immutable Preview without allocating another id."""
-
-    artifact = snapshot.preview.artifact
-    if not isinstance(artifact, Mapping):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction Preview is not a JSON object."
-        )
-    if (
-        artifact.get("request") != canonical_request
-        or artifact.get("connection_configuration") != configuration
-        or artifact.get("project_guard") != project_guard
-        or _preview_artifact_ttl_seconds(artifact) != ttl_seconds
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction Preview does not match the durable Draft seal."
-        )
-    prepared = artifact.get("prepared_operation")
-    runtime_guard = artifact.get("runtime_guard")
-    if not isinstance(prepared, Mapping) or not isinstance(runtime_guard, Mapping):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction is missing its checked prepared/runtime binding."
-        )
-    if (
-        expected_prepared_digest is not None
-        and canonical_sha256(prepared) != expected_prepared_digest
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction prepared state differs from the checked Draft."
-        )
-    if (
-        expected_runtime_guard_fingerprint is not None
-        and runtime_guard.get("fingerprint")
-        != expected_runtime_guard_fingerprint
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction runtime differs from the checked Draft."
-        )
-    if candidate_artifact is not None and _preview_artifact_replay_core(
-        artifact
-    ) != _preview_artifact_replay_core(candidate_artifact):
-        raise OperationDraftSealReplayMismatch(
-            "Concurrent seal preparation disagreed with the immutable reserved Preview."
-        )
-    if (
-        expected_artifact_hash is not None
-        and snapshot.preview.artifact_hash != expected_artifact_hash
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction artifact hash differs from the sealed Draft."
-        )
-    transaction_id = snapshot.record.transaction_id
-    decision = require_current_preview_authority(artifact)
-    desired_state = TransactionState(decision.preview_state(apply=apply, policy=policy))
-    record = snapshot.record
-    if (
-        expected_transaction_state is not None
-        and record.state.value != expected_transaction_state
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction state differs from the sealed Draft.",
-            details={
-                "expected_state": expected_transaction_state,
-                "actual_state": record.state.value,
-            },
-        )
-    if record.state is TransactionState.DRAFT:
-        if desired_state is TransactionState.POLICY_AUTHORIZED:
-            record = store.authorize_by_policy(
-                transaction_id,
-                policy="allow_changes",
-                authority=POLICY_AUTHORIZATION_AUTHORITY,
-            )
-        else:
-            record = store.submit_for_confirmation(transaction_id)
-    elif record.state is not desired_state:
-        raise OperationDraftSealReplayMismatch(
-            "Reserved transaction already advanced to an incompatible state.",
-            details={
-                "expected_state": desired_state.value,
-                "actual_state": record.state.value,
-            },
-        )
-    if desired_state is TransactionState.POLICY_AUTHORIZED:
-        authorization = {
-            "mode": AUTHORIZATION_MODE_POLICY,
-            "policy": "allow_changes",
-            "authority": POLICY_AUTHORIZATION_AUTHORITY,
-            "explicit_confirmation": False,
-            "notice_required": True,
-        }
-        next_command = gateway_copy.transaction_next_command(
-            "execute",
-            ["execute", transaction_id],
-            state_dir=continuation_state_dir,
-        )
-    else:
-        authorization = {
-            "mode": AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
-            "policy": policy,
-            "explicit_confirmation": False,
-            "notice_required": True,
-            "requires_later_user_message": True,
-        }
-        if decision.confirmation_only and not decision.read:
-            authorization["reason"] = "dangerous_host_control_requires_confirmation"
-        next_command = gateway_copy.transaction_next_command(
-            "transaction-show",
-            ["transaction-show", transaction_id, "--summary-only"],
-            state_dir=continuation_state_dir,
-            requires_later_user_message=True,
-        )
-    cleanup = transaction_cleanup_payload(prepared, phase="preview")
-    events = store.read_events(transaction_id)
-    review = transaction_show_summary(artifact, events, state_dir=store.state_dir)
-    agent_result = transaction_agent_result(
-        request=require_mapping(artifact.get("request"), "transaction request"),
-        transaction_id=transaction_id,
-        artifact_hash=snapshot.preview.artifact_hash,
-        state=record.state.value,
-        executed=False,
-        authorization=authorization,
-        cleanup=cleanup,
-        next_command=next_command,
-    )
-    return {
-        "ok": True,
-        "status": record.state.value,
-        **common,
-        "transaction_id": transaction_id,
-        "state": record.state.value,
-        "artifact_hash": snapshot.preview.artifact_hash,
-        **review,
-        "project_call": dispatch_call_summary(project_call),
-        "executed": False,
-        "verified": False,
-        "change_requested": apply,
-        "authorization": authorization,
-        "cleanup": cleanup,
-        "next_command": next_command,
-        "agent_result": agent_result,
-    }
-
-
-def _validate_draft_transaction_snapshot(
-    *,
-    snapshot: Any,
-    reservation: Any,
-    artifact_hash: str,
-    transaction_state: str,
-    ttl_seconds: int,
-) -> None:
-    """Require the exact immutable transaction bound to one Draft reservation."""
-
-    artifact = snapshot.preview.artifact
-    if not isinstance(artifact, Mapping):
-        raise OperationDraftSealReplayMismatch(
-            "Operation Draft transaction Preview is not a JSON object."
-        )
-    prepared = artifact.get("prepared_operation")
-    runtime_guard = artifact.get("runtime_guard")
-    if not isinstance(prepared, Mapping) or not isinstance(runtime_guard, Mapping):
-        raise OperationDraftSealReplayMismatch(
-            "Draft transaction is missing its checked prepared/runtime binding."
-        )
-    if (
-        snapshot.preview.artifact_hash != artifact_hash
-        or snapshot.record.state.value != transaction_state
-        or artifact.get("request") != reservation.request
-        or artifact.get("project_guard") != reservation.project_guard
-        or _preview_artifact_ttl_seconds(artifact) != ttl_seconds
-        or canonical_sha256(prepared) != reservation.check_prepared_digest
-        or runtime_guard.get("fingerprint")
-        != reservation.check_runtime_guard_fingerprint
-    ):
-        raise OperationDraftSealReplayMismatch(
-            "Immutable transaction state does not match the durable Draft binding."
-        )
-
-
-def _preview_artifact_ttl_seconds(artifact: Mapping[str, Any]) -> int | None:
-    created_at = artifact.get("created_at")
-    expires_at = artifact.get("expires_at")
-    if not isinstance(created_at, str) or not isinstance(expires_at, str):
-        return None
-    try:
-        created = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
-        expires = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
-    except ValueError:
-        return None
-    seconds = (expires - created).total_seconds()
-    return int(seconds) if seconds.is_integer() and seconds > 0 else None
-
-
-def _preview_artifact_replay_core(
-    artifact: Mapping[str, Any],
-) -> dict[str, Any]:
-    return {
-        key: value
-        for key, value in artifact.items()
-        if key not in {"created_at", "expires_at"}
-    }
 
 
 def dispatch_transaction_command(
