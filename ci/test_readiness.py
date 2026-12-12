@@ -13,9 +13,9 @@ from collections.abc import Callable, Mapping
 from pathlib import Path, PurePosixPath
 
 if __package__:
-    from .run_program_tests import PROGRAM_PYTEST_OPTIONS_REQUIRING_VALUE
+    from .run_program_tests import PROGRAM_PYTEST_OPTIONS_REQUIRING_VALUE, PROGRAM_PYTEST_VALUE_FREE_OPTIONS
 else:
-    from run_program_tests import PROGRAM_PYTEST_OPTIONS_REQUIRING_VALUE
+    from run_program_tests import PROGRAM_PYTEST_OPTIONS_REQUIRING_VALUE, PROGRAM_PYTEST_VALUE_FREE_OPTIONS
 
 # Identify operands using the locked pytest core and pytest-cov option arities
 # plus this repo's Authoring option. This classifies argv only; pytest still
@@ -261,6 +261,39 @@ def pytest_token_roles(arguments: tuple[str, ...]) -> tuple[tuple[str, ...], tup
             continue
         selectors.append(argument)
     return tuple(selectors), tuple(options)
+
+
+NODE_HINT = ("Select tests/.../test_file.py::test_function or its parameter ID "
+             "(e.g. 'tests/.../test_file.py::test_function[2025.1]'). "
+             "Use --collect-only with the function to list IDs. Non-live requires version none.")
+
+
+def targeted_nodes(root: Path, arguments: tuple[str, ...]) -> tuple[str, ...]:
+    """Only syntax that cannot replace the marker, config, plugins or collection root."""
+    nodes = []
+    tokens = iter(arguments)
+    for token in tokens:
+        if token in PROGRAM_PYTEST_VALUE_FREE_OPTIONS or re.fullmatch(r"-(q+|v+|r[aAEFfNpPSswxX]+)", token):
+            continue
+        option, sep, value = token.partition("=")
+        if option in PROGRAM_PYTEST_OPTIONS_REQUIRING_VALUE | {"-p", "-r", "--deselect"}:
+            if not sep:
+                value = next(tokens, "")
+            if not value or value.startswith(("@", "-")) or (option == "-p" and value != "no:cacheprovider"):
+                raise ValueError(f"Invalid targeted pytest option {option}. {NODE_HINT}")
+            continue
+        path, _, locator = token.partition("::")
+        candidate = root / path
+        tests = root / "tests"
+        if (path.startswith(("-", "@")) or candidate.suffix != ".py"
+                or not re.fullmatch(r"(?:\w+::)*test\w*(?:\[.*\])?", locator)
+                or not candidate.is_file() or not candidate.resolve().is_relative_to(tests)
+                or candidate.resolve().relative_to(tests).parts[0] in {"live", "destructive"}):
+            raise ValueError(f"Unsupported targeted test argument. {NODE_HINT}")
+        nodes.append(token)
+    if not nodes:
+        raise ValueError(NODE_HINT)
+    return tuple(nodes)
 
 
 def validate_nonlive_readiness(repo_root: Path, pytest_args: tuple[str, ...]) -> None:

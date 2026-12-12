@@ -964,12 +964,13 @@ This Poetry-backed command uses the explicit selection in
 flags, and starts no model, Wwise or network client. Use `--collect-only` to
 inspect selected tests; approved adjudication regressions can be added to the
 same manifest. Extra test paths and collection overrides are rejected, and an
-empty selection or failing test returns a failure status. `--mode focused`
-remains the real Wwise matrix alias.
+empty selection or failing test returns a failure status. The former
+`--mode focused` alias is retired. Use `--mode nonlive --` with an exact
+function or parameter ID for an individual check.
 
-A quick result is development feedback only. Run complete Non-live and the
-required final acceptance on the reviewed, frozen combined candidate; results
-from an earlier candidate do not replace those gates.
+A quick result establishes only the selected behavior. Run full Non-live
+(`--mode nonlive --full-suite`) or final acceptance only when separately
+authorized for the reviewed, frozen candidate.
 
 Developer and Fresh campaign launchers emit a compact `test-readiness` JSON
 record with status, reason, and phase duration before expensive test dispatch.

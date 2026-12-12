@@ -26,6 +26,33 @@ CI_TEST_SH = REPO_ROOT / "ci" / "test.sh"
 CI_TEST_BAT = REPO_ROOT / "ci" / "test.bat"
 
 
+def test_targeted_nonlive_never_dispatches_a_broad_or_misleading_selection(capsys):
+    from ci.test_driver import TestDriver, TestRequest
+
+    calls = []
+    def record(command, **options):
+        calls.append(command)
+        return subprocess.CompletedProcess(command, 0)
+
+    file = "tests/unit/test_ci_test_script.py"
+    node = file + "::test_ci_test_help_mentions_all_mode"
+    for args in (("-k", "help"), (), ("tests/semantic",), (file,), (file + "::TestGroup",),
+                 (node, "extra"), (node, "--noconftest"), (node, "-p", "plugin"),
+                 (node, "-o", "addopts=tests"), (node, "-m", "live"), (node, "-k", "@args"),
+                 (node, "--basetemp", "tests/unit")):
+        assert developer_launch(("--mode", "nonlive", "--", *args), command_runner=record) != 0, args
+        assert not calls
+    assert developer_launch(("2025.1", "default", "--", node), command_runner=record) != 0
+    assert "[2025.1]" in capsys.readouterr().err
+    assert developer_launch(("--version", "2025.1", "-v", "none", "-m", "nonlive", "--", node),
+                            command_runner=record) != 0
+    assert developer_launch(("-m", "default", "--mode", "nonlive", "--", node), command_runner=record) != 0
+    assert developer_launch(("none", "default", "-m", "nonlive", "--", node), command_runner=record) != 0
+    driver = TestDriver(command_runner=record)
+    assert driver.run(TestRequest("none", "default", (file,))) != 0
+    assert not calls
+
+
 def _record_driver_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
                              mode: str, version: str, pytest_args: tuple[str, ...], status: int = 0, windows: bool = False):
     from ci import test_readiness
@@ -782,11 +809,13 @@ def test_ci_fixture_ignores_inherited_interpreter_override(tmp_path: Path, monke
     monkeypatch.setenv("WAAPI_TEST_PYTHON", str(tmp_path / "unrelated-interpreter"))
     env = {**os.environ, "CI_TEST_LOG": str(log_path),
            "PATH": f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"}
-    result = _run_ci_test(env, "--mode", "nonlive", "--", "-q")
+    node = "tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode"
+    result = _run_ci_test(env, "--mode", "nonlive", "--", node, "-q")
     assert result.returncode == 0, result.stderr
     calls = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
     assert len(calls) == 1
-    assert _pytest_argv(calls[0]) == ["-m", "pytest", "-m", "not live and not destructive", "-q"]
+    assert _pytest_argv(calls[0])[:4] == ["-m", "pytest", "-m", "not live and not destructive"]
+    assert _pytest_argv(calls[0])[-2:] == [node, "-q"]
     assert "WAAPI_TEST_PYTHON" in env  # The caller's environment is untouched.
 
 
@@ -801,6 +830,7 @@ def test_ci_test_help_mentions_all_mode() -> None:
         "--version all --mode matrix"
     )
     assert "The former focused mode has been retired." in result.stdout
+    assert "--mode nonlive --full-suite" in result.stdout
     assert "explicit pytest paths or nodes replace the version defaults" in result.stdout
     assert "Flags alone (including -k/-m filters) apply to the version default selection" in result.stdout
     assert "--mode live -- tests/live/test_gateway_live_matrix.py -q" in result.stdout

@@ -699,6 +699,7 @@ def test_ci_test_bat_help_matches_shell_parity_surface() -> None:
     assert "2021.1 | 2022.1 | 2023.1 | 2024.1 | 2025.1 | all | none" in result.stdout
     assert "ci\\test.bat --mode nonlive -- path/to/test_file.py::test_function" in result.stdout
     assert "The former focused mode has been retired." in result.stdout
+    assert "--mode nonlive --full-suite" in result.stdout
     assert "all          Run non-live suite first, then strict real matrix" in result.stdout
     assert "smoke        Run focused WAAPI getInfo smoke via HeadlessLifecycle" in result.stdout
     assert "ci\\test.bat all matrix" in result.stdout

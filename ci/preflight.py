@@ -36,7 +36,7 @@ def main() -> int:
         return 2
     return subprocess.run(
         [sys.executable, str(ROOT / "ci/test_driver.py"), "--mode", "nonlive",
-         "--", *NODES, "-q", "-ra"],
+         "--full-suite", "--", *NODES, "-q", "-ra"],
         cwd=ROOT,
         check=False,
     ).returncode

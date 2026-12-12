@@ -51,6 +51,36 @@ def group(name, nodes, **values):
             'nodes': nodes, 'sources': ['tests/unit/test_cases.py'], 'depends_on': [], **values}
 
 
+def _parameter_cases(checkout, count=11):
+    (checkout / 'tests/unit/test_cases.py').write_text(
+        'import pytest\nfrom pathlib import Path\n'
+        '@pytest.fixture(autouse=True)\ndef mark_setup():\n'
+        '    Path("started").touch()\n'
+        'def test_first(): pass\n'
+        f'@pytest.mark.parametrize("case", range({count}))\n'
+        'def test_many(case):\n    assert case == 10\n')
+    return 'tests/unit/test_cases.py::test_many'
+
+
+def test_targeted_expansion_is_bounded_before_setup_and_ids_are_discoverable(checkout):
+    node = _parameter_cases(checkout)
+    def launch(*args, **environment):
+        return subprocess.run([sys.executable, 'ci/test_driver.py', '--mode', 'default', '--', *args, '-q'],
+            cwd=checkout, env={**os.environ, 'PYTHONPATH': str(ROOT / 'skills/waapi-skill'), **environment},
+            text=True, capture_output=True, timeout=15)
+
+    excess = launch(node, '-x')
+    assert not (checkout / 'started').exists(), excess.stdout + excess.stderr
+    assert excess.returncode != 0 and '10' in excess.stderr
+    collected = launch(node, '--collect-only')
+    assert collected.returncode == 0 and node + '[10]' in collected.stdout
+    assert launch(node, '-k', 'no_match').returncode != 0
+    assert not (checkout / 'started').exists()
+    one = launch(node + '[10]', PYTEST_ADDOPTS=node + '[1]', PYTEST_PLUGINS='unexpected_plugin')
+    assert one.returncode == 0 and '1 passed' in one.stdout, one.stdout + one.stderr
+    assert (checkout / 'started').is_file()
+
+
 def run_batch(checkout, root, groups, **values):
     plan = root.with_suffix('.plan.json')
     plan.write_text(json.dumps({'contract': 'waapi-skill.test-batch/v1',
@@ -82,6 +112,18 @@ def test_public_batch_keeps_independent_outcomes_and_deduplicates(checkout, tmp_
     receipt = json.loads((root / 'groups/cases/result.json').read_bytes())
     assert receipt['terminal'] is True and receipt['duplicates_removed'] == 1
     assert 'ordinary case failure' in result.stdout
+
+
+def test_batch_checks_the_expanded_union_before_any_group_starts(checkout, tmp_path):
+    node = _parameter_cases(checkout, count=10)
+    root = tmp_path / 'excess'
+    result = run_batch(checkout, root, [group('first', ['tests/unit/test_cases.py::test_first']),
+                                       group('second', [node])])
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert not (checkout / 'started').exists()
+    summary = json.loads((root / 'summary.json').read_bytes())
+    assert summary['outcome'] == 'BLOCKED' and summary['groups'] == []
+    assert '10' in result.stderr + result.stdout
 
 
 @pytest.mark.parametrize('source_ready,sandbox_kind', [(True, 'short'), (True, 'overlong'), (False, 'short')])

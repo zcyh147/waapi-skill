@@ -21,11 +21,13 @@ if str(SKILL_DIR) not in sys.path:
     sys.path.insert(0, str(SKILL_DIR))
 
 if __package__:
-    from .test_readiness import report_readiness, ReadinessBlocked, validate_nonlive_readiness, pytest_token_roles
+    from .test_readiness import (NODE_HINT, ReadinessBlocked, pytest_token_roles,
+                                 report_readiness, targeted_nodes, validate_nonlive_readiness)
     from .resolve_live_test_config import LiveTestConfigError
     from .run_live_test_command import main as run_live_test_command
 else:  # Executed directly by ci/test.sh or ci/test.bat.
-    from test_readiness import report_readiness, ReadinessBlocked, validate_nonlive_readiness, pytest_token_roles
+    from test_readiness import (NODE_HINT, ReadinessBlocked, pytest_token_roles,
+                               report_readiness, targeted_nodes, validate_nonlive_readiness)
     from resolve_live_test_config import LiveTestConfigError
     from run_live_test_command import main as run_live_test_command
 
@@ -133,6 +135,7 @@ class TestRequest:
     mode: str
     pytest_args: tuple[str, ...]
     batch_plan: Path | None = None
+    full_suite: bool = False
 
 
 @dataclass(frozen=True)
@@ -163,7 +166,7 @@ Versions:
   2021.1 | 2022.1 | 2023.1 | 2024.1 | 2025.1 | all | none
 
 Modes:
-  nonlive      Run selected non-live tests, or the full suite without a selection
+  nonlive      Run explicit test functions or parameter IDs (alias: default)
   program      Run the focused pure-program public-route and transaction contract gate
   notice-fast  Run fixed notice/fake runner/archive development regressions
   all          Run non-live suite first, then strict real matrix
@@ -174,6 +177,9 @@ Modes:
 
 Notes:
   - Use exact pytest node IDs for everyday development.
+  - {NODE_HINT}
+  - Targeted execution allows at most 10 expanded cases. Use --full-suite
+    before -- only for an explicitly authorized broad Non-live run.
   - Run full suites, fixed gates, and real Wwise modes only when explicitly requested.
   - The former focused mode has been retired.
   - Opt-in test-batch/v1 plans select finite groups, sources and dependencies.
@@ -194,7 +200,7 @@ Examples:
 
 Explicit gates and real Wwise examples:
   {launcher} --mode program -- -q -ra
-  {launcher} --mode nonlive
+  {launcher} --mode nonlive --full-suite
   {launcher} --mode notice-fast
   {launcher} --version all --mode all -- -q -ra
   {launcher} --version all --mode matrix
@@ -221,6 +227,7 @@ def parse_request(arguments: Sequence[str]) -> TestRequest | None:
         return TestRequest('none', 'batch', (), Path(arguments[1]))
     version = ""
     mode = ""
+    full_suite = False
     positional: list[str] = []
     pytest_args: tuple[str, ...] = ()
     index = 0
@@ -228,13 +235,23 @@ def parse_request(arguments: Sequence[str]) -> TestRequest | None:
         argument = arguments[index]
         if argument in {"-h", "--help"}:
             return None
+        if argument == "--full-suite":
+            full_suite = True
+            index += 1
+            continue
         if argument in {"-v", "--version", "-m", "--mode"}:
             if index + 1 >= len(arguments):
                 raise TestDriverError(f"Missing value for {argument}")
             value = arguments[index + 1]
             if argument in {"-v", "--version"}:
+                if version or not value:
+                    raise TestDriverError(f"Expected one version. {NODE_HINT}")
                 version = value
             else:
+                if value == "focused":
+                    raise TestDriverError(RETIRED_FOCUSED_MODE)
+                if mode or not value:
+                    raise TestDriverError("Expected one mode")
                 mode = value
             index += 2
             continue
@@ -246,18 +263,24 @@ def parse_request(arguments: Sequence[str]) -> TestRequest | None:
         positional.append(argument)
         index += 1
 
-    if len(positional) > 2:
-        raise TestDriverError(f"Unsupported positional argument: {positional[2]}")
-    if not version and positional:
-        version = positional[0]
-    if not mode and len(positional) == 2:
-        mode = positional[1]
+    if "focused" in positional:
+        raise TestDriverError(RETIRED_FOCUSED_MODE)
+    if positional and version:
+        raise TestDriverError(f"Unsupported positional argument: {positional[0]}")
+    if positional:
+        version = positional.pop(0)
+        if not version:
+            raise TestDriverError(f"Expected one version. {NODE_HINT}")
+    if positional and not mode:
+        mode = positional.pop(0)
+    if positional:
+        raise TestDriverError(f"Unsupported positional argument: {positional[0]}")
     if not mode:
         raise TestDriverError("Mode is required (use --mode or positional form).")
-    if mode == "focused":
-        raise TestDriverError(RETIRED_FOCUSED_MODE)
     if mode not in SUPPORTED_MODES:
         raise TestDriverError(f"Unsupported mode: {mode}")
+    if full_suite and mode not in {"nonlive", "default"}:
+        raise TestDriverError("--full-suite requires nonlive or default mode")
     if not version:
         version = DEFAULT_VERSION_BY_MODE.get(mode, "")
     if not version:
@@ -278,7 +301,7 @@ def parse_request(arguments: Sequence[str]) -> TestRequest | None:
         raise TestDriverError(f"mode '{mode}' requires a real Wwise version or 'all'")
     if _owned_authoring_requested(pytest_args) and (mode != 'destructive' or version not in SUPPORTED_VERSIONS):
         raise TestDriverError('owned Authoring requires one exact supported destructive lane')
-    return TestRequest(version=version, mode=mode, pytest_args=pytest_args)
+    return TestRequest(version=version, mode=mode, pytest_args=pytest_args, full_suite=full_suite)
 
 
 def validate_test_environment(
@@ -395,6 +418,10 @@ class TestDriver:
             os.environ if environment is None else environment,
             repo_root=self.repo_root,
         )
+        # Nested launcher invocations cannot inherit another batch's output or scope.
+        for name in tuple(self.environment):
+            if name.startswith("WAAPI_TEST_BATCH_"):
+                self.environment.pop(name)
         self.python_executable = sys.executable if python_executable is None else python_executable
         self.command_runner = subprocess.run if command_runner is None else command_runner
         self.windows = os.name == "nt" if windows is None else windows
@@ -413,9 +440,12 @@ class TestDriver:
         if request.mode == "program":
             return self._run_program(request.pytest_args)
         if request.mode in {"nonlive", "default"}:
-            return self._run_nonlive(request.pytest_args)
+            if request.version != "none":
+                print(f"Invalid Non-live version. {NODE_HINT}", file=sys.stderr)
+                return 1
+            return self._run_nonlive(request.pytest_args, targeted=not request.full_suite)
         if request.mode == "all":
-            result = self._run_nonlive(request.pytest_args)
+            result = self._run_nonlive(request.pytest_args, targeted=False)
             if result != 0:
                 return result
             return self._run_matrix(request.pytest_args)
@@ -472,9 +502,11 @@ class TestDriver:
         print(f"pytest args:  {' '.join(pytest_args) if pytest_args else '<none>'}")
         print(flush=True)
 
-    def _run_nonlive(self, pytest_args: Sequence[str]) -> int:
+    def _run_nonlive(self, pytest_args: Sequence[str], *, targeted: bool = True) -> int:
         started = time.perf_counter()
         try:
+            if targeted:
+                targeted_nodes(self.repo_root, tuple(pytest_args))
             validate_nonlive_readiness(self.repo_root, tuple(pytest_args))
         except (ReadinessBlocked, ValueError, OSError) as exc:
             report_readiness(started, reason=str(exc), blocked=True)
@@ -482,6 +514,16 @@ class TestDriver:
             return 1
         report_readiness(started, reason="selected Non-live prerequisites ready")
         environment = self._nonlive_environment()
+        environment.pop("PYTEST_ADDOPTS", None)
+        environment.pop("PYTEST_PLUGINS", None)
+        environment["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
+        options: tuple[str, ...] = ()
+        if targeted:
+            options = ("-p", "ci.targeted", "-o", "addopts=")
+            if result := environment.get("WAAPI_TEST_BATCH_RESULT"):
+                options += ("--basetemp", str(Path(result).parent / "pytest"))
+        elif any(arg.startswith("--cov") for arg in pytest_args):
+            options = ("-p", "pytest_cov.plugin")
         self._print_context(
             environment=environment,
             version="none",
@@ -495,6 +537,7 @@ class TestDriver:
                 "pytest",
                 "-m",
                 "not live and not destructive",
+                *options,
                 *pytest_args,
             ),
             environment,
