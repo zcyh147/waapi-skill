@@ -13,6 +13,7 @@ from typing import Any, Mapping, Sequence
 import pytest  # pyright: ignore[reportMissingImports]
 from tests.support.operation_directory import expand_operations_directory_row
 
+from wwise_waapi import gateway_typed
 from wwise_waapi.operation_registry import (  # pyright: ignore[reportMissingImports]
     BUSINESS_DECLARATION_INPUT_MODE,
     COMPOSER_INPUT_MODE,
@@ -501,7 +502,7 @@ def test_migrated_object_change_rejects_the_legacy_typed_operation_ingress(
         captured.append(request_payload)
         return {"ok": True, "status": "ok", "request": request_payload}
 
-    monkeypatch.setattr(waapi_gateway, "create_transaction_preview", fake_preview)
+    monkeypatch.setattr(gateway_typed, "create_transaction_preview", fake_preview)
     digest = waapi_gateway.operation_request_schema_digest(
         "object.setNotes", "2022.1"
     )
@@ -546,7 +547,7 @@ def _archive_test_typed_switch_assignment_enters_the_single_preview_ingress(
         captured.append(request_payload)
         return {"ok": True, "status": "ok", "request": request_payload}
 
-    monkeypatch.setattr(waapi_gateway, "create_transaction_preview", fake_preview)
+    monkeypatch.setattr(gateway_typed, "create_transaction_preview", fake_preview)
     digest = waapi_gateway.operation_request_schema_digest(operation, "2022.1")
     client = FakeClient({"ak.wwise.core.getInfo": [live_info()]})
     code, payload = waapi_gateway.execute_gateway(
@@ -589,7 +590,7 @@ def test_typed_definition_files_is_not_public_after_business_cutover(
         captured.append(request_payload)
         return {"ok": True, "status": "ok", "request": request_payload}
 
-    monkeypatch.setattr(waapi_gateway, "create_transaction_preview", fake_preview)
+    monkeypatch.setattr(gateway_typed, "create_transaction_preview", fake_preview)
     operation = "soundbank.processDefinitionFiles"
     digest = waapi_gateway.operation_request_schema_digest(operation, "2022.1")
     definition = str((tmp_path / "Definition File.tsv").resolve())
@@ -619,7 +620,7 @@ def test_retired_typed_tab_import_is_absent_from_the_public_parser(
         captured.append(request_payload)
         return {"ok": True, "status": "ok", "request": request_payload}
 
-    monkeypatch.setattr(waapi_gateway, "create_transaction_preview", fake_preview)
+    monkeypatch.setattr(gateway_typed, "create_transaction_preview", fake_preview)
     operation = "audio.importTabDelimited"
     digest = waapi_gateway.operation_request_schema_digest(operation, "2022.1")
     source = str((tmp_path / "Import.tsv").resolve())

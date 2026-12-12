@@ -17,7 +17,9 @@ from .gateway_project_reads import status_wwise_summary
 from .gateway_reflection import REFLECTION_INVENTORY_CALLS, normalize_reflection_inventory_result
 from .gateway_request_schema import core_business_schema_builder
 from .gateway_response import dispatch_call_summary
+from .gateway_transaction_preview import create_transaction_preview
 from .gateway_transport import GatewayConnection
+from .metadata_discovery import ReadCall
 from .operation_registry import (
     INLINE_TYPED_INPUT_MODE,
     OPERATION_REQUEST_CONTRACT,
@@ -147,7 +149,7 @@ def dispatch_typed_call(
     live_info: Mapping[str, Any],
     dispatcher: WwiseDispatcher,
     common: Mapping[str, Any],
-    create_transaction_preview: Callable[..., dict[str, Any]],
+    metadata_cached_read_call: Callable[..., ReadCall],
 ) -> dict[str, Any]:
     typed_request = args.typed_request
     if typed_request.version != detected_version:
@@ -178,6 +180,7 @@ def dispatch_typed_call(
         return create_transaction_preview(
             request_payload,
             args=args,
+            metadata_cached_read_call=metadata_cached_read_call,
             env=env,
             connection=connection,
             detected_version=detected_version,
@@ -267,7 +270,7 @@ def dispatch_typed_zero_call(
     live_info: Mapping[str, Any],
     dispatcher: WwiseDispatcher,
     common: Mapping[str, Any],
-    create_transaction_preview: Callable[..., dict[str, Any]],
+    metadata_cached_read_call: Callable[..., ReadCall],
 ) -> dict[str, Any]:
     typed_request = args.typed_request
     if typed_request.version != detected_version:
@@ -306,6 +309,7 @@ def dispatch_typed_zero_call(
         return create_transaction_preview(
             request_payload,
             args=args,
+            metadata_cached_read_call=metadata_cached_read_call,
             env=env,
             connection=connection,
             detected_version=detected_version,
@@ -488,11 +492,12 @@ def dispatch_typed_operation(
     live_info: Mapping[str, Any],
     dispatcher: WwiseDispatcher,
     common: Mapping[str, Any],
-    create_transaction_preview: Callable[..., dict[str, Any]],
+    metadata_cached_read_call: Callable[..., ReadCall],
 ) -> dict[str, Any]:
     return create_transaction_preview(
         args.typed_operation_request,
         args=args,
+        metadata_cached_read_call=metadata_cached_read_call,
         env=env,
         connection=connection,
         detected_version=detected_version,

@@ -14,6 +14,7 @@ from typing import Any, Mapping, Sequence
 import pytest
 from tests.support.canonical_preview import bind_canonical_preview_fixture
 
+from wwise_waapi import gateway_transaction_preview
 from wwise_waapi.operation_composer import typed_action_cli_arguments
 
 from wwise_waapi.operation_drafts import (  # pyright: ignore[reportMissingImports]
@@ -1213,7 +1214,7 @@ def test_existing_same_id_mismatch_never_advances_draft_transaction(
         policy="ask_before_changes",
     )
     artifact_client = preview_client()
-    artifact = waapi_gateway.build_transaction_preview_artifact(
+    artifact = gateway_transaction_preview.build_transaction_preview_artifact(
         EXPECTED_REQUEST,
         live_version="2022.1",
         read_call=lambda uri, args, options: artifact_client.call(uri, args, options),
@@ -1327,7 +1328,7 @@ def test_business_seal_and_legacy_preview_produce_identical_artifacts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    original_builder = waapi_gateway.build_transaction_preview_artifact
+    original_builder = gateway_transaction_preview.build_transaction_preview_artifact
     fixed_now = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
 
     def deterministic_builder(*args: Any, **kwargs: Any) -> Any:
@@ -1335,7 +1336,7 @@ def test_business_seal_and_legacy_preview_produce_identical_artifacts(
         return original_builder(*args, **kwargs)
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_preview,
         "build_transaction_preview_artifact",
         deterministic_builder,
     )
@@ -1427,7 +1428,7 @@ def _archive_test_weather_batch_composer_matches_legacy_preview_exactly(
     monkeypatch: pytest.MonkeyPatch,
     version: str,
 ) -> None:
-    original_builder = waapi_gateway.build_transaction_preview_artifact
+    original_builder = gateway_transaction_preview.build_transaction_preview_artifact
     fixed_now = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
 
     def deterministic_builder(*args: Any, **kwargs: Any) -> Any:
@@ -1435,7 +1436,7 @@ def _archive_test_weather_batch_composer_matches_legacy_preview_exactly(
         return original_builder(*args, **kwargs)
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_preview,
         "build_transaction_preview_artifact",
         deterministic_builder,
     )
@@ -1568,7 +1569,7 @@ def _archive_test_weapons_mixed_batch_composer_matches_legacy_preview_exactly(
     monkeypatch: pytest.MonkeyPatch,
     version: str,
 ) -> None:
-    original_builder = waapi_gateway.build_transaction_preview_artifact
+    original_builder = gateway_transaction_preview.build_transaction_preview_artifact
     fixed_now = datetime(2026, 8, 10, 12, 0, tzinfo=timezone.utc)
 
     def deterministic_builder(*args: Any, **kwargs: Any) -> Any:
@@ -1576,7 +1577,7 @@ def _archive_test_weapons_mixed_batch_composer_matches_legacy_preview_exactly(
         return original_builder(*args, **kwargs)
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_preview,
         "build_transaction_preview_artifact",
         deterministic_builder,
     )
