@@ -40,8 +40,20 @@ def model_preview(tmp_path, operation, plan, *, version='2025.1', policy='ask_be
         '--task-authority', start['task_authority'], '--expected-revision', str(declared['draft']['revision'])],
         env=env, client_factory=lambda _: client)
     assert code == 0, json.dumps(checked, ensure_ascii=False)
-    code, preview = gateway.execute_gateway([*state, 'preview-from-draft', draft['draft_id'],
-        '--task-authority', start['task_authority'], '--expected-revision', str(checked['draft']['revision'])],
+    issued = checked['next_command']['full_argv']
+    if operation in {'model.getState', 'model.setState'}:
+        assert issued[3:5] == state
+        assert '--apply' not in issued
+        code, inspected = gateway.execute_gateway([*state, 'draft-inspect', draft['draft_id'],
+            '--task-authority', start['task_authority']], env=env)
+        assert code == 0, inspected
+        assert start['task_authority'] not in json.dumps(inspected)
+        binding = inspected['draft']['next_action_binding']
+        assert binding['fixed_full_argv'] == [
+            '<task-authority-from-draft-start>' if arg == start['task_authority'] else arg
+            for arg in issued
+        ]
+    code, preview = gateway.execute_gateway(issued[3:],
         env=env, client_factory=lambda _: client)
     assert code == 0, (preview.get("error_code"), preview.get("message"), preview.get("details"))
     return env, state, client, preview
@@ -154,8 +166,7 @@ def rain_template():
             {'attribute': 'Height', 'value': {'kind': 'integer', 'integer': 300}}], 'children': [{'widget': 'Rain', 'positions': [0, 0, 100, 30], 'anchors': ['side-left', 'side-top']}]}]}
 
 
-def test_owned_model_state_roundtrip_uses_registered_widget_and_independent_readback(tmp_path):
-    version = '2025.1'
+def create_owned_model(tmp_path, version):
     client = ModelClient(tmp_path, version=version)
     env, state, client, preview = model_preview(tmp_path, 'window.create', {'title': 'Weather', 'width': 400, 'height': 300}, version=version, client=client)
     window = confirm_execute_verify(env, state, client, preview)['agent_result']['business_result']['resource_handle']
@@ -163,6 +174,23 @@ def test_owned_model_state_roundtrip_uses_registered_widget_and_independent_read
     template = confirm_execute_verify(env, state, client, preview)['agent_result']['business_result']['resource_handle']
     env, state, client, preview = model_preview(tmp_path, 'model.createHandle', {'window': window, 'template': template}, version=version, client=client)
     model = confirm_execute_verify(env, state, client, preview)['agent_result']['business_result']['resource_handle']
+    return client, window, model
+
+
+def test_owned_model_read_continuation_2024(tmp_path):
+    client, _, model = create_owned_model(tmp_path, '2024.1')
+    before_read = len(client.calls)
+    env, state, client, preview = model_preview(tmp_path, 'model.getState', {'model': model, 'widgets': [
+        {'widget': 'Rain', 'attributes': ['Checked']}]}, version='2024.1', policy='read_only', client=client)
+    assert not any(uri == PREFIX + 'model.getState' for uri, _, _ in client.calls[before_read:])
+    result = confirm_execute_verify(env, state, client, preview)
+    assert result['agent_result']['business_result']['widgets'] == [{'widget': 'Rain', 'attributes': {'Checked': False}}]
+    assert sum(uri == PREFIX + 'model.getState' for uri, _, _ in client.calls[before_read:]) == 1
+
+
+def test_owned_model_state_roundtrip_uses_registered_widget_and_independent_readback(tmp_path):
+    version = '2025.1'
+    client, window, model = create_owned_model(tmp_path, version)
     env, state, client, preview = model_preview(tmp_path, 'model.setState', {'model': model, 'widgets': [
         {'widget': 'Rain', 'attributes': [{'attribute': 'Checked', 'value': {'kind': 'boolean', 'boolean': True}}]}]}, version=version, client=client)
     assert client.widget_values['Rain']['Checked'] is False
@@ -171,9 +199,13 @@ def test_owned_model_state_roundtrip_uses_registered_widget_and_independent_read
     assert client.widget_values['Rain']['Checked'] is True
     assert next(row for row in reversed(client.calls) if row[0] == PREFIX + 'model.getState')[1] == {
         'handleID': '{44444444-4444-4444-4444-444444444444}', 'state': [{'widgetID': 'Rain', 'state': ['Checked']}]}
+    before_read = len(client.calls)
     env, state, client, preview = model_preview(tmp_path, 'model.getState', {'model': model, 'widgets': [
-        {'widget': 'Rain', 'attributes': ['Checked']}]}, version=version, client=client)
-    confirm_execute_verify(env, state, client, preview)
+        {'widget': 'Rain', 'attributes': ['Checked']}]}, version=version, policy='read_only', client=client)
+    assert not any(uri == PREFIX + 'model.getState' for uri, _, _ in client.calls[before_read:])
+    observed = confirm_execute_verify(env, state, client, preview)
+    assert observed['agent_result']['business_result']['widgets'] == [{'widget': 'Rain', 'attributes': {'Checked': True}}]
+    assert sum(uri == PREFIX + 'model.getState' for uri, _, _ in client.calls[before_read:]) == 1
     # Emission is fixed to an owned widget but the native schema permits an
     # exact Topic URI; producer descriptions are not receiver allowlists.
     client.responses[PREFIX + 'signal.emit'] = {}
