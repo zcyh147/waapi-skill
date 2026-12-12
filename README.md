@@ -102,12 +102,21 @@ Once the Skill is installed, use normal language in your Agent conversation:
 > Configure this Skill for Wwise 2025.1 using the local WAAPI endpoint on port
 > 8080, keep the `ask_before_changes` policy, and verify the connection.
 
-> List the Events under the Default Work Unit.
+> List up to 20 Events below `\Events\Default Work Unit`, including nested
+> folders. Show their names and full Wwise paths.
 
-> Under Weather, import Rain and Wind, loop both indefinitely, set them to
-> -4 dB and -6 dB, and route them to the Weather Bus. Show me the Preview first.
+For the import examples, substitute your actual Wwise object paths and the
+absolute paths of your source files.
 
-> Reimport the rifle tail audio without changing the Sound's other settings.
+> Under the existing `\Containers\Default Work Unit\Weather` container, import
+> `C:\GameAudio\Weather\Rain.wav` and `C:\GameAudio\Weather\Wind.wav` as new
+> Sound SFX objects named Rain and Wind. Loop both indefinitely, set their
+> volumes to -4 dB and -6 dB respectively, and route them to
+> `\Busses\Default Work Unit\Weather Bus`. Show me a design preview only.
+
+> Reimport `/Users/me/GameAudio/Weapons/Rifle_Tail.wav` into the existing Sound
+> `\Containers\Default Work Unit\Weapons\Rifle\Rifle Tail`. Keep that Sound and
+> its other settings.
 
 The Agent handles the Gateway commands for you. You do not need to write Python
 or WAAPI requests.

@@ -112,8 +112,8 @@ Omit every optional business field the user did not explicitly supply; defaults,
 
 - For an ordinary `audio.importTabDelimited` import, do not `cat` or otherwise read the caller's TSV; pass its absolute path through the typed continuation.
 - `SFX` is the built-in nonlocalized import token; never query language inventory for it.
-- Batch `mode` is `create`, `reimport`, or `replace`; omit unrequested source-control settings.
-- Bind the exact existing parent/target once. New objects declare parent handle, name, and semantic kind; existing objects declare their handle. Gateway constructs Wwise paths and type prefixes.
+- Batch `mode` is `create`, `reimport`, or `replace`. Keep explicit intent and let the Gateway resolve an omitted mode. Omit unrequested source-control settings.
+- Bind the exact existing parent/target once. New objects use a parent handle, name, and semantic kind. Existing objects use a target handle. Gateway constructs Wwise paths and type prefixes.
 - For new hierarchy, declare each requested container once as a structure-only descendant; children may use its planned handle.
 - Use `originals_subfolder` only when the user explicitly supplies it; never infer it.
 - `media_directory`/`audio_file` are opaque caller paths, never cwd-derived. `audio_file` requires supplied absolute path, no traversal/relocation.

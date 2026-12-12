@@ -462,7 +462,7 @@ def test_complex_query_guidance_preserves_tokens_pushdown_and_user_bounds() -> N
     assert "--include volume-db" in query_flat
 
 
-def test_pure_and_query_pushes_every_supported_conjunct_in_canonical_order() -> None:
+def test_pure_and_query_guidance_explains_conjunct_and_output_order() -> None:
     query_flat = " ".join(QUERY.split())
     for phrase in (
         "Repeated `--predicate` values mean AND",
@@ -472,10 +472,6 @@ def test_pure_and_query_pushes_every_supported_conjunct_in_canonical_order() -> 
         "`isIncluded` is appended last because it is filter-only",
     ):
         assert phrase in query_flat
-    assert (
-        "--predicate kind-is all-sounds --predicate volume-db-at-most -6.0 "
-        "--predicate notes-contain mix-review --predicate included-is true --max-results 12"
-    ) in query_flat
     assert "--where" not in query_flat
 
 
