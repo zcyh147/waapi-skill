@@ -20,8 +20,7 @@ from .authoring_layout_business import LAYOUT_MUTATION_URIS, validate_layout_cal
 from .console_project_operations import CLI_PROJECT_FILE_URIS, PROJECT_FILE_URIS
 from .canonical import canonical_json_bytes, canonical_sha256
 from .runtime_inspection_business_contracts import (
-    LOG_ADD_ITEM_URI, LOG_CLEAR_URI, LOG_GET_URI, runtime_log_observation_support,
-    PROFILER_ENABLE_DATA_URI,
+    LOG_ADD_ITEM_URI, LOG_CLEAR_URI, LOG_GET_URI, PROFILER_ENABLE_DATA_URI,
     PROFILER_GET_CURSOR_TIME_URI,
     PROFILER_MOVE_CURSOR_URI,
     PROFILER_SET_CURSOR_TIME_URI,
@@ -81,6 +80,7 @@ from . import (
 from . import (
     operation_blend_assignment,
     operation_conversion_plugin,
+    operation_log,
     operation_profiler,
     operation_soundengine,
     operation_transport,
@@ -1624,9 +1624,7 @@ def _public_call_verification_plan(
     if api == TRANSPORT_EXECUTE_ACTION_URI:
         return operation_transport.action_plan(common, args, strategy)
     if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI} and version in {"2023.1", "2024.1", "2025.1"}:
-        return {"kind": "log-channel-effect", **common, "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy, "channel": args.get("channel", "general"),
-            **({"message": args["message"], "severity": args.get("severity", "Message")} if api == LOG_ADD_ITEM_URI else {})}
+        return operation_log.channel_plan(common, api, args, strategy)
     if api == TRANSPORT_CREATE_URI:
         return operation_transport.creation_plan(common, args, strategy)
     if api == TRANSPORT_DESTROY_URI:
@@ -2080,28 +2078,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
                 metadata=metadata, call_args=call_args, request=request, read=read, verification=verification,
             )
         if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI}:
-            from .runtime_log_effects import channel_snapshot
-            host = read(GET_INFO_URI, {}, {})
-            if type(host.get("isCommandLine")) is not bool:
-                raise OperationContractError("INVALID_LOG_OBSERVATION", "Log verification requires the actual host kind.")
-            try:
-                before = channel_snapshot(read_call(LOG_GET_URI, {"channel": verification["channel"]}, {}), version=request.version)
-            except OperationContractError:
-                raise
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_LOG_OBSERVATION", "Log prestate did not match its pinned native schema.") from exc
-            if before["outcome"] != "complete":
-                raise OperationContractError("LOG_OBSERVATION_TOO_LARGE", "Log prestate exceeds the bounded complete-channel observation policy.", details=before)
-            verification["console"] = host["isCommandLine"]
-            verification['native_observation_support'] = runtime_log_observation_support(host)
-            if host['isCommandLine'] and verification['native_observation_support']['state'] == 'supported' and api == LOG_ADD_ITEM_URI:
-                from .runtime_inspection_business_contracts import CONSOLE_LOG_ADD_OBSERVER
-                verification['console_add_observer'] = dict(CONSOLE_LOG_ADD_OBSERVER)
-                warnings.append('Console add subscribes before one execution, waits at most 5 seconds for an exact matching addition event (64 events, 64 KiB per event), then unsubscribes. No exclusive writer or continuing contents proof.')
-            elif host['isCommandLine'] and verification['native_observation_support']['state'] != 'supported':
-                warnings.append('This Console build has no established log observation support; native acknowledgment does not prove an addition or removal (WG-80630, available from2025.1.4).')
-            metadata["log_channel_before"] = before
-            warnings.append("Log verification compares one bounded channel observation; concurrent identical messages cannot be attributed, and continuing channel state is unverified.")
+            operation_log.prepare(
+                api=api, request=request, metadata=metadata, read=read, read_call=read_call,
+                verification=verification, warnings=warnings,
+            )
         if blend_plan is not None:
             verification = blend_plan
         if api == SAVE_CAPTURE_URI:
@@ -2602,19 +2582,7 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 prepared=prepared, call_args=call_args, read_call=read_call, version=version,
             )
         if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI}:
-            from .runtime_log_effects import channel_snapshot, same_channel_contents
-            before = prepared.get("pre_state", {}).get("log_channel_before")
-            plan = prepared.get("verification_plan", {})
-            try:
-                current = channel_snapshot(read_call(LOG_GET_URI, {"channel": call_args.get("channel", "general")}, {}), version=version)
-            except OperationContractError:
-                raise
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_LOG_OBSERVATION", "Current log channel did not match its pinned native schema.") from exc
-            if current["outcome"] != "complete":
-                raise OperationContractError("LOG_OBSERVATION_TOO_LARGE", "Current log channel exceeds the complete observation policy.", details=current)
-            if not isinstance(before, Mapping) or not same_channel_contents(before, current) or plan.get("kind") != "log-channel-effect":
-                raise OperationContractError("STALE_LOG_CHANNEL", "Log channel changed after Preview; inspect and preview again before changing it.")
+            operation_log.guard(prepared=prepared, call_args=call_args, read_call=read_call, version=version)
         if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
             from .remote_transition import remote_connection_snapshot
             before = prepared.get("pre_state", {}).get("remote_connection_before")
@@ -3413,44 +3381,10 @@ def verify_prepared_operation(
                 success_status = "result_schema_checked"
                 verification_strength = "partial_remote_target_observation"
     elif kind == "log-channel-effect":
-        from .runtime_log_effects import channel_snapshot, compare_channel
-        uri, version = plan.get("uri"), plan.get("version")
-        before = (pre_state or {}).get("log_channel_before")
-        if uri not in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI} or version not in {"2023.1", "2024.1", "2025.1"} or not isinstance(before, Mapping) or before.get("outcome") != "complete" or type(plan.get("console")) is not bool:
-            raise OperationContractError("INVALID_PREVIEW", "Log effect verification lacks its bounded channel prestate and host.")
-        business_state_verified = False
-        verification_strength = "bounded_log_channel_observation"
-        check_result_schema(uri, version)
-        if all(item["passed"] for item in assertions) and plan['console'] and plan.get('native_observation_support', {}).get('state') == 'supported' and uri == LOG_ADD_ITEM_URI:
-            from .runtime_log_observer import event_observation
-            verification_strength = 'bounded_execute_time_log_event'
-            try:
-                observation = event_observation(execution_result, plan)
-            except (ValueError, SemanticValidationError):
-                check('Execute-time log event matches its pinned publish schema', False, {})
-                observation = {'outcome': 'malformed_event', 'effect_observed': False}
-            check('Execute-time log observer integrity and unsubscribe succeeded',
-                observation['outcome'] not in {'console_event_cleanup_failed', 'malformed_event',
-                    'overflow', 'invalid_event_ingress', 'console_event_mismatch'},
-                {'outcome': observation['outcome']})
-            readbacks.append({'kind': 'log-channel-observation', **observation})
-            business_state_verified = observation['effect_observed']
-            if not business_state_verified:
-                success_status = 'result_schema_checked'
-        elif all(item["passed"] for item in assertions):
-            try:
-                after = channel_snapshot(read_call(LOG_GET_URI, {"channel": plan["channel"]}, {}), version=version)
-            except OperationContractError:
-                raise
-            except (ValueError, SemanticValidationError) as exc:
-                check("Log channel readback matches its pinned schema", False, {"outcome": "malformed"})
-                readbacks.append({"kind": "log-channel-observation", "outcome": "malformed", "effect_observed": False})
-            else:
-                observation = compare_channel(plan, before, after)
-                readbacks.append({"kind": "log-channel-observation", **observation, "post_channel": after})
-                business_state_verified = observation["effect_observed"]
-                if not business_state_verified:
-                    success_status = "result_schema_checked"
+        success_status, verification_strength, business_state_verified = operation_log.verify(
+            plan=plan, pre_state=pre_state, execution_result=execution_result, read_call=read_call,
+            assertions=assertions, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == "profiler-user-cursor":
         success_status, verification_strength, business_state_verified = operation_profiler.verify_cursor(
             plan=plan, execution_result=execution_result, assertions=assertions, readbacks=readbacks,
@@ -3652,15 +3586,7 @@ def verify_prepared_operation(
     if kind == "transport-action-state":
         return operation_transport.action_outcome(outcome)
     if kind == "log-channel-effect":
-        observation = next((dict(row) for row in outcome.readbacks if row.get("kind") == "log-channel-observation"), {"outcome": "malformed_control_result"})
-        message = ("The requested log addition was delivered in one bounded execute-time event. Exclusive writer causation, individual entry identity and continuing channel contents are unverified."
-            if outcome.business_state_verified and plan['console'] and plan.get('uri') == LOG_ADD_ITEM_URI else
-            "The requested log effect was observed in one bounded channel comparison. Concurrent identical writers, individual entry identity and continuing channel state are unverified."
-            if outcome.business_state_verified else
-            "The log effect remains unverified; inspect the bounded channel observation. Missing or indistinguishable content does not prove the call never took effect. Do not replay the executed control.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            {"log_observation": observation, "unrelated_channels": "not requested by the compiled native call; not independently observed"})
+        return operation_log.channel_outcome(outcome, plan)
     if kind == "profiler-user-cursor":
         return operation_profiler.cursor_outcome(outcome)
     if kind == "remote-connection-state" and not outcome.business_state_verified:
