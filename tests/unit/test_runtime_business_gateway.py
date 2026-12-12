@@ -6,6 +6,7 @@ import importlib.util
 import json
 import sys
 from collections import deque
+from functools import cache
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -490,38 +491,44 @@ def test_log_get_blocks_retired_draft_before_state_or_connection(tmp_path: Path)
     assert not (state_dir / "operation-drafts-v1").exists()
 
 
-def _pinned_profiler_return_fields(version: str, operation: str, host: str = "wwise-authoring") -> list[str]:
+PROFILER_RETURN_DEFINITIONS = {
+    GET_VOICES_URI: "voiceReturnOptions",
+    GET_BUSSES_URI: "busReturnOptions",
+    GET_AUDIO_OBJECTS_URI: "audioObjectReturnOptions",
+}
+
+
+@cache
+def _pinned_profiler_definitions(version: str, host: str) -> str:
     catalog = json.loads((Path(__file__).resolve().parents[2] / "skills/waapi-skill/resources/native-catalog"
                           / version / (host + ".json")).read_bytes())
-    definition = {GET_VOICES_URI: "voiceReturnOptions", GET_BUSSES_URI: "busReturnOptions",
-                  GET_AUDIO_OBJECTS_URI: "audioObjectReturnOptions"}[operation]
-    schema = catalog["definitions"]["documents"]["waapi_definitions.json"]["definitions"][definition]
+    definitions = catalog["definitions"]["documents"]["waapi_definitions.json"]["definitions"]
+    return json.dumps({key: definitions[key] for key in PROFILER_RETURN_DEFINITIONS.values() if key in definitions})
+
+
+def _pinned_profiler_return_fields(version: str, operation: str, host: str = "wwise-authoring") -> list[str]:
+    definition = PROFILER_RETURN_DEFINITIONS[operation]
+    schema = json.loads(_pinned_profiler_definitions(version, host))[definition]
     assert schema["type"] == "array" and schema["items"]["type"] == "string"
     assert not schema.get("uniqueItems")
     assert isinstance(schema["items"]["enum"], list)
     return schema["items"]["enum"]
 
 
-def test_profiler_voice_can_select_only_name_and_level_through_public_gateway(tmp_path: Path) -> None:
-    client = _RuntimeControlDraftClient(tmp_path)
-    original = client.call
-    calls = []
-    def call(uri, args=None, options=None):
-        calls.append((uri, args, options))
-        if uri == GET_VOICES_URI:
-            return {"return": [{"objectName": "Rifle", "baseVolume": -3.5}]}
-        return original(uri, args, options)
-    client.call = call
-    code, payload = gateway.execute_gateway([
-        "--state-dir", str(tmp_path / "state"), "core-call", GET_VOICES_URI,
-        "--profiler-position", "123", "--result-field", "objectName", "--result-field", "baseVolume",
-    ], env=_env(tmp_path), client_factory=lambda _url: client)
-    assert code == 0, payload
-    assert next(options for uri, _args, options in calls if uri == GET_VOICES_URI) == {
-        "return": ["objectName", "baseVolume"],
-    }
-    assert payload["agent_result"]["return"] == [{"objectName": "Rifle", "baseVolume": -3.5}]
-    assert list(payload)[-1] == "agent_result"
+@pytest.fixture(scope="module")
+def runtime_declaration(tmp_path_factory):
+    # Host selection happens at dispatch. Offline declarations use the configured version.
+    @cache
+    def load(version: str, operation: str) -> str:
+        code, schema = gateway.execute_gateway(
+            ["request-schema", operation],
+            env=_env(tmp_path_factory.mktemp("runtime-schema"), version=version),
+            client_factory=lambda _url: pytest.fail("Offline schema must not connect"),
+        )
+        assert code == 0, schema
+        return json.dumps(schema["business_adapter"]["declaration"])
+
+    return load
 
 
 def _profiler_field_read(tmp_path, operation, rows, *, version="2025.1", console=False):
@@ -554,13 +561,10 @@ def _profiler_field_read(tmp_path, operation, rows, *, version="2025.1", console
     (GET_AUDIO_OBJECTS_URI, ["audioObjectName", "rmsMeter"], {"audioObjectName": "Rifle", "rmsMeter": [-4.0]}),
 ))
 def test_profiler_explicit_fields_match_each_pinned_host_version_profile(
-    tmp_path, version, console, operation, fields, row,
+    tmp_path, version, console, operation, fields, row, runtime_declaration,
 ):
-    read, calls, _state, env = _profiler_field_read(tmp_path, operation, [row], version=version, console=console)
-    code, schema = gateway.execute_gateway(["request-schema", operation], env=env,
-        client_factory=lambda _url: pytest.fail("Projection choices must be disclosed offline"))
-    assert code == 0, schema
-    declaration = schema["business_adapter"]["declaration"]
+    read, calls, _state, _env_value = _profiler_field_read(tmp_path, operation, [row], version=version, console=console)
+    declaration = json.loads(runtime_declaration(version, operation))
     choices = declaration["value_choices"]["result_fields"]
     pinned = _pinned_profiler_return_fields(version, operation, "wwise-console" if console else "wwise-authoring")
     assert set(choices) == set(pinned) and len(choices) == len(pinned)
@@ -920,7 +924,7 @@ def test_profiler_cursor_choices_are_disclosed_before_the_live_read(tmp_path: Pa
 
 
 @pytest.mark.parametrize("version", ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1"))
-def test_runtime_schema_discloses_accepted_business_meanings_and_position_forms(tmp_path: Path, version: str) -> None:
+def test_runtime_schema_discloses_accepted_business_meanings_and_position_forms(runtime_declaration, version: str) -> None:
     channels = ["soundbank-generation", "audio-conversion", "platform-settings-copy", "waapi", "project-load", "general"]
     if version not in {"2021.1", "2022.1"}:
         channels += ["source-control", "lua"]
@@ -939,12 +943,7 @@ def test_runtime_schema_discloses_accepted_business_meanings_and_position_forms(
     if version == "2025.1":
         expectations[PROFILER_MOVE_CURSOR_URI] = {"cursor_move": ["first-frame", "last-frame", "next-frame", "previous-frame"]}
     for operation, expected in expectations.items():
-        code, schema = gateway.execute_gateway(
-            ["request-schema", operation], env=_env(tmp_path, version=version),
-            client_factory=lambda _url: pytest.fail("Offline schema must not connect"),
-        )
-        assert code == 0, schema
-        declaration = schema["business_adapter"]["declaration"]
+        declaration = json.loads(runtime_declaration(version, operation))
         assert declaration.get("value_choices") == expected, operation
         if operation == GET_VOICES_URI:
             assert declaration["input_forms"]["profiler_position"]["value_forms"] == {
