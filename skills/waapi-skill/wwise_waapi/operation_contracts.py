@@ -87,3 +87,11 @@ def selection_guidance(
             for target, condition in choose_instead
         ),
     }
+
+
+def _mapping_sequence(value: Any, *, field: str) -> list[Mapping[str, Any]]:
+    if not isinstance(value, list):
+        raise OperationContractError("INVALID_ARGUMENT", f"{field} must be a JSON array.")
+    if not all(isinstance(item, Mapping) for item in value):
+        raise OperationContractError("INVALID_ARGUMENT", f"Every {field} item must be a JSON object.")
+    return [dict(item) for item in value]

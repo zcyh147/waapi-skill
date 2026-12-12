@@ -168,6 +168,10 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
         prepare,
         "object.create",
     )
+    assert "operation_object_set.prepare" in _public_operation_branch_calls(
+        prepare,
+        "object.set",
+    )
     assert "_prepare_audio_import" in _public_operation_branch_calls(
         prepare,
         "audio.import",
@@ -183,7 +187,12 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
         _function(tree, "_prepare_audio_import_tab_delimited")
     )
 
-    kinds = {"object-create-graph", "closed-audio-import", *LEGACY_PREPARED_PREVIEW_KIND_FIXTURES}
+    kinds = {
+        "object-create-graph",
+        "object-set-batch",
+        "closed-audio-import",
+        *LEGACY_PREPARED_PREVIEW_KIND_FIXTURES,
+    }
     kind_sites = {kind: [] for kind in kinds}
     for module_name, module in modules.items():
         for kind, sites in _dict_kind_sites(module, kinds).items():
@@ -194,6 +203,10 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
         "operation_object_create.prepare"
     }
     assert len(kind_sites["object-create-graph"]) == 2
+    assert {function for function, _line in kind_sites["object-set-batch"]} == {
+        "operation_object_set.prepare"
+    }
+    assert len(kind_sites["object-set-batch"]) == 2
     assert {
         function for function, _line in kind_sites["closed-audio-import"]
     } == {"operation_registry._prepare_closed_import_plan"}
