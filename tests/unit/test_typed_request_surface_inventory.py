@@ -24,6 +24,46 @@ from wwise_waapi.typed_requests import TypedRequestError, request_contract
 RESOURCE_ROOT = Path("skills/waapi-skill/resources/manifest")
 
 
+def test_public_change_schemas_offer_design_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Check offline continuations only, independently of live preparation and effect projection."""
+    from argparse import Namespace
+    from functools import cache
+
+    from wwise_waapi.gateway_operation_schema import describe_operation_schema
+    from wwise_waapi.gateway_request_schema import describe_request_schema
+    from wwise_waapi.operation_registry import list_operation_specs
+
+    # Each schema constructs fresh catalogs over the same immutable packaged profiles.
+    entries = cache(CapabilityCatalog()._entries_for_profile)
+    monkeypatch.setattr(CapabilityCatalog, "_entries_for_profile", staticmethod(entries))
+    env = {"WAAPI_SKILL_CONFIG_PATH": str(tmp_path / "config.json")}
+    surface = json.loads((RESOURCE_ROOT / "typed-request-surface.json").read_text(encoding="utf-8"))
+    named = [(spec.name, v) for spec in list_operation_specs() if spec.name != "waapi.call"
+             for v in spec.supported_versions]
+    reflected = [
+        (row["uri"], row["version"]) for row in surface["lanes"]
+        if row["item_type"] == "function" and (policy := row["execution_policy"])["executable"]
+        and policy["effect"] != "read" and "request-schema" in policy["gateway_commands"]
+    ]
+    for command, lanes in (("operation-schema", named), ("request-schema", reflected)):
+        assert lanes and len(lanes) == len(set(lanes))
+        for name, version in lanes:
+            args = Namespace(command=command, version=version, design=True, state_dir=None)
+            if command == "operation-schema":
+                args.operation = name
+                schema = describe_operation_schema(args, env=env)
+                continuation = schema["business_adapter"]["start"]["next_command"]
+            else:
+                args.api = name
+                schema = describe_request_schema(args, env=env)
+                continuation = schema["continuation"]
+            argv = continuation.get("gateway_argv") or continuation["gateway_argv_prefix"]
+            assert schema["ok"] and schema["version"] == version
+            assert argv[0] in {"draft-start", "typed-call", "typed-zero-call"} and argv[1] == name
+            assert "--design" in argv and "--apply" not in argv, (name, version)
+        print(f"{command} design entries: {len({name for name, _ in lanes})} names, {len(lanes)} lanes")
+
+
 def test_packaged_definition_graphs_are_exact_version_resources() -> None:
     expected_builds = {
         "2021.1": "2021.1.14.8108",
@@ -508,3 +548,37 @@ def test_owned_models_use_exact_authoring_definitions_and_closed_business_constr
         assert row['business_contract']['declaration']['subcommand'] == 'draft-declare-model-plan'
         assert row['request_semantics']['native_write_acceptance'] == 'pending_owned_native_observation'
     assert result['unresolved_references'] == []
+
+
+def test_design_review_accounts_for_expected_fields_read_by_verifiers() -> None:
+    """Flag new literal plan expectations for review. Never auto-publish an extra key."""
+    import ast
+    from wwise_waapi import design_preview
+
+    readers = {}
+    files = sorted(Path(design_preview.__file__).parent.glob("operation_*.py"))
+    for path in files:
+        source = path.read_text(encoding="utf-8")
+        if "expected_" not in source:
+            continue
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Subscript) and isinstance(node.ctx, ast.Load):
+                owner, key = node.value, node.slice
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+                  and node.func.attr == "get" and node.args):
+                owner, key = node.func.value, node.args[0]
+            else:
+                continue
+            if (isinstance(owner, ast.Name) and owner.id == "plan" and isinstance(key, ast.Constant)
+                    and isinstance(key.value, str) and key.value.startswith("expected_")):
+                readers.setdefault(key.value, path.name)
+    assert {"expected_minimum", "expected_maximum", "expected_linked"} <= readers.keys()
+    allowed = design_preview._EXPECTED.union(*design_preview._PLAN_FIELDS.values())
+    # Native runtime identifiers, remote target details, full layout documents and
+    # the complete Switch roster are not suitable for inclusion as scalar effects.
+    withheld = {"expected_game_object_id", "expected_target", "expected_layout", "expected_assignments"}
+    assert allowed.isdisjoint(withheld)
+    unreviewed = {key: file for key, file in readers.items() if key not in allowed | withheld}
+    print(f"Design review: {len(files)} operation modules, {len(readers)} literal expected_* keys, "
+          f"{len(readers.keys() & allowed)} projected, {len(readers.keys() & withheld)} withheld")
+    assert not unreviewed, unreviewed

@@ -33,15 +33,27 @@ def prepare_control_surface(*, request, arguments, metadata, roles, read, warnin
         warnings.append("Control Surface verification checks stored identity, group role and requested fields. Hardware assignment encoding, hardware operation and reserved-group automatic creation are not verified.")
 
 
+WORK_UNIT_WARNING = (
+    "Creating a Work Unit clears undo/redo history and the clipboard and saves a corresponding "
+    "WWU file in the active project. Verification checks object identity and requested fields; "
+    "history, clipboard contents and saved WWU bytes remain unobserved."
+)
+
+
+def saved_constructor_boundaries(metadata):
+    single = metadata.get("saved_object_constructors")
+    return ([single] if single else []) + metadata.get("saved_object_constructor_batches", [])
+
+
 def apply_saved_boundaries(*, metadata, verification, compound_child, warnings) -> None:
-    saved_boundaries = ([metadata["saved_object_constructors"]] if metadata.get("saved_object_constructors") else []) + metadata.get("saved_object_constructor_batches", [])
+    saved_boundaries = saved_constructor_boundaries(metadata)
     if saved_boundaries:
         from .saved_object_construction import verification_scope
         verification["verification_scope"] = verification_scope(saved_boundaries)
     if compound_child and any(boundary["workunit_effects"] for boundary in saved_boundaries):
         raise OperationContractError("WORKUNIT_UNDO_GROUP_UNSUPPORTED", "Work Unit creation clears history and cannot be composed inside an undo group; use a standalone immutable Preview.")
     if any(boundary["workunit_effects"] for boundary in saved_boundaries):
-        warnings.append("Creating a Work Unit clears undo/redo history and the clipboard and saves a corresponding WWU file in the active project. Verification checks object identity and requested fields; history, clipboard contents and saved WWU bytes remain unobserved.")
+        warnings.append(WORK_UNIT_WARNING)
     if any(proof["object_type"] == "SearchCriteria" for boundary in saved_boundaries for proof in boundary["sources"]):
         warnings.append("Saved Query criteria use source-owned SearchOperationID names. Verification checks returned GUID/class/parent and requested fields; SearchOperationID and Query matches are not independently observed.")
 

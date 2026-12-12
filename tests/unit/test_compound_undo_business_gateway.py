@@ -5729,6 +5729,11 @@ def test_design_undo_group_shows_child_effects_without_child_authority(tmp_path:
     submit("draft-declare-undo-plan", *binding, "--expected-revision", "1",
            "--display-name", "Weather", "--child-draft", child[0], child[1])
     result = submit("draft-check", *binding, "--expected-revision", "2")
-    assert result["design_preview"]["children"][0]["expected"]["expected_name"] == "Rain"
+    child_view, = result["design_preview"]["children"]
+    assert child_view["expected"]["expected_name"] == "Rain"
+    assert child_view["targets"] == reviewed["design_preview"]["targets"]
+    assert child_view["targets"][0]["name"] == "OldName"
+    assert child_view["targets"][0]["path"] == client.source["path"]
+    assert submit("draft-inspect", *binding)["design_preview"] == result["design_preview"]
     assert "next_command" not in result
     assert all(secret not in json.dumps(result) for secret in (owner[1], child[1]))

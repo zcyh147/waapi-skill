@@ -1833,3 +1833,71 @@ def test_reviewed_rename_drift_never_retargets_or_upgrades_policy(tmp_path):
     submit("config-set", "--project-modification-policy", "ask_before_changes")
     assert submit(*checked["next_command"]["gateway_argv"])["state"] == "awaiting_confirmation"
     assert all(uri != "ak.wwise.core.object.setName" for uri, *_ in client.calls)
+
+
+def test_design_graph_bounds_lists_and_rejects_private_evidence():
+    from wwise_waapi.design_preview import design_preview, validate_design_preview
+
+    owner = {
+        "request_path": "$.objects[0]", "target_id": OBJECT_GUID, "existing_target": True,
+        "canonical_type": "ActorMixer", "list_mode": "replaceAll",
+        "list_snapshots": [{"list": "Effects"}, {"list": "RTPC"}],
+        "properties": [{"name": "Mute", "value": False}, {"name": "Volume", "value": 0},
+                       {"name": "Path", "value": "private-directory"},
+                       {"name": "UseAux", "value": True, "derived": True, "already_satisfied": True}],
+        "references": [{"name": "Attenuation", "target_id": None},
+                       {"name": "OutputBus", "target_id": PARENT_GUID, "condition_guard": True},
+                       {"name": "ControlInput", "target_request_path": "node1", "target_result_handle": "private-handle"}],
+        "class_metadata": {"secret": "private-metadata"},
+    }
+    members = [{"request_path": f"node{i}", "parent_request_path": "$.objects[0]",
+                "collection": "RTPC", "requested_name": f"Input {i}",
+                "notes_supplied": True, "requested_notes": "雨" * 512,
+                "properties": [{"name": "Label", "value": "雪" * 512}]} for i in range(1, 12)]
+    prepared = {"pre_state": {}, "resolved_roles": {}, "verification_plan": {
+        "kind": "object-set-batch", "nodes": [owner, *members], "on_name_conflict": "fail",
+    }}
+    review = design_preview("object.set", prepared)
+    validate_design_preview(review)
+    expected = review["expected"]
+    assert expected["node_count"] == 12
+    assert 2 <= len(expected["nodes"]) < 8
+    assert len(json.dumps(expected["nodes"], ensure_ascii=False, separators=(",", ":")).encode()) <= 16 * 1024
+    assert any("node_count" in text for text in review["limitations"])
+    assert "private-" not in json.dumps(review)
+    first = expected["nodes"][0]
+    assert first["lists"] == [{"name": "Effects", "requested_count": 0},
+                              {"name": "RTPC", "requested_count": 11}]
+    assert first["properties"] == [{"name": "Mute", "value": False}, {"name": "Volume", "value": 0}]
+    assert first["references"] == [{"name": "Attenuation", "target_id": None},
+                                   {"name": "ControlInput", "target_index": 1}]
+    first["references"][1]["target_result_handle"] = "private-handle"
+    with pytest.raises(ValueError):
+        validate_design_preview(review)
+
+
+def test_design_graph_preserves_work_unit_warning_and_legacy_undo_receipts():
+    from wwise_waapi.design_preview import design_preview, validate_design_preview
+
+    prepared = {
+        "operation": "object.create", "resolved_roles": {},
+        "pre_state": {"saved_object_constructors": {"workunit_effects": ["undo_redo_history_cleared"]}},
+        "verification_plan": {"kind": "object-create-graph", "on_name_conflict": "merge",
+                              "nodes": [{"request_path": "$", "canonical_type": "WorkUnit",
+                                         "requested_name": "Weather"}]},
+    }
+    review = design_preview("object.create", prepared)
+    assert any("clipboard" in text and "WWU" in text for text in review["limitations"])
+    validate_design_preview(review)
+    # Simulate an ordinary child rather than a Work Unit, which cannot be grouped.
+    prepared["pre_state"] = {}
+    prepared["verification_plan"]["nodes"][0]["canonical_type"] = "Folder"
+    group = design_preview("waapi.undoGroup", {
+        "pre_state": {}, "resolved_roles": {}, "verification_plan": {
+            "kind": "undo-group-result-schemas", "execution_plan": {"calls": [{"prepared_operation": prepared}]},
+        },
+    })
+    assert group["children"][0]["expected"]["nodes"][0]["requested_name"] == "Weather"
+    validate_design_preview(group)
+    group["children"] = [{"operation": "object.create", "expected": {"kind": "object-create-graph"}}]
+    validate_design_preview(group)

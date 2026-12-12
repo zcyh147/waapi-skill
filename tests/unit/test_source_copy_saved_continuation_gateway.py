@@ -1307,6 +1307,10 @@ def test_design_copy_stops_before_baseline_save(tmp_path):
     submit('draft-declare-object-change', *owner, '--expected-revision', '3',
            '--name-conflict', 'fail', '--verify-saved-source')
     checked = submit('draft-check', *owner, '--expected-revision', '4')
+    effect = checked['design_preview']['expected']
+    assert effect['source_id'] == SOURCE and effect['expected_parent_id'] == DEST
+    assert effect['expected_parent_path'] == task.objects[DEST]['path']
+    assert effect['on_name_conflict'] == 'fail'
     assert 'saving all pending project changes' in ' '.join(checked['design_preview']['limitations'])
     assert 'next_command' not in checked
     assert 'continue-source-copy-proof' not in json.dumps(checked)

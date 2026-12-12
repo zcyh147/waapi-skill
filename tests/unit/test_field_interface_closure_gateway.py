@@ -127,8 +127,8 @@ class FieldTask:
 class CreateTask(FieldTask):
     """Read-only Wwise boundary for public create declarations and previews."""
 
-    def __init__(self, path: Path, version: str, operation: str = "object.create") -> None:
-        super().__init__(path, version, operation)
+    def __init__(self, path: Path, version: str, operation: str = "object.create", *, design: bool = False) -> None:
+        super().__init__(path, version, operation, design=design)
         parent_path = r"\Events\Default Work Unit\Owned"
         self.objects = {
             FIRST: {"id": FIRST, "name": "Owned", "type": "Folder", "classId": 1,
@@ -194,6 +194,75 @@ class CreateTask(FieldTask):
             "ak.wwise.core.object.getPropertyInfo",
         } for uri, _, _ in self.calls)
         return shown["artifact"]
+
+
+def _checked_field_design(task: FieldTask) -> dict[str, Any]:
+    code, checked = task.step("draft-check")
+    assert code == 0, checked
+    code, inspected = task.run("draft-inspect", task.draft, "--task-authority", task.authority)
+    assert code == 0, inspected
+    for receipt in (checked, inspected):
+        assert receipt["status"] == "design_preview"
+        assert receipt["executed"] is False and receipt["change_requested"] is False
+        assert receipt["agent_result"] == receipt["design_preview"] == checked["design_preview"]
+        encoded = json.dumps(receipt)
+        for forbidden in (task.authority, "next_command", "transaction_id", "confirmation_token", "policy_authorized"):
+            assert forbidden not in encoded
+    assert not any(uri.endswith(("object.create", "object.set", "object.setLinked")) for uri, _, _ in task.calls)
+    return checked["design_preview"]["expected"]
+
+
+def test_create_design_shows_nested_event_and_notes(tmp_path: Path) -> None:
+    task = CreateTask(tmp_path, "2025.1", design=True)
+    parent = task.bind(FIRST)
+    folder, event = task.discover_kind("Folder"), task.discover_kind("Event")
+    code, configured = task.step("draft-business-configure", "--name-conflict", "rename",
+                                 "--add-to-source-control")
+    assert code == 0, configured
+    code, root = task.step(
+        "draft-declare-new", "--declaration-id", "weather", "--parent-handle", parent,
+        "--name", "Weather", "--kind", folder,
+    )
+    assert code == 0, root
+    code, child = task.step(
+        "draft-declare-new", "--declaration-id", "rain",
+        "--parent-handle", root["draft"]["declared_object"]["result_handle"],
+        "--name", "Play_Rain", "--kind", event, "--field", "notes", "Start rain",
+    )
+    assert code == 0, child
+
+    expected = _checked_field_design(task)
+    assert expected["on_name_conflict"] == "rename"
+    assert expected["auto_add_to_source_control"] is True
+    folder_node, event_node = expected["nodes"]
+    assert (folder_node["requested_name"], folder_node["canonical_type"]) == ("Weather", "Folder")
+    assert "parent_index" not in folder_node
+    assert event_node["parent_index"] == 0
+    assert (event_node["requested_name"], event_node["canonical_type"]) == ("Play_Rain", "Event")
+    assert event_node["requested_notes"] == "Start rain"
+
+
+def test_set_design_shows_action_property_and_reference(tmp_path: Path) -> None:
+    task = FieldTask(tmp_path, "2025.1", "object.set", design=True)
+    task.metadata["Target"] = {"name": "Target", "type": "Reference", "display": {"name": "Target object"}}
+    task.objects[FIRST].update({"@FadeTime": 0.0, "@Target": None})
+    task.set_object_type(SECOND, "Sound", 2)
+    task.objects[SECOND].update(name="Rain", path=r"\Actor-Mixer Hierarchy\Default Work Unit\Rain")
+    action, sound = task.bind(FIRST), task.bind(SECOND)
+    target = task.discover(action, "Target object")
+    code, declared = task.step(
+        "draft-declare-existing", "--declaration-id", "play", "--object-handle", action,
+        "--field", "fade_time_ms", "250", "--field-value", target, sound,
+    )
+    assert code == 0, declared
+
+    expected = _checked_field_design(task)
+    assert expected["on_name_conflict"] == "fail"
+    node, = expected["nodes"]
+    assert node["target_id"] == FIRST
+    assert node["canonical_type"] == "Action"
+    assert node["properties"] == [{"name": "FadeTime", "value": 0.25}]
+    assert node["references"] == [{"name": "Target", "target_id": SECOND}]
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -666,25 +735,12 @@ def _declared_unlink(tmp_path: Path, *, design: bool):
 
 def test_unlink_design_identifies_field_and_platform_without_authorizing_a_write(tmp_path: Path):
     task, platform = _declared_unlink(tmp_path, design=True)
-    code, checked = task.step("draft-check")
-    assert code == 0, checked
-    assert checked["status"] == "design_preview"
-    assert checked["executed"] is False and checked["change_requested"] is False
-    assert checked["agent_result"] == checked["design_preview"]
-    expected = checked["design_preview"]["expected"]
+    expected = _checked_field_design(task)
     assert expected["object_id"] == FIRST
     assert expected["platform"] == platform
     assert expected["property"] == "FadeTime"
     assert expected["expected_linked"] is False
-    code, inspected = task.run("draft-inspect", task.draft, "--task-authority", task.authority)
-    assert code == 0, inspected
-    assert inspected["design_preview"] == checked["design_preview"]
-    for receipt in (checked, inspected):
-        encoded = json.dumps(receipt)
-        for forbidden in (task.authority, "next_command", "transaction_id", "confirmation_token", "policy_authorized"):
-            assert forbidden not in encoded
     assert task.linked is True
-    assert not any(uri.endswith("object.setLinked") for uri, _, _ in task.calls)
 
 
 def test_unlink_dispatches_once_and_verifies_the_selected_platform(tmp_path):
