@@ -6402,11 +6402,6 @@ def test_successful_mutation_with_journal_failure_keeps_execution_and_cleanup_fa
         assert details["dispatch_result"]["result"] == {"transport": transport_id}
         raise OSError("disk full after WAAPI success")
 
-    monkeypatch.setattr(
-        waapi_gateway.TransactionStore,
-        "mark_executed_unverified",
-        fail_after_waapi_success,
-    )
     execute_client = FakeClient(
         {
             "ak.wwise.core.getInfo": [live_info(year=2025)],
@@ -6415,13 +6410,20 @@ def test_successful_mutation_with_journal_failure_keeps_execution_and_cleanup_fa
         }
     )
 
-    execute_exit, execute_payload = execute(
-        ["execute", transaction["transaction_id"]],
-        tmp_path=tmp_path,
-        state_dir=state_dir,
-        version="2025.1",
-        client=execute_client,
-    )
+    tx_id = transaction["transaction_id"]
+    with monkeypatch.context() as failure:
+        failure.setattr(
+            waapi_gateway.TransactionStore,
+            "mark_executed_unverified",
+            fail_after_waapi_success,
+        )
+        execute_exit, execute_payload = execute(
+            ["execute", tx_id],
+            tmp_path=tmp_path,
+            state_dir=state_dir,
+            version="2025.1",
+            client=execute_client,
+        )
 
     assert execute_exit == 2
     assert execute_payload["ok"] is False
@@ -6447,9 +6449,28 @@ def test_successful_mutation_with_journal_failure_keeps_execution_and_cleanup_fa
     assert [call[0] for call in execute_client.calls].count(
         "ak.wwise.core.transport.create"
     ) == 1
-    assert TransactionStore(state_dir).load(transaction["transaction_id"]).state is (
-        TransactionState.EXECUTING
-    )
+    assert TransactionStore(state_dir).load(tx_id).state is TransactionState.EXECUTING
+
+    # Storage is writable again. A fresh command only has the durable journal.
+    def resume(command: str) -> dict[str, Any]:
+        client = FakeClient({
+            "ak.wwise.core.getInfo": [live_info(year=2025)],
+            "ak.wwise.core.getProjectInfo": [project()],
+        })
+        code, result = execute(
+            [command, tx_id], tmp_path=tmp_path, state_dir=state_dir,
+            version="2025.1", client=client,
+        )
+        assert code == 2, result
+        assert not any(uri.startswith("ak.wwise.core.transport.") for uri, *_ in client.calls)
+        assert TransactionStore(state_dir).load(tx_id).state is TransactionState.INDETERMINATE
+        return result
+
+    recovered = resume("verify")
+    assert recovered["status"] == "indeterminate"
+    assert recovered["automatic_retry"] is False
+    assert "next_command" not in recovered
+    assert resume("execute")["error_code"] == "InvalidTransition"
 
 
 def test_transaction_readback_rejects_an_unreviewed_uri_before_dispatch(tmp_path: Path) -> None:

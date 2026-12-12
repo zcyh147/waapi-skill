@@ -20,7 +20,7 @@ SECOND = "{22222222-2222-2222-2222-222222222222}"
 
 
 class FieldTask:
-    def __init__(self, path: Path, version: str, operation: str) -> None:
+    def __init__(self, path: Path, version: str, operation: str, *, design: bool = False) -> None:
         self.path, self.version = path, version
         self.calls: list[tuple[str, Any, Any]] = []
         self.metadata = {
@@ -44,7 +44,12 @@ class FieldTask:
         self.project_file = path / "project" / "Fixture.wproj"
         self.project_file.parent.mkdir()
         self.project_file.write_text("<Project />")
-        code, payload = self.run("draft-start", operation)
+        if design:
+            code, schema = self.run("operation-schema", operation, "--design")
+            assert code == 0, schema
+            code, payload = self.run(*schema["business_adapter"]["start"]["next_command"]["gateway_argv"])
+        else:
+            code, payload = self.run("draft-start", operation)
         assert code == 0, payload
         self.draft = payload["draft"]["draft_id"]
         self.authority = payload["task_authority"]
@@ -627,7 +632,7 @@ def test_fixed_action_duration_is_rejected_on_an_unrelated_object(tmp_path: Path
     assert record.composition["business_session"]["declarations"] == []
 
 
-def test_unlink_dispatches_once_and_verifies_the_selected_platform(tmp_path):
+def _declared_unlink(tmp_path: Path, *, design: bool):
     platform = "{33333333-3333-3333-3333-333333333333}"
     scope = {"object": FIRST, "property": "FadeTime", "platform": platform}
 
@@ -646,7 +651,7 @@ def test_unlink_dispatches_once_and_verifies_the_selected_platform(tmp_path):
                 return {}
             return super().call(uri, args, options)
 
-    task = LinkTask(tmp_path, "2025.1", "object.setLinked")
+    task = LinkTask(tmp_path, "2025.1", "object.setLinked", design=design)
     task.metadata["FadeTime"]["supports"] = {"unlink": True, "rtpc": "None", "randomizer": False}
     target = task.bind(FIRST)
     code, discovery = task.step("draft-discover-fields", "--object-handle", target,
@@ -656,6 +661,34 @@ def test_unlink_dispatches_once_and_verifies_the_selected_platform(tmp_path):
     code, declared = task.step("draft-declare-field-change", "--object-handle", target,
                                "--field-handle", field, "--link-state", "unlinked")
     assert code == 0, declared
+    return task, platform
+
+
+def test_unlink_design_identifies_field_and_platform_without_authorizing_a_write(tmp_path: Path):
+    task, platform = _declared_unlink(tmp_path, design=True)
+    code, checked = task.step("draft-check")
+    assert code == 0, checked
+    assert checked["status"] == "design_preview"
+    assert checked["executed"] is False and checked["change_requested"] is False
+    assert checked["agent_result"] == checked["design_preview"]
+    expected = checked["design_preview"]["expected"]
+    assert expected["object_id"] == FIRST
+    assert expected["platform"] == platform
+    assert expected["property"] == "FadeTime"
+    assert expected["expected_linked"] is False
+    code, inspected = task.run("draft-inspect", task.draft, "--task-authority", task.authority)
+    assert code == 0, inspected
+    assert inspected["design_preview"] == checked["design_preview"]
+    for receipt in (checked, inspected):
+        encoded = json.dumps(receipt)
+        for forbidden in (task.authority, "next_command", "transaction_id", "confirmation_token", "policy_authorized"):
+            assert forbidden not in encoded
+    assert task.linked is True
+    assert not any(uri.endswith("object.setLinked") for uri, _, _ in task.calls)
+
+
+def test_unlink_dispatches_once_and_verifies_the_selected_platform(tmp_path):
+    task, _ = _declared_unlink(tmp_path, design=False)
     code, checked = task.step("draft-check")
     assert code == 0, checked
     code, preview = task.step("preview-from-draft")

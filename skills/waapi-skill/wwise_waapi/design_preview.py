@@ -16,8 +16,13 @@ _EXPECTED = {
     "field", "platform", "expected_target_id", "expected_clear", "expected_count", "expected_type", "expected_path",
     "expected_reference", "expected_platform", "object_id", "expected_minimum", "expected_maximum",
 }
+_LINK_EXPECTED = _EXPECTED | {"property", "expected_linked"}
 _MAX_TARGETS = 8
 _MAX_TEXT = 512
+
+
+def _expected_keys(operation: str) -> set[str]:
+    return _LINK_EXPECTED if operation == "object.setLinked" else _EXPECTED
 
 
 def _fields(row: Mapping[str, Any], allowed: set[str]) -> dict[str, Any]:
@@ -40,10 +45,11 @@ def design_preview(operation: str, prepared: Mapping[str, Any]) -> dict[str, Any
         for role in list(roles)[:_MAX_TARGETS] if isinstance(before.get(role), Mapping)
     ]
     plan = prepared["verification_plan"]
-    expected = _fields(plan, _EXPECTED)
+    allowed = _expected_keys(operation)
+    expected = _fields(plan, allowed)
     limitations = ["Proposed effects only. No execution or verification has occurred."]
     if len(roles) > len(targets) or any(
-        key in _EXPECTED and key not in expected for key in plan
+        key in allowed and key not in expected for key in plan
     ):
         limitations.append("Only bounded target and effect details are shown.")
     if "voice_source_staging" in before:
@@ -68,7 +74,7 @@ def design_preview(operation: str, prepared: Mapping[str, Any]) -> dict[str, Any
             if child is not None:
                 children.append({
                     "operation": child["operation"],
-                    "expected": _fields(child["verification_plan"], _EXPECTED),
+                    "expected": _fields(child["verification_plan"], _expected_keys(child["operation"])),
                 })
         if len(calls) > len(children):
             limitations.append("Additional child effects are outside this summary.")
@@ -92,7 +98,7 @@ def validate_design_preview(review: Any) -> None:
             isinstance(row, dict) and set(row) == {"operation", "expected"}
             and isinstance(row["operation"], str)
             and isinstance(row["expected"], dict)
-            and row["expected"] == _fields(row["expected"], _EXPECTED)
+            and row["expected"] == _fields(row["expected"], _expected_keys(row["operation"]))
             for row in review["children"]
         )
         and isinstance(review["operation"], str)
@@ -101,7 +107,7 @@ def validate_design_preview(review: Any) -> None:
         and len(review["targets"]) <= _MAX_TARGETS
         and all(isinstance(row, dict) and row == _fields(row, _TARGET) for row in review["targets"])
         and isinstance(review["expected"], dict)
-        and review["expected"] == _fields(review["expected"], _EXPECTED)
+        and review["expected"] == _fields(review["expected"], _expected_keys(review["operation"]))
         and isinstance(review["limitations"], list)
         and all(isinstance(text, str) for text in review["limitations"])
     ):
