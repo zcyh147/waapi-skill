@@ -224,12 +224,12 @@ from wwise_waapi.authorization import (  # noqa: E402  # pyright: ignore[reportM
     AUTHORIZATION_MODE_POLICY,
 )
 from wwise_waapi.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    PROJECT_MODIFICATION_POLICIES,
     ResolvedSkillConfig,
     SkillConfig,
     load_effective_skill_config,
     resolve_external_config_path,
 )
+from wwise_waapi.session_context import build_session_context  # noqa: E402
 from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     SUBSCRIPTION_CLEANUP_DETAILS_KEY,
     SUBSCRIPTION_CLEANUP_FAILED,
@@ -614,7 +614,7 @@ ENV_HOST = "WWISE_WAAPI_HOST"
 ENV_PORT = "WWISE_WAAPI_PORT"
 ENV_VERSION = "WWISE_VERSION"
 ENV_EVIDENCE_DIR = "WWISE_EVIDENCE_DIR"
-OFFLINE_COMMANDS = frozenset(
+OFFLINE_CATALOG_COMMANDS = frozenset(
     {
         "capabilities",
         "describe",
@@ -626,6 +626,10 @@ OFFLINE_COMMANDS = frozenset(
         "topic-schema",
         "query-schema",
         "object-types",
+    }
+)
+OFFLINE_COMMANDS = OFFLINE_CATALOG_COMMANDS | frozenset(
+    {
         "config-show",
         "config-set",
         "draft-start",
@@ -654,8 +658,6 @@ GATEWAY_RESULT_CONTRACT = "waapi-skill.gateway-result/v1"
 AUTHORING_HOST_REQUIRED_URIS = MODEL_OPERATIONS | LAYOUT_MUTATION_URIS | LAYOUT_READ_URIS | AUTHORING_UI_COMMAND_URIS | AUTHORING_UI_OBSERVATION_TOPICS | AUTHORING_CORE_URIS | {"ak.wwise.ui.getSelectedFiles"}
 TOPIC_STREAM_RECORD_CONTRACT = "waapi-skill.topic-stream/v1"
 GATEWAY_CONFIG_CONTRACT = "waapi-skill.config/v2"
-GATEWAY_SESSION_CONTEXT_CONTRACT = "waapi-skill.session-context/v2"
-GATEWAY_SESSION_INTRODUCTION_CONTRACT = "waapi-skill.session-introduction/v2"
 GATEWAY_DEADLINE_PROVENANCE = "waapi-skill.gateway-deadline/v1"
 GATEWAY_RESULT_CEILING_PROVENANCE = "waapi-skill.gateway-live-result-json-ceiling/v1"
 MAX_METADATA_PLATFORM_NAME_CHARS = 256
@@ -3716,11 +3718,7 @@ def _execute_gateway_unconstrained(
     cleanup_failure: BaseException | None = None
     post_result_cleanup_failed = False
     try:
-        if args.version is not None and args.command not in {
-            "capabilities", "describe", "operations", "operation-schema",
-            "request-schema", "request-map-container", "request-array-item",
-            "topic-schema", "query-schema", "object-types",
-        }:
+        if args.version is not None and args.command not in OFFLINE_CATALOG_COMMANDS:
             raise GatewayInputError(
                 "--version is only available for offline catalog/schema browsing; "
                 "use config-set --wwise-version for operations."
@@ -6080,7 +6078,7 @@ def _compile_query_business_projection(args: argparse.Namespace, *, version: str
         bindings.append((kind, native or output, output))
 
     try:
-        requests = [parse_related_request(version, list(values), "--include-related") for values in related]
+        requests = [parse_related_request(version, list(values), "--include-related", root=True) for values in related]
         requests.extend(parse_related_request(version, list(values), option)
             for option, occurrences in related_custom for values in occurrences)
         from wwise_waapi.object_query_related import related_sequence_specs
@@ -6096,7 +6094,7 @@ def _compile_query_business_projection(args: argparse.Namespace, *, version: str
             raise ValueError("query-object related declarations must be unique")
         args.query_related_requests = tuple(requests)
         args.query_related_version = version
-        args.query_related_has_lists = any(kind in {"list", "sequence", "context"} for request in requests for kind, _ in request["hops"])
+        args.query_related_has_lists = any(kind in {"list", "sequence", "context", "guid"} for request in requests for kind, _ in request["hops"])
         args.query_related_preparation_required = any(request["option"] != "--include-related" or
             any(kind != "relation" for kind, _ in request["hops"]) for request in requests)
         if not args.query_related_has_lists:
@@ -10704,6 +10702,8 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             "command": args.command,
             "offline": True,
         }
+        if request_version is not None:
+            payload["version"] = request_version
         if normal_composer and request_version is not None:
             payload["composer"] = operation_composer_input_contract(
                 spec.name,
@@ -10934,142 +10934,24 @@ def attach_gateway_session_context(
     return result
 
 
-def gateway_one_time_introduction(
-    *,
-    endpoint_url: str | None,
-    adapter_version: str | None,
-    project_modification_policy: str | None,
-) -> dict[str, Any]:
-    """Describe the atomic, natural first reply without fixing its wording."""
-
-    return {
-        "contract": GATEWAY_SESSION_INTRODUCTION_CONTRACT,
-        "emit_condition": "visible_conversation_intro_absent",
-        "emit_timing": "first_agent_message_after_gateway_result",
-        "atomic": True,
-        "style": "natural_prose_in_user_language",
-        "facts": {
-            "skill_name": "waapi-skill",
-            "endpoint_url": endpoint_url,
-            "adapter_version": adapter_version,
-            "project_modification_policy": project_modification_policy,
-            "available_project_modification_policies": list(
-                PROJECT_MODIFICATION_POLICIES
-            ),
-        },
-        "machine_readable_result_policy": "separate_progress_message",
-    }
-
-
 def build_gateway_session_context(
     *,
     args: argparse.Namespace,
     env: Mapping[str, str],
     payload: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Resolve the user-facing address, adapter version, and mutation policy."""
+    """Read the selected configuration and project the Gateway result."""
 
-    base: dict[str, Any] = {
-        "contract": GATEWAY_SESSION_CONTEXT_CONTRACT,
-        "available": False,
-        "endpoint": {"host": None, "port": None, "url": None},
-        "adapter_version": None,
-        "adapter_version_source": "unavailable",
-        "project_modification_policy": None,
-        "available_project_modification_policies": list(PROJECT_MODIFICATION_POLICIES),
-        "one_time_introduction": gateway_one_time_introduction(
-            endpoint_url=None,
-            adapter_version=None,
-            project_modification_policy=None,
-        ),
-    }
     try:
-        config = load_gateway_config(env).config
-        effective = config.as_dict()
+        config = load_gateway_config(env).config.as_dict()
     except GatewayInputError:
-        return base
-
-    payload_endpoint = payload.get("endpoint")
-    host: str | None = None
-    port: int | None = None
-    url: str | None = None
-    if isinstance(payload_endpoint, Mapping):
-        candidate_host = payload_endpoint.get("host")
-        candidate_port = payload_endpoint.get("port")
-        candidate_url = payload_endpoint.get("url")
-        if isinstance(candidate_host, str) and candidate_host:
-            host = candidate_host
-        if isinstance(candidate_port, int) and not isinstance(candidate_port, bool):
-            port = candidate_port
-        if isinstance(candidate_url, str) and candidate_url:
-            url = candidate_url
-
-    if host is None:
-        raw_host = effective["waapi_host"] or DEFAULT_HOST
-        try:
-            host = SkillConfig(SKILL_ROOT, waapi_host=str(raw_host)).as_dict()["waapi_host"]
-        except ValueError:
-            host = None
-    if port is None:
-        raw_port: Any = effective["waapi_port"]
-        if raw_port is None:
-            raw_port = effective["waapi_port"]
-        try:
-            candidate_port = int(raw_port) if raw_port is not None else None
-        except (TypeError, ValueError):
-            candidate_port = None
-        if candidate_port is not None and 1 <= candidate_port <= 65535:
-            port = candidate_port
-    if url is None and host is not None and port is not None:
-        url = f"ws://{host}:{port}/waapi"
-
-    detected_version = payload.get("detected_version")
-    configured_version = args.version or effective["wwise_version"]
-    payload_versions = payload.get("versions")
-    command_version = (
-        str(payload_versions[0])
-        if isinstance(payload_versions, Sequence)
-        and not isinstance(payload_versions, (str, bytes, bytearray))
-        and len(payload_versions) == 1
-        and payload_versions[0] in SUPPORTED_WWISE_VERSION_KEYS
-        else None
+        config = None
+    return build_session_context(
+        payload,
+        config=config,
+        catalog_result=args.command in OFFLINE_CATALOG_COMMANDS and payload.get("ok") is True,
+        catalog_override=args.version,
     )
-    if detected_version in SUPPORTED_WWISE_VERSION_KEYS:
-        adapter_version = str(detected_version)
-        adapter_version_source = "live_detection"
-    elif configured_version in SUPPORTED_WWISE_VERSION_KEYS:
-        adapter_version = str(configured_version)
-        adapter_version_source = "configured"
-    elif command_version is not None:
-        adapter_version = command_version
-        adapter_version_source = "command_resolution"
-    else:
-        adapter_version = None
-        adapter_version_source = "unavailable"
-
-    policy = effective["project_modification_policy"]
-    available = (
-        host is not None
-        and port is not None
-        and url is not None
-        and adapter_version is not None
-        and policy is not None
-    )
-
-    return {
-        "contract": GATEWAY_SESSION_CONTEXT_CONTRACT,
-        "available": available,
-        "endpoint": {"host": host, "port": port, "url": url},
-        "adapter_version": adapter_version,
-        "adapter_version_source": adapter_version_source,
-        "project_modification_policy": policy,
-        "available_project_modification_policies": list(PROJECT_MODIFICATION_POLICIES),
-        "one_time_introduction": gateway_one_time_introduction(
-            endpoint_url=url,
-            adapter_version=adapter_version,
-            project_modification_policy=policy,
-        ),
-    }
 
 
 def require_project_modification_policy(

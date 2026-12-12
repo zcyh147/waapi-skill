@@ -292,3 +292,126 @@ def test_related_result_pages_retain_scope_and_reject_changed_session(tmp_path, 
         if uri.endswith('object.get') and args != {'waql': 'from type Project take 1'}]
     assert options and all(value == {'return': ['id', 'name', 'type', 'path', 'parent', 'parent.notes'],
         'platform': 'Mac', 'language': 'SFX'} for value in options)
+
+
+class BusTask(RelatedTask):
+    def __init__(self, tmp_path, version='2025.1'):
+        super().__init__(tmp_path, version)
+        self.rows[0]['OutputBus'] = {**PARENT, 'id': PARENT['id'].lower()}
+        self.rows[1]['OutputBus'] = OTHER_PARENT
+        self.rows.append({**self.row, 'id': '{0AD4D9F4-AF3F-4A51-B432-E3CC78482555}', 'OutputBus': PARENT})
+        self.targets = [
+            {**OTHER_PARENT, 'type': 'Bus', 'path': r'\Buses\Other', '@Volume': None},
+            {**PARENT, 'type': 'Bus', 'path': r'\Buses\FS_Concrete', '@Volume': -6},
+        ]
+        self.target_reads = []
+
+    def call(self, uri, args=None, options=None):
+        if uri.endswith('object.get') and args.get('waql', '').startswith('from object '):
+            self.target_reads.append((args['waql'], options))
+            return {'return': copy.deepcopy(self.targets)}
+        return super().call(uri, args, options)
+
+    def read_buses(self):
+        return self.run('query-object', '--kind', 'all-sounds', '--max-results', str(len(self.rows)),
+                        '--include', 'output-bus', '--include-related', 'output-bus', 'volume-db',
+                        '--platform', 'Mac', '--language', 'SFX')
+
+
+def test_shared_output_buses_are_read_once_and_mapped_to_each_sound_in_order(tmp_path):
+    task = BusTask(tmp_path)
+    code, result = task.read_buses()
+    assert code == 0, result
+    rows = result['agent_result']
+    assert [row['id'] for row in rows] == [row['id'] for row in task.rows]
+    assert [row['output_bus'] for row in rows] == [row['OutputBus'] for row in task.rows]
+    assert [row['related']['output-bus'] for row in rows] == [
+        {'object': {**PARENT, 'type': 'Bus', 'path': r'\Buses\FS_Concrete'}, 'volume_db': -6},
+        {'object': {**OTHER_PARENT, 'type': 'Bus', 'path': r'\Buses\Other'}, 'volume_db': None},
+        {'object': {**PARENT, 'type': 'Bus', 'path': r'\Buses\FS_Concrete'}, 'volume_db': -6},
+    ]
+    assert task.target_reads == [
+        (f'from object "{PARENT["id"]}", "{OTHER_PARENT["id"]}"',
+         {'return': ['id', 'name', 'type', 'path', '@Volume'], 'platform': 'Mac', 'language': 'SFX'})
+    ]
+    selection = result['mutation_selection']
+    assert selection['later_selection_gate']['execute'] == 'each_selected_candidate.copy_command_exactly_once'
+    assert [candidate['id'] for candidate in selection['candidates']] == [row['id'] for row in task.rows]
+    assert selection['later_selection_gate']['unselected_candidates'] == 'do_not_execute'
+    assert list(result)[-1] == 'agent_result'
+
+
+@pytest.mark.parametrize('fault', ['missing', 'duplicate', 'extra', 'malformed', 'oversized'])
+def test_output_bus_batch_rejects_inexact_or_incomplete_identities(tmp_path, fault):
+    task = BusTask(tmp_path)
+    if fault == 'missing':
+        task.targets.pop()
+    elif fault == 'duplicate':
+        task.targets[1]['id'] = task.targets[0]['id'].lower()
+    elif fault == 'extra':
+        task.targets[1]['id'] = SOUND
+    elif fault == 'malformed':
+        task.targets[1]['path'] = False
+    else:
+        task.targets.append({**task.targets[0], 'id': SOUND})
+    code, result = task.read_buses()
+    assert code == 2, result
+    assert result['error_code'] in {'RELATED_QUERY_RESULT_SHAPE', 'RELATED_QUERY_MEMBER_BATCH'}
+    assert result.get('agent_result') is None
+    assert len(task.target_reads) == 1
+
+
+def test_output_bus_identity_lookup_discloses_and_preserves_unavailable_routes(tmp_path):
+    task = BusTask(tmp_path)
+    code, schema = task.run('query-schema', '--section', 'related-outputs')
+    assert code == 0, schema
+    hop = schema['related_outputs']['output_bus']
+    assert hop['identity'] == ['--include-related', 'output-bus', 'identity']
+    assert hop['mutation_authority'] is False
+    del task.rows[0]['OutputBus']
+    task.rows[1]['OutputBus'] = None
+    task.targets = [{key: value for key, value in task.targets[1].items() if key != '@Volume'}]
+    code, result = task.run('query-object', '--kind', 'all-sounds', '--max-results', '3', *hop['identity'])
+    assert code == 0, result
+    first, second, third = [row['related']['output-bus'] for row in result['agent_result']]
+    assert 'object' not in first and 'object' in first['unavailable_fields']
+    assert second['object'] is None
+    assert first['identity_completeness']['complete'] is second['identity_completeness']['complete'] is False
+    assert result['native_observation']['return'] == task.rows
+    assert third == {'object': task.targets[0]}
+    roots = [options['return'] for uri, args, options in task.calls if uri.endswith('object.get')]
+    assert roots == [['id', 'name', 'type', 'path', 'OutputBus']]
+    assert len(task.target_reads) == 1
+    assert task.target_reads[0][1]['return'] == ['id', 'name', 'type', 'path']
+
+
+def test_output_bus_read_checks_each_bounded_group_across_repeated_sources(tmp_path):
+    class ManyBuses(BusTask):
+        def call(self, uri, args=None, options=None):
+            if uri.endswith('object.get') and args.get('waql', '').startswith('from object '):
+                self.targets = [target for target in reversed(buses) if target['id'] in args['waql']]
+            return super().call(uri, args, options)
+
+    task = ManyBuses(tmp_path, '2021.1')
+    buses = [{'id': f'{{AAAAAAAA-1111-1111-1111-{i:012d}}}', 'name': f'Bus{i}', 'type': 'Bus',
+              'path': rf'\Buses\Bus{i}', '@Volume': -i} for i in range(65)]
+    task.rows = [{**task.row, 'id': f'{{BBBBBBBB-1111-1111-1111-{i:012d}}}',
+                  'OutputBus': {'id': bus['id']}} for i, bus in enumerate([*buses, buses[0]])]
+    code, result = task.read_buses()
+    assert code == 0, result
+    assert [query for query, _ in task.target_reads] == [
+        'from object ' + ', '.join(f'"{bus["id"]}"' for bus in batch) for batch in (buses[:64], buses[64:])]
+    assert [row['related']['output-bus']['volume_db'] for row in result['agent_result']] == [*range(0, -65, -1), 0]
+
+
+def test_output_bus_reconstruction_charges_every_repeated_occurrence(tmp_path):
+    task = BusTask(tmp_path)
+    for row in task.rows:
+        row['OutputBus'] = PARENT
+    task.targets = [{**PARENT, 'type': 'Bus', 'path': r'\Buses\FS_Concrete', 'notes': 'x' * 400_000}]
+    code, result = task.run('query-object', '--kind', 'all-sounds', '--max-results', '3',
+                            '--include-related', 'output-bus', 'notes')
+    assert code == 2, result
+    assert result['error_code'] == 'RELATED_QUERY_OBSERVATION_LIMIT'
+    assert result.get('agent_result') is None
+    assert len(task.target_reads) == 1

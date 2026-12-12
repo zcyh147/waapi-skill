@@ -37,7 +37,7 @@ For query/operate references, the matching `WAAPI_QUERY_REFERENCE_END` or
 Separate Gateway calls; copy decoded JSON commands exactly. Windows: keep
 backslashes literal; serialize only outer tool-call JSON.
 
-## One-time conversation introduction
+## Introduction
 
 When the visible conversation lacks an introduction:
 
@@ -51,7 +51,8 @@ in the user's language, in two short paragraphs: Skill loaded, WAAPI port (not U
 Wwise 适配版本 (localize); then policy and modes. Keep mode names exact: `read_only`,
 `ask_before_changes`, and `allow_changes`. Never announce before Gateway,
 split facts, use memory, or a status table. Say
-configured, not connected unless proved live. Closing questions are free prose,
+configured, not connected unless proved live. Label saved or unset, catalog and live versions.
+Closing questions are free prose,
 in a new paragraph.
 Never connect solely for welcome. Repeat only on request or changed
 facts, not later Skill invocations. Send machine answers separately.

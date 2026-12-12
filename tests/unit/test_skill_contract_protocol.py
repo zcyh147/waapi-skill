@@ -316,10 +316,11 @@ def test_query_relationship_hops_reuse_returned_guids_without_weakening_guards()
     assert "canonical braced GUID" in section_flat
     assert "stop if missing or malformed" in section_flat
     assert "Query that GUID directly" in section_flat
-    assert "do not reread the current row or search by name or path" in section_flat
+    assert "Do not reread the current row or search by name or path" in section_flat
     assert "Gateway target/role revalidation still runs during preview/execute/verify" in section_flat
     assert "Preserve first-returned order" in section_flat
-    assert "de-duplicate the GUIDs" in section_flat
+    assert "--include-related output-bus identity" in section_flat
+    assert "For separate hops" in section_flat
     assert "query each distinct GUID exactly once" in section_flat
     assert "advanced-WAQL candidate" in section_flat
     assert "simple exact-id readback" in section_flat
@@ -461,7 +462,7 @@ def test_complex_query_guidance_preserves_tokens_pushdown_and_user_bounds() -> N
     assert "--include volume-db" in query_flat
 
 
-def test_pure_and_query_pushes_every_supported_conjunct_in_canonical_order() -> None:
+def test_pure_and_query_guidance_explains_conjunct_and_output_order() -> None:
     query_flat = " ".join(QUERY.split())
     for phrase in (
         "Repeated `--predicate` values mean AND",
@@ -471,10 +472,6 @@ def test_pure_and_query_pushes_every_supported_conjunct_in_canonical_order() -> 
         "`isIncluded` is appended last because it is filter-only",
     ):
         assert phrase in query_flat
-    assert (
-        "--predicate kind-is all-sounds --predicate volume-db-at-most -6.0 "
-        "--predicate notes-contain mix-review --predicate included-is true --max-results 12"
-    ) in query_flat
     assert "--where" not in query_flat
 
 
