@@ -9,7 +9,6 @@ import math
 import os
 import re
 import secrets
-from contextlib import nullcontext
 from contextvars import ContextVar
 import stat
 import sys
@@ -23,8 +22,10 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
-from wwise_waapi.gateway_transaction_context import LeasedTransaction  # noqa: E402
-from wwise_waapi.gateway_transaction_execute import execute_transaction  # noqa: E402
+from wwise_waapi.gateway_transaction_lease import (  # noqa: E402
+    _dispatch_transaction_command_with_execution_lease,
+    dispatch_transaction_command,
+)
 from wwise_waapi.gateway_transaction_paths import prepared_wire_path_io_audit  # noqa: E402
 from wwise_waapi.gateway_transaction_preview import create_transaction_preview  # noqa: E402
 from wwise_waapi.gateway_transaction_reservation import (  # noqa: E402
@@ -42,14 +43,8 @@ from wwise_waapi.gateway_transaction_policy import (  # noqa: E402
     require_transaction_preconnection_policy,
     transaction_authorization,
 )
-from wwise_waapi.gateway_transaction_transition import (  # noqa: E402
-    strengthen_project_transition_verification,
-    transaction_post_execution_project_guard_policy,
-)
 from wwise_waapi.gateway_transaction_evidence import (  # noqa: E402
-    transaction_agent_result,
     transaction_cleanup_payload,
-    verification_deferred_payload,
 )
 from wwise_waapi.gateway_transaction_limits import (  # noqa: E402
     TRANSACTION_VERIFY_SUCCESS_STDOUT_BUDGET_BYTES,
@@ -62,7 +57,6 @@ from wwise_waapi.gateway_transaction_projection import (  # noqa: E402
     TRANSACTION_VERIFY_SUCCESS_SUMMARY_CONTRACT,
     project_successful_transaction_execute_payload,
     project_successful_transaction_verify_payload,
-    successful_verification_result_summary,
     transaction_verify_cleanup_projection_safe,
 )
 from wwise_waapi.gateway_transaction_review import (  # noqa: E402
@@ -75,7 +69,6 @@ from wwise_waapi.gateway_business_context import (  # noqa: E402
     _runtime_transport_context_from_live,
 )
 from wwise_waapi.gateway_created_root import (  # noqa: E402
-    _created_root_business_result,
     _verified_created_root_identity,
 )
 from wwise_waapi.gateway_draft_binding import (  # noqa: E402
@@ -289,7 +282,7 @@ from wwise_waapi.authoring_layout import (  # noqa: E402
     layout_read_arguments, validate_layout_read_result, layout_identity_rows,
 )
 from wwise_waapi.layout_blueprint import validate_blueprint  # noqa: E402
-from wwise_waapi.authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, validate_model_plan, model_resource_roles, creation_resource_receipt, canonical_state_result, model_file_audit  # noqa: E402
+from wwise_waapi.authoring_model_business import MODEL_OPERATIONS, validate_model_plan, model_resource_roles, creation_resource_receipt, model_file_audit  # noqa: E402
 from wwise_waapi.authoring_resources import AuthoringResourceStore  # noqa: E402
 from wwise_waapi.authoring_layout_handles import LayoutHandleStore, LayoutHandleError  # noqa: E402
 from wwise_waapi.authoring_layout_business import (  # noqa: E402
@@ -387,7 +380,6 @@ from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMiss
 from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     AUTHORING_UI_EXECUTION_PROFILE,
     CONSOLE_EXECUTION_PROFILE,
-    POST_EXECUTION_PROJECT_GUARD_CONTEXT_RUNTIME_ONLY,
     PROJECT_GUARD_INVARIANT,
 )
 from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -405,7 +397,6 @@ from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[re
     operation_request_schema_digest,
     parse_operation_request,
     prepare_object_set_batch_check,
-    verify_prepared_operation,
 )
 from wwise_waapi.typed_operations import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DRAFT_TYPED_OPERATIONS,
@@ -458,13 +449,9 @@ from wwise_waapi.project_setting_business_contracts import (  # noqa: E402  # py
     project_setting_business_contract_data,
 )
 from wwise_waapi.source_control_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    SOURCE_CONTROL_GET_SOURCE_FILES_URI,
     SOURCE_CONTROL_SET_PROVIDER_URI,
     source_control_business_contract_data,
     source_control_business_draft_operations,
-)
-from wwise_waapi.source_control_business import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    project_source_control_result,
 )
 from wwise_waapi.source_control_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     SourceControlBusinessCliError,
@@ -491,7 +478,6 @@ from wwise_waapi.media_build_business_cli import (  # noqa: E402  # pyright: ign
 )
 from wwise_waapi.runtime_inspection_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     PROFILER_GET_CURSOR_TIME_URI,
-    TRANSPORT_CREATE_URI,
     TRANSPORT_DESTROY_URI,
     TRANSPORT_EXECUTE_ACTION_URI,
     TRANSPORT_GET_STATE_URI,
@@ -518,17 +504,13 @@ from wwise_waapi.soundengine_business_contracts import (  # noqa: E402  # pyrigh
     GET_STATE_URI,
     GET_SWITCH_URI,
     LOAD_BANK_URI,
-    POST_EVENT_URI,
-    REGISTER_GAME_OBJECT_URI,
     SET_DEFAULT_LISTENERS_URI,
     SET_LISTENERS_URI,
     SET_LISTENER_SPATIALIZATION_URI,
     SET_OBSTRUCTION_OCCLUSION_URI,
     SET_OUTPUT_BUS_VOLUME_URI,
     SET_STATE_URI,
-    STOP_PLAYING_ID_URI,
     UNLOAD_BANK_URI,
-    UNREGISTER_GAME_OBJECT_URI,
     soundengine_control_business_contract_data,
     soundengine_control_business_operations,
     soundengine_control_business_read_operations,
@@ -540,10 +522,9 @@ from wwise_waapi.runtime_game_object_handles import (  # noqa: E402  # pyright: 
     validate_runtime_game_object_handle,
 )
 from wwise_waapi.soundengine_lifecycle import (  # noqa: E402
-    soundengine_authority_snapshot, soundengine_resource_lease,
+    soundengine_authority_snapshot,
 )
 from wwise_waapi.runtime_playing_handles import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    RuntimePlayingHandleError,
     RuntimePlayingHandleStore,
 )
 from wwise_waapi.business_declarations import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -623,16 +604,11 @@ from wwise_waapi.transaction_locality import (  # noqa: E402  # pyright: ignore[
 )
 from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_PREVIEW_TTL_SECONDS,
-    PROJECT_GUARD_PHASE_POST_VERIFICATION,
-    TransactionGuardError,
     build_project_guard,
     build_transaction_preview_artifact,
-    validate_transaction_context_runtime_guards,
-    validate_transaction_guards,
 )
 from wwise_waapi.transactions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     STATE_DIRECTORY_ENV,
-    InvalidTransition,
     TransactionExecutionInProgress,
     TransactionState,
     TransactionStore,
@@ -11973,883 +11949,6 @@ def dispatch_business_type_discovery(
         }
     )
     return payload
-
-
-def dispatch_transaction_command(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-    connection: GatewayConnection,
-    detected_version: str,
-    live_info: Mapping[str, Any],
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-) -> dict[str, Any]:
-    store = resolve_transaction_store(args, env=env)
-    transaction_id = args.transaction_id
-    try:
-        sealed = store.load_preview(transaction_id).artifact
-        api = sealed.get('request', {}).get('arguments', {}).get('api')
-        resource_lease = AuthoringResourceStore(store.state_dir).lease() if api in MODEL_OPERATIONS else nullcontext()
-        runtime_resource_lease = (RuntimeTransportHandleStore(store.state_dir).lease() if str(api).startswith("ak.wwise.core.transport.") else
-            soundengine_resource_lease(store.state_dir) if api in soundengine_control_business_operations() else nullcontext())
-        save_origin = sealed.get('prepared_operation', {}).get('pre_state', {}).get('source_copy_save_origin')
-        parent_lease = (store.execution_lease(save_origin['parent']['transaction_id'])
-            if isinstance(save_origin, Mapping) and save_origin.get('stage') == 'final' else nullcontext())
-        with parent_lease, store.execution_lease(transaction_id), resource_lease, runtime_resource_lease:
-            return _dispatch_transaction_command_with_execution_lease(
-                args,
-                env=env,
-                connection=connection,
-                detected_version=detected_version,
-                live_info=live_info,
-                dispatcher=dispatcher,
-                common=common,
-                store=store,
-            )
-    except TransactionExecutionInProgress:
-        record = store.load(transaction_id)
-        return {
-            "ok": False,
-            "status": "execution_in_progress",
-            **common,
-            "transaction_id": transaction_id,
-            "state": record.state.value,
-            "error_code": "TRANSACTION_EXECUTION_IN_PROGRESS",
-            "message": (
-                "Another command currently owns this transaction's execution lease; "
-                "no durable state was changed. Try again after that command finishes."
-            ),
-            "automatic_retry": False,
-        }
-
-
-def _dispatch_transaction_command_with_execution_lease(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-    connection: GatewayConnection,
-    detected_version: str,
-    live_info: Mapping[str, Any],
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-    store: TransactionStore,
-) -> dict[str, Any]:
-    read_call = transaction_read_call(
-        dispatcher,
-        connection=connection,
-        version=detected_version,
-    )
-
-    transaction_id = args.transaction_id
-    record = store.load(transaction_id)
-    preview = store.load_preview(transaction_id)
-    artifact = preview.artifact
-    if not isinstance(artifact, Mapping):
-        raise GatewayInputError("transaction preview artifact must be a JSON object")
-    prepared = require_mapping(artifact.get("prepared_operation"), "prepared operation")
-    sealed_request = require_mapping(artifact.get("request"), "transaction request")
-    authoring_boundary = live_authoring_transaction_boundary(
-        sealed_request,
-        command=args.command,
-        live_info=live_info,
-        common=common,
-    )
-    if authoring_boundary is not None:
-        return authoring_boundary
-    locality_boundary = local_filesystem_transaction_boundary(
-        sealed_request,
-        command=args.command,
-        endpoint_host=connection.host,
-        common=common,
-    )
-    if locality_boundary is not None:
-        return locality_boundary
-    if record.state is TransactionState.EXECUTING:
-        recovered = store.mark_execution_indeterminate(
-            transaction_id,
-            details={
-                "reason": "A previous process stopped after execution_started without recording a result.",
-                "automatic_retry": False,
-            },
-        )
-        return {
-            "ok": False,
-            "status": "indeterminate",
-            **common,
-            "transaction_id": transaction_id,
-            "state": recovered.state.value,
-            "message": "The previous execution attempt is indeterminate and will not be retried automatically.",
-            "cleanup": transaction_cleanup_payload(prepared, phase="indeterminate"),
-            "automatic_retry": False,
-        }
-
-    if args.command == "execute":
-        return execute_transaction(LeasedTransaction(
-            args=args, env=env, connection=connection, detected_version=detected_version,
-            live_info=live_info, dispatcher=dispatcher, common=common, store=store,
-            read_call=read_call, transaction_id=transaction_id, record=record, preview=preview,
-            artifact=artifact, prepared=prepared, sealed_request=sealed_request,
-        ))
-
-    if args.command == "verify":
-        if record.state is not TransactionState.EXECUTED_UNVERIFIED:
-            raise InvalidTransition(
-                f"Transaction {transaction_id!r} must be executed_unverified before verification; "
-                f"current state is {record.state.value!r}."
-            )
-        request_payload = require_mapping(artifact.get("request"), "transaction request")
-        transaction_verify_terminal_budget(request_payload)
-        project_guard_mode, target_project_path = transaction_project_guard_spec(
-            request_payload,
-            version=detected_version,
-        )
-        post_execution_project_guard_policy = transaction_post_execution_project_guard_policy(
-            request_payload,
-            prepared,
-            version=detected_version,
-        )
-        # Load the immutable execution evidence before any live verification
-        # probe.  A guard/readback failure must not discard a result-bound
-        # lifecycle identity such as the ID returned by transport.create.
-        events = store.read_events(transaction_id)
-        execution_events = [event for event in events if event.get("event_type") == "execution_completed"]
-        event_details = execution_events[-1].get("details") if execution_events else None
-        execution_result = event_details.get("dispatch_result") if isinstance(event_details, Mapping) else None
-        if not isinstance(execution_result, Mapping):
-            execution_result = {}
-        if (
-            post_execution_project_guard_policy
-            == POST_EXECUTION_PROJECT_GUARD_CONTEXT_RUNTIME_ONLY
-            and not execution_events
-        ):
-            indeterminate = store.record_verification(
-                transaction_id,
-                TransactionState.INDETERMINATE,
-                details={"error_code": "EXECUTION_EVIDENCE_MISSING"},
-            )
-            return {
-                "ok": False,
-                "status": "indeterminate",
-                **common,
-                "transaction_id": transaction_id,
-                "state": indeterminate.state.value,
-                "error_code": "EXECUTION_EVIDENCE_MISSING",
-                "project_call": None,
-                "cleanup": transaction_cleanup_payload(prepared, phase="indeterminate"),
-                "automatic_retry": False,
-            }
-        project_call: Mapping[str, Any] | None = None
-        try:
-            if (
-                post_execution_project_guard_policy
-                == POST_EXECUTION_PROJECT_GUARD_CONTEXT_RUNTIME_ONLY
-            ):
-                guard_validation = validate_transaction_context_runtime_guards(
-                    artifact,
-                    endpoint=common["endpoint"],
-                    version=detected_version,
-                    live_info=live_info,
-                    skill_root=gateway_config.SKILL_ROOT,
-                )
-            else:
-                project, project_call = current_project(
-                    dispatcher,
-                    connection=connection,
-                    version=detected_version,
-                    allow_none=project_guard_mode != PROJECT_GUARD_INVARIANT,
-                    no_project_operation=request_payload.get("arguments", {}).get("api") if request_payload.get("operation") == "waapi.call" else None,
-                    live_info=live_info,
-                )
-                current_guard = build_project_guard(
-                    endpoint=common["endpoint"],
-                    version=detected_version,
-                    live_info=live_info,
-                    project=project,
-                    project_guard_mode=project_guard_mode,
-                    target_project_path=target_project_path,
-                )
-                guard_validation = validate_transaction_guards(
-                    artifact,
-                    current_project_guard=current_guard,
-                    skill_root=gateway_config.SKILL_ROOT,
-                    check_expiry=False,
-                    project_phase=PROJECT_GUARD_PHASE_POST_VERIFICATION,
-                )
-        except TransactionGuardError as exc:
-            deferred = {
-                "ok": False,
-                "status": "verification_deferred",
-                **common,
-                "transaction_id": transaction_id,
-                "state": record.state.value,
-                "error_code": exc.error_code,
-                "message": str(exc),
-                "guard_validation": exc.as_dict(),
-                "cleanup": transaction_cleanup_payload(
-                    prepared,
-                    phase="executed",
-                    execution_result=execution_result,
-                ),
-                "automatic_retry": False,
-                "manual_verification_retry_allowed": True,
-            }
-            if (
-                post_execution_project_guard_policy
-                == POST_EXECUTION_PROJECT_GUARD_CONTEXT_RUNTIME_ONLY
-            ):
-                deferred["project_call"] = None
-            return deferred
-        except Exception as exc:  # noqa: BLE001 - read-only verification may be retried manually
-            return verification_deferred_payload(
-                common,
-                transaction_id=transaction_id,
-                state=record.state.value,
-                exc=exc,
-                cleanup=transaction_cleanup_payload(
-                    prepared,
-                    phase="executed",
-                    execution_result=execution_result,
-                ),
-            )
-        if not execution_events:
-            indeterminate = store.record_verification(
-                transaction_id,
-                TransactionState.INDETERMINATE,
-                details={"error_code": "EXECUTION_EVIDENCE_MISSING"},
-            )
-            return {
-                "ok": False,
-                "status": "indeterminate",
-                **common,
-                "transaction_id": transaction_id,
-                "state": indeterminate.state.value,
-                "error_code": "EXECUTION_EVIDENCE_MISSING",
-                "cleanup": transaction_cleanup_payload(prepared, phase="indeterminate"),
-                "automatic_retry": False,
-            }
-        transport_lifetime_error = None
-        soundengine_observation_authority_error = None
-        try:
-            if request_payload.get("arguments", {}).get("api") == TRANSPORT_CREATE_URI:
-                try:
-                    RuntimeTransportHandleStore(store.state_dir).require_current_lifetime(
-                        transport_id=execution_result.get("result", {}).get("transport"),
-                        context=_runtime_transport_context_from_live(endpoint=common["endpoint"], project=project,
-                            detected_version=detected_version, live_info=live_info),
-                        source_transaction_id=transaction_id, source_artifact_hash=preview.artifact_hash)
-                except RuntimeTransportHandleError as exc:
-                    if exc.error_code not in {"TRANSPORT_HANDLE_GENERATION_DRIFT", "TRANSPORT_HANDLE_LIFETIME_RETIRED"}:
-                        raise
-                    transport_lifetime_error = exc
-            elif (request_payload.get("arguments", {}).get("api") == TRANSPORT_EXECUTE_ACTION_URI
-                    and request_payload.get("arguments", {}).get("args", {}).get("transport") is not None):
-                try:
-                    current_authority = runtime_transport_authority_snapshot(
-                        request_payload, state_dir=store.state_dir,
-                        context=_runtime_transport_context_from_live(endpoint=common["endpoint"], project=project,
-                            detected_version=detected_version, live_info=live_info))
-                    if prepared.get("pre_state", {}).get("transport_authority") != current_authority:
-                        raise RuntimeTransportHandleError("TRANSPORT_HANDLE_GENERATION_DRIFT",
-                            "The executed transport action no longer binds its original local capability generation.")
-                except RuntimeTransportHandleError as exc:
-                    if exc.error_code not in {"TRANSPORT_HANDLE_GENERATION_DRIFT", "TRANSPORT_HANDLE_LIFETIME_RETIRED", "TRANSPORT_HANDLE_NOT_BOUND"}:
-                        raise
-                    transport_lifetime_error = exc
-            if prepared.get("verification_plan", {}).get("kind") == "soundengine-state-effect":
-                try:
-                    current_authority = soundengine_authority_snapshot(
-                        request_payload, state_dir=store.state_dir,
-                        context=_runtime_game_object_context_from_live(endpoint=common["endpoint"], project=project,
-                            detected_version=detected_version, live_info=live_info))
-                    if prepared.get("pre_state", {}).get("soundengine_authority") != current_authority:
-                        raise RuntimeGameObjectHandleError("SOUNDENGINE_AUTHORITY_GENERATION_DRIFT",
-                            "The executed state/switch scope no longer binds its original runtime capability generation.")
-                except (RuntimeGameObjectHandleError, RuntimePlayingHandleError) as exc:
-                    soundengine_observation_authority_error = exc
-            if transport_lifetime_error is not None:
-                verification = VerificationResult(
-                    operation="waapi.call", status="verification_failed",
-                    assertions=({"name": "Execution-bound transport lifetime still belongs to this transaction", "passed": False,
-                        "evidence": {"error_code": transport_lifetime_error.error_code, "message": str(transport_lifetime_error),
-                            "native_same_id_row_is_not_lifetime_proof": True}},),
-                    message="The executed transport lifetime was retired or replaced; its business state is not verified.",
-                    verification_strength="gateway_transport_lifetime_invalidated", business_state_verified=False)
-            elif soundengine_observation_authority_error is not None:
-                verification = VerificationResult(
-                    operation="waapi.call", status="verification_failed",
-                    assertions=({"name": "Runtime observation retains the execution-bound game-object generation", "passed": False,
-                        "evidence": {"error_code": soundengine_observation_authority_error.error_code,
-                            "message": str(soundengine_observation_authority_error)}},),
-                    message="The original runtime scope cannot be revalidated; no later getter value certifies its effect.",
-                    verification_strength="soundengine_observation_authority_unavailable", business_state_verified=False)
-            else:
-                verification = verify_prepared_operation(
-                    prepared,
-                    execution_result=execution_result,
-                    read_call=read_call,
-                    history_resolver=gateway_history_resolver(store, artifact["project_guard"]),
-                )
-            if project_guard_mode != PROJECT_GUARD_INVARIANT:
-                verification = strengthen_project_transition_verification(
-                    verification,
-                    guard_validation=guard_validation,
-                    project_call=project_call,
-                    project_creation=(request_payload.get('arguments', {}).get('api') in {'ak.wwise.console.project.create', 'ak.wwise.ui.project.create'}),
-                    project_opening=(request_payload.get('arguments', {}).get('api') == 'ak.wwise.console.project.open'),
-                )
-        except Exception as exc:  # noqa: BLE001 - read-only verification may be retried manually
-            return verification_deferred_payload(
-                common,
-                transaction_id=transaction_id,
-                state=record.state.value,
-                exc=exc,
-                cleanup=transaction_cleanup_payload(
-                    prepared,
-                    phase="executed",
-                    execution_result=execution_result,
-                ),
-            )
-        saved_baseline = prepared.get('pre_state', {}).get('source_copy_saved_proof', {})
-        if verification.status == 'verified' and saved_baseline.get('status') == 'ready':
-            from wwise_waapi.source_copy_proof import verify_saved, SavedCopyProofError
-            try:
-                proof_context = source_copy_proof_context(configuration=selected_connection_binding(env),
-                    project_guard=current_guard, state_dir=store.state_dir)
-                if getattr(args, 'source_copy_decline', None) is not None:
-                    from wwise_waapi.source_copy_proof import validate_decline
-                    declined_observation = validate_decline(saved_baseline, proof_context, store.load_snapshot(transaction_id), read_call)
-                    saved_outcome = None
-                    verification = VerificationResult(verification.operation, verification.status, verification.assertions,
-                        verification.readbacks, 'Live copy scope passed; optional final Save declined; complete preservation remains unfinished.',
-                        verification.verification_strength, verification.business_state_verified,
-                        {**dict(verification.verification_scope), 'saved_proof_incomplete_reason': 'final_Save_declined',
-                            'declined_save_child': args.source_copy_decline, 'declined_saved_observation': declined_observation})
-                else:
-                    saved_outcome = verify_saved(saved_baseline, proof_context, store.load_snapshot(transaction_id), read_call)
-            except SavedCopyProofError as exc:
-                verification = VerificationResult(verification.operation, 'verification_failed',
-                    (*verification.assertions, {'name': 'Strict saved Source preservation', 'passed': False,
-                        'evidence': exc.as_dict()}), verification.readbacks, str(exc),
-                    'saved_source_graph_and_live_roles', False, verification.verification_scope)
-                saved_outcome = None
-            except Exception as exc:  # A missing file/transport/lock is not a failed graph comparison.
-                payload = verification_deferred_payload(common, transaction_id=transaction_id, state=record.state.value,
-                    exc=exc, cleanup=transaction_cleanup_payload(prepared, phase='executed', execution_result=execution_result))
-                payload['next_command'] = gateway_copy.transaction_next_command('verify', ['verify', transaction_id], state_dir=args.state_dir)
-                return payload
-            if saved_outcome is not None:
-                verification = VerificationResult(verification.operation, verification.status,
-                    (*verification.assertions, {'name': 'Strict saved Source preservation', 'passed': True,
-                        'evidence': saved_outcome}), verification.readbacks,
-                    'Live Source checks and the bound complete supported serialized Source graph passed.',
-                    'saved_source_graph_and_live_roles', True,
-                    {**dict(verification.verification_scope), **saved_outcome, 'unobserved': ['media_bytes_and_audio_effect']})
-        if verification.status == 'verified' and saved_baseline.get('status') == 'ready' and saved_outcome is None and getattr(args, 'source_copy_decline', None) is None:
-            next_command = gateway_copy.transaction_next_command('continue-source-copy-proof',
-                ['continue-source-copy-proof', transaction_id], state_dir=args.state_dir)
-            cleanup = transaction_cleanup_payload(prepared, phase='executed', execution_result=execution_result)
-            return {'ok': True, 'status': 'source_copy_saved_proof_pending', **common,
-                'transaction_id': transaction_id, 'state': record.state.value, 'executed': True,
-                'verified': False, 'automatic_retry': False, 'verification': successful_verification_result_summary(verification.as_dict()),
-                'source_copy_saved_proof': {'baseline_origin': saved_baseline['origin'], 'baseline_digest': saved_baseline['digest'],
-                    'complete_copy_preservation': False, 'remaining': 'separately authorized final Save then strict saved readback'},
-                'continuation': source_copy_save_choice(next_command, stage='final', state_dir=args.state_dir),
-                'next_command': next_command, 'cleanup': cleanup,
-                'agent_result': transaction_agent_result(request=request_payload, transaction_id=transaction_id,
-                    artifact_hash=preview.artifact_hash, state=record.state.value, executed=True, verified=False,
-                    cleanup=cleanup, next_command=next_command)}
-        outcome = {
-            "verified": TransactionState.VERIFIED,
-            "result_schema_checked": TransactionState.RESULT_SCHEMA_CHECKED,
-            "verification_failed": TransactionState.VERIFICATION_FAILED,
-            "indeterminate": TransactionState.INDETERMINATE,
-        }[verification.status]
-        final_record = store.record_verification(
-            transaction_id,
-            outcome,
-            details={"verification": verification.as_dict()},
-        )
-        payload = {
-            "ok": verification.ok,
-            "status": verification.status,
-            **common,
-            "transaction_id": transaction_id,
-            "state": final_record.state.value,
-            "artifact_hash": preview.artifact_hash,
-            "verification": verification.as_dict(),
-            **({"error_code": transport_lifetime_error.error_code, "message": str(transport_lifetime_error)}
-                if transport_lifetime_error is not None else {}),
-            **({"error_code": soundengine_observation_authority_error.error_code, "message": str(soundengine_observation_authority_error)}
-                if soundengine_observation_authority_error is not None else {}),
-            "guard_validation": guard_validation,
-            "project_call": project_call,
-            "executed": True,
-            "verified": verification.business_state_verified and verification.ok,
-            "result_schema_checked": verification.status == "result_schema_checked",
-            "verification_strength": verification.verification_strength,
-            "cleanup": transaction_cleanup_payload(
-                prepared,
-                phase="verified",
-                execution_result=execution_result,
-            ),
-            "automatic_retry": False,
-        }
-        staged_voice = (sealed_request.get("operation") == "object.set"
-            and sealed_request.get("arguments", {}).get("voice_source_staging", {}).get("stage") == "voice")
-        if sealed_request.get("operation") == "object.create":
-            payload["creation_result"] = _created_root_business_result(verification.as_dict(), transaction_id)
-        elif staged_voice:
-            payload["creation_result"] = {"verified_root": _verified_created_root_identity(verification.as_dict()),
-                "configuration_complete": False, "repeat_creation": False}
-        if verification.ok:
-            transaction_request = require_mapping(
-                artifact.get("request"),
-                "transaction request",
-            )
-            agent_result = transaction_agent_result(
-                request=transaction_request,
-                transaction_id=transaction_id,
-                artifact_hash=preview.artifact_hash,
-                state=final_record.state.value,
-                executed=True,
-                verified=verification.business_state_verified,
-                cleanup=payload["cleanup"],
-            )
-            if transaction_request.get("operation") == "object.create":
-                agent_result["business_result"] = _created_root_business_result(verification.as_dict(), transaction_id)
-            elif staged_voice:
-                agent_result["business_result"] = dict(payload["creation_result"])
-            from wwise_waapi.creation_observations import verified_created_objects
-            created_objects = verified_created_objects(verification.as_dict())
-            if created_objects:
-                for created in created_objects:
-                    if ("parent_id" in created and "owner_id" not in created
-                            and "compound_child_index" not in created and isinstance(created.get("result_handle"), str)
-                            and transaction_request.get("operation") in {"object.create", "object.set"}):
-                        created["configuration_binding"] = {
-                            "append": ["--verified-created-from", transaction_id, "--created-result-handle", created["result_handle"]],
-                            "requires_separate_Draft_and_Preview": True,
-                            "identity": "sealed_created_node_then_fresh_exact_GUID_name_type_path",
-                            "repeat_creation": False}
-                agent_result.setdefault("business_result", {}).update(created_objects=created_objects,
-                    configuration_complete=verification.business_state_verified,
-                    identity_source="independently_verified_creation_occurrences")
-            save_origin = prepared.get('pre_state', {}).get('source_copy_save_origin')
-            if isinstance(save_origin, Mapping) and save_origin.get('stage') == 'final':
-                payload['next_command'] = gateway_copy.transaction_next_command('verify', ['verify', save_origin['parent']['transaction_id']], state_dir=args.state_dir)
-            elif isinstance(save_origin, Mapping) and save_origin.get('stage') == 'baseline':
-                from wwise_waapi.source_copy_proof import child_capability
-                child_id, _ = child_capability(save_origin)
-                payload['next_command'] = gateway_copy.transaction_next_command('continue-source-copy-proof',
-                    ['continue-source-copy-proof', child_id], state_dir=args.state_dir)
-            transaction_arguments = transaction_request.get("arguments")
-            if transaction_arguments.get("voice_source_staging") is not None:
-                from wwise_waapi.voice_source_staging import projection as stage_projection
-                staged_record = transaction_arguments["voice_source_staging"]
-                stage_result = stage_projection(staged_record, verified=verification.business_state_verified)
-                agent_result.setdefault("business_result", {})["staged_completion"] = stage_result
-                payload["staged_completion"] = stage_result
-                if staged_record["stage"] == "voice":
-                    agent_result["business_result"]["configuration_complete"] = False
-                    payload["creation_result"]["configuration_complete"] = False
-                    payload["next_command"] = gateway_copy.transaction_next_command("continue-voice-source",
-                        ["continue-voice-source", transaction_id], state_dir=args.state_dir)
-            transaction_api = (
-                transaction_arguments.get("api")
-                if isinstance(transaction_arguments, Mapping)
-                else None
-            )
-            if transaction_api == MODEL_READ_URI:
-                observed = canonical_state_result(execution_result.get('result'), transaction_arguments['args'])
-                agent_result['business_result'] = {'widgets': [{'widget': key, 'attributes': values} for key, values in observed.items()],
-                    'observation': 'selected_owned_widget_state', 'automatic_retry': False}
-            if transaction_api in {'ak.wwise.ui.window.create', 'ak.wwise.ui.model.registerWafm', 'ak.wwise.ui.model.createHandle'}:
-                context = authoring_resource_context(args, env=env, connection=connection,
-                    detected_version=detected_version, live_info=live_info, dispatcher=dispatcher)
-                agent_result['business_result'] = creation_resource_receipt(transaction_request, execution_result,
-                    transaction_id=transaction_id, context=context,
-                    store=AuthoringResourceStore(resolve_transaction_state_directory(args, env=env)))
-            if transaction_api in {TRANSPORT_CREATE_URI, TRANSPORT_DESTROY_URI}:
-                if project is None:  # pragma: no cover - invariant project guard
-                    raise GatewayResultShapeError(
-                        "Transport verification lacks its live project identity.",
-                        details={"transaction_id": transaction_id, "api": transaction_api,
-                            "phase": "post_verification_runtime_handle_binding", "state": final_record.state.value,
-                            "executed": True, "verification_recorded": True,
-                            "verified": verification.business_state_verified and verification.ok,
-                            "project_identity_available": False, "handle_persistence": "not_attempted",
-                            "automatic_retry": False},
-                        error_code="INVALID_STATUS_RESULT",
-                    )
-                transport_context = _runtime_transport_context_from_live(
-                    endpoint=common["endpoint"],
-                    project=project,
-                    detected_version=detected_version,
-                    live_info=live_info,
-                )
-                handle_store = RuntimeTransportHandleStore(store.state_dir)
-                try:
-                    if transaction_api == TRANSPORT_CREATE_URI:
-                        execution_payload = execution_result.get("result")
-                        transport_id = (
-                            execution_payload.get("transport")
-                            if isinstance(execution_payload, Mapping)
-                            else None
-                        )
-                        list_readbacks = [
-                            row
-                            for row in verification.readbacks
-                            if row.get("uri")
-                            == "ak.wwise.core.transport.getList"
-                            and isinstance(row.get("result"), Mapping)
-                        ]
-                        transport_list = (
-                            list_readbacks[-1]["result"].get("list")
-                            if list_readbacks
-                            else None
-                        )
-                        bound_rows = (
-                            [
-                                row
-                                for row in transport_list
-                                if isinstance(row, Mapping)
-                                and row.get("transport") == transport_id
-                            ]
-                            if isinstance(transport_list, list)
-                            else []
-                        )
-                        if len(bound_rows) != 1:
-                            raise RuntimeTransportHandleError(
-                                "TRANSPORT_HANDLE_NOT_LIVE",
-                                "Verified transport cannot be bound to one exact live row.",
-                                details={"match_count": len(bound_rows)},
-                            )
-                        issued = handle_store.issue(
-                            transport_id=transport_id,
-                            context=transport_context,
-                            source_transaction_id=transaction_id,
-                            source_artifact_hash=preview.artifact_hash,
-                            transport_row_sha256=canonical_sha256(bound_rows[0]),
-                            require_current_lifetime=True,
-                        )
-                        agent_result["business_result"] = {
-                            "contract": "waapi-skill.runtime-control-result/v1",
-                            "transport_handle": issued.handle,
-                        }
-                    else:
-                        native_args = transaction_arguments.get("args")
-                        transport_id = (
-                            native_args.get("transport")
-                            if isinstance(native_args, Mapping)
-                            else None
-                        )
-                        retired = handle_store.retire_native_id(
-                            transport_id,
-                            context=transport_context,
-                        )
-                        agent_result["business_result"] = {
-                            "contract": "waapi-skill.runtime-control-result/v1",
-                            "retired_transport_handle_count": len(retired) + execution_result.get("transport_authority_revocation", {}).get("retired_transport_handle_count", 0),
-                        }
-                except (RuntimeTransportHandleError, OSError, ValueError) as exc:
-                    payload.update(
-                        {
-                            "ok": False,
-                            "status": "transport_handle_persistence_failed",
-                            "verified": False,
-                            "error_code": getattr(
-                                exc,
-                                "error_code",
-                                "TRANSPORT_HANDLE_PERSISTENCE_FAILED",
-                            ),
-                            "message": str(exc),
-                            "agent_result": None,
-                            "automatic_retry": False,
-                        }
-                    )
-                    return payload
-            if transaction_api == POST_EVENT_URI:
-                if project is None:  # pragma: no cover - invariant project guard
-                    raise GatewayResultShapeError(
-                        "SoundEngine verification lacks its live project identity.",
-                        details={"transaction_id": transaction_id, "api": transaction_api,
-                            "phase": "post_verification_runtime_handle_binding", "state": final_record.state.value,
-                            "executed": True, "verification_recorded": True,
-                            "verified": verification.business_state_verified and verification.ok,
-                            "project_identity_available": False, "handle_persistence": "not_attempted",
-                            "automatic_retry": False},
-                        error_code="INVALID_STATUS_RESULT",
-                    )
-                execution_payload = execution_result.get("result")
-                playing_id = (
-                    execution_payload.get("return")
-                    if isinstance(execution_payload, Mapping)
-                    else None
-                )
-                native_args = transaction_arguments.get("args")
-                event_id = (
-                    native_args.get("event")
-                    if isinstance(native_args, Mapping)
-                    else None
-                )
-                game_object_id = (
-                    native_args.get("gameObject")
-                    if isinstance(native_args, Mapping)
-                    else None
-                )
-                try:
-                    issued = RuntimePlayingHandleStore(store.state_dir).issue(
-                        playing_id=playing_id,
-                        event_id=event_id,
-                        game_object_id=game_object_id,
-                        context=_runtime_game_object_context_from_live(
-                            endpoint=common["endpoint"],
-                            project=project,
-                            detected_version=detected_version,
-                            live_info=live_info,
-                        ),
-                        source_transaction_id=transaction_id,
-                        source_artifact_hash=preview.artifact_hash,
-                        require_current_lifetime=True,
-                    )
-                    agent_result["business_result"] = {
-                        "contract": "waapi-skill.soundengine-control-result/v1",
-                        "playing_handle": issued.handle,
-                    }
-                except (RuntimePlayingHandleError, OSError, ValueError) as exc:
-                    payload.update(
-                        {
-                            "ok": False,
-                            "status": (
-                                "soundengine_playback_not_started"
-                                if getattr(exc, "error_code", None)
-                                == "PLAYING_HANDLE_NOT_STARTED"
-                                else "playing_authority_unavailable"
-                                if getattr(exc, "error_code", None) in {
-                                    "PLAYING_HANDLE_LIFETIME_RETIRED", "PLAYING_HANDLE_GENERATION_DRIFT",
-                                }
-                                else "playing_handle_persistence_failed"
-                            ),
-                            "error_code": getattr(
-                                exc,
-                                "error_code",
-                                "PLAYING_HANDLE_PERSISTENCE_FAILED",
-                            ),
-                            "message": str(exc),
-                            "agent_result": None,
-                            "automatic_retry": False,
-                        }
-                    )
-                    return payload
-            if transaction_api == REGISTER_GAME_OBJECT_URI:
-                if project is None:  # pragma: no cover - invariant project guard
-                    raise GatewayResultShapeError(
-                        "SoundEngine verification lacks its live project identity.",
-                        details={"transaction_id": transaction_id, "api": transaction_api,
-                            "phase": "post_verification_runtime_handle_binding", "state": final_record.state.value,
-                            "executed": True, "verification_recorded": True,
-                            "verified": verification.business_state_verified and verification.ok,
-                            "project_identity_available": False, "handle_persistence": "not_attempted",
-                            "automatic_retry": False},
-                        error_code="INVALID_STATUS_RESULT",
-                    )
-                native_args = transaction_arguments.get("args")
-                game_object_id = (
-                    native_args.get("gameObject")
-                    if isinstance(native_args, Mapping)
-                    else None
-                )
-                game_object_name = (
-                    native_args.get("name")
-                    if isinstance(native_args, Mapping)
-                    else None
-                )
-                try:
-                    registration_epoch = event_details.get("soundengine_registration_epoch") if isinstance(event_details, Mapping) else None
-                    if isinstance(registration_epoch, bool) or not isinstance(registration_epoch, int):
-                        raise RuntimeGameObjectHandleError("GAME_OBJECT_REGISTRATION_EVIDENCE_MISSING", "Registration execution lacks its immutable epoch binding.")
-                    issued = RuntimeGameObjectHandleStore(store.state_dir).issue(
-                        game_object_id=game_object_id,
-                        game_object_name=game_object_name,
-                        context=_runtime_game_object_context_from_live(
-                            endpoint=common["endpoint"],
-                            project=project,
-                            detected_version=detected_version,
-                            live_info=live_info,
-                        ),
-                        source_transaction_id=transaction_id,
-                        source_artifact_hash=preview.artifact_hash,
-                        expected_registration_epoch=registration_epoch,
-                    )
-                    agent_result["business_result"] = {
-                        "contract": "waapi-skill.soundengine-control-result/v1",
-                        "game_object_handle": issued.handle,
-                        "game_object_name": issued.game_object_name,
-                    }
-                except (RuntimeGameObjectHandleError, OSError, ValueError) as exc:
-                    payload.update(
-                        {
-                            "ok": False,
-                            "status": (
-                                "game_object_authority_unavailable"
-                                if getattr(exc, "error_code", None) in {"GAME_OBJECT_REGISTRATION_RETIRED", "GAME_OBJECT_REGISTRATION_EVIDENCE_MISSING"}
-                                else "game_object_handle_persistence_failed"
-                            ),
-                            "error_code": getattr(
-                                exc,
-                                "error_code",
-                                "GAME_OBJECT_HANDLE_PERSISTENCE_FAILED",
-                            ),
-                            "message": str(exc),
-                            "agent_result": None,
-                            "automatic_retry": False,
-                        }
-                    )
-                    return payload
-            soundengine_authority_revocation = (
-                event_details.get("soundengine_authority_revocation")
-                if isinstance(event_details, Mapping) else None
-            )
-            if isinstance(soundengine_authority_revocation, Mapping):
-                agent_result["business_result"] = {
-                    "contract": "waapi-skill.soundengine-control-result/v1",
-                    **soundengine_authority_revocation,
-                }
-            if transaction_api == UNREGISTER_GAME_OBJECT_URI and soundengine_authority_revocation is None:
-                if project is None:  # pragma: no cover - invariant project guard
-                    raise GatewayResultShapeError(
-                        "SoundEngine verification lacks its live project identity.",
-                        details={"transaction_id": transaction_id, "api": transaction_api,
-                            "phase": "post_verification_runtime_handle_binding", "state": final_record.state.value,
-                            "executed": True, "verification_recorded": True,
-                            "verified": verification.business_state_verified and verification.ok,
-                            "project_identity_available": False, "handle_persistence": "not_attempted",
-                            "automatic_retry": False},
-                        error_code="INVALID_STATUS_RESULT",
-                    )
-                native_args = transaction_arguments.get("args")
-                game_object_id = (
-                    native_args.get("gameObject")
-                    if isinstance(native_args, Mapping)
-                    else None
-                )
-                try:
-                    retired = RuntimeGameObjectHandleStore(
-                        store.state_dir
-                    ).retire_native_id(
-                        game_object_id,
-                        context=_runtime_game_object_context_from_live(
-                            endpoint=common["endpoint"],
-                            project=project,
-                            detected_version=detected_version,
-                            live_info=live_info,
-                        ),
-                    )
-                    agent_result["business_result"] = {
-                        "contract": "waapi-skill.soundengine-control-result/v1",
-                        "retired_game_object_handle_count": len(retired),
-                    }
-                except (RuntimeGameObjectHandleError, OSError, ValueError) as exc:
-                    payload.update(
-                        {
-                            "ok": False,
-                            "status": "game_object_handle_retirement_failed",
-                            "error_code": getattr(
-                                exc,
-                                "error_code",
-                                "GAME_OBJECT_HANDLE_RETIREMENT_FAILED",
-                            ),
-                            "message": str(exc),
-                            "agent_result": None,
-                            "automatic_retry": False,
-                        }
-                    )
-                    return payload
-            if transaction_api == STOP_PLAYING_ID_URI and soundengine_authority_revocation is None:
-                if project is None:  # pragma: no cover - invariant project guard
-                    raise GatewayResultShapeError(
-                        "SoundEngine verification lacks its live project identity.",
-                        details={"transaction_id": transaction_id, "api": transaction_api,
-                            "phase": "post_verification_runtime_handle_binding", "state": final_record.state.value,
-                            "executed": True, "verification_recorded": True,
-                            "verified": verification.business_state_verified and verification.ok,
-                            "project_identity_available": False, "handle_persistence": "not_attempted",
-                            "automatic_retry": False},
-                        error_code="INVALID_STATUS_RESULT",
-                    )
-                native_args = transaction_arguments.get("args")
-                playing_id = (
-                    native_args.get("playingId")
-                    if isinstance(native_args, Mapping)
-                    else None
-                )
-                try:
-                    retired = RuntimePlayingHandleStore(
-                        store.state_dir
-                    ).retire_native_id(
-                        playing_id,
-                        context=_runtime_game_object_context_from_live(
-                            endpoint=common["endpoint"],
-                            project=project,
-                            detected_version=detected_version,
-                            live_info=live_info,
-                        ),
-                    )
-                    agent_result["business_result"] = {
-                        "contract": "waapi-skill.soundengine-control-result/v1",
-                        "retired_playing_handle_count": len(retired),
-                    }
-                except (RuntimePlayingHandleError, OSError, ValueError) as exc:
-                    payload.update(
-                        {
-                            "ok": False,
-                            "status": "playing_handle_retirement_failed",
-                            "error_code": getattr(
-                                exc,
-                                "error_code",
-                                "PLAYING_HANDLE_RETIREMENT_FAILED",
-                            ),
-                            "message": str(exc),
-                            "agent_result": None,
-                            "automatic_retry": False,
-                        }
-                    )
-                    return payload
-            if agent_result["operation"] in {"waapi.call", "waapi.undoGroup"}:
-                projected_result = execution_result.get("result")
-                if agent_result["operation"] == "waapi.undoGroup" and isinstance(projected_result, Mapping):
-                    from wwise_waapi.owned_result_stages import public_result
-                    projected_result = public_result(projected_result)
-                if (
-                    transaction_api == POST_EVENT_URI
-                    and isinstance(agent_result.get("business_result"), Mapping)
-                ):
-                    projected_result = {
-                        "playing_handle": agent_result["business_result"][
-                            "playing_handle"
-                        ]
-                    }
-                verification_plan = prepared.get("verification_plan")
-                if (
-                    agent_result["operation"] == "waapi.call"
-                    and isinstance(projected_result, Mapping)
-                    and isinstance(verification_plan, Mapping)
-                    and verification_plan.get("uri")
-                    == SOURCE_CONTROL_GET_SOURCE_FILES_URI
-                    and isinstance(
-                        verification_plan.get("result_projection"), Mapping
-                    )
-                ):
-                    projected_result = project_source_control_result(
-                        SOURCE_CONTROL_GET_SOURCE_FILES_URI,
-                        projected_result,
-                        verification_plan["result_projection"],
-                    )
-                agent_result["result"] = projected_result
-            payload["agent_result"] = agent_result
-        return payload
-    raise GatewayInputError(f"unsupported transaction command: {args.command}")
 
 
 def selected_ui_boundary(result: Mapping[str, Any], *, live_info: Mapping[str, Any]) -> bool:

@@ -24,6 +24,7 @@ from wwise_waapi import (
     gateway_transaction_guard,
     gateway_transaction_limits,
     gateway_transaction_preview,
+    gateway_transaction_readback,
     gateway_transaction_review,
     gateway_transaction_undo,
 )
@@ -4709,7 +4710,7 @@ def test_large_successful_verify_is_digest_bounded_and_journal_stays_exact(
         business_state_verified=True,
     ).as_dict()
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_readback,
         "verify_prepared_operation",
         lambda *args, **kwargs: waapi_gateway.VerificationResult(
             operation="object.setNotes",
@@ -4950,7 +4951,7 @@ def test_native_directive_boundary_records_bounded_weak_success_projection(
     )
     full_verification = weak_verification.as_dict()
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_readback,
         "verify_prepared_operation",
         lambda *args, **kwargs: weak_verification,
     )
