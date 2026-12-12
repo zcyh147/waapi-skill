@@ -24,6 +24,25 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_transaction_decision import (  # noqa: E402
+    confirm_transaction,
+    reject_transaction,
+    show_transaction,
+)
+from wwise_waapi.gateway_transaction_policy import (  # noqa: E402
+    POLICY_AUTHORIZATION_AUTHORITY,
+    _verify_is_executed_project_transition,
+    require_current_preview_authority,
+    require_project_modification_policy,
+    require_transaction_execution_authorization,
+    require_transaction_preconnection_policy,
+    sealed_read_transaction_contract,
+    transaction_authorization,
+)
+from wwise_waapi.gateway_transaction_transition import (  # noqa: E402
+    strengthen_project_transition_verification,
+    transaction_post_execution_project_guard_policy,
+)
 from wwise_waapi.gateway_transaction_evidence import (  # noqa: E402
     execution_success_persistence_failure_payload,
     transaction_agent_result,
@@ -34,10 +53,6 @@ from wwise_waapi.gateway_transaction_limits import (  # noqa: E402
     TRANSACTION_VERIFY_SUCCESS_STDOUT_BUDGET_BYTES,
     layout_blueprint_terminal_budget,
     transaction_verify_terminal_budget,
-)
-from wwise_waapi.gateway_transaction_outcomes import (  # noqa: E402
-    transaction_history_view_payload,
-    transaction_none_state_outcome_payload,
 )
 from wwise_waapi.gateway_transaction_projection import (  # noqa: E402
     TRANSACTION_EXECUTE_SUCCESS_STDOUT_BUDGET_BYTES,
@@ -259,7 +274,7 @@ from wwise_waapi.gateway_transport import (  # noqa: E402
 from wwise_waapi.recovery import PREWRITE_GUARD_REJECTION, recovery_receipt
 from wwise_waapi.design_preview import design_preview, design_receipt  # noqa: E402
 from wwise_waapi.draft_authorization import (  # noqa: E402
-    DraftAction, PreviewAuthorization, draft_action, transaction_capability,
+    DraftAction, PreviewAuthorization, draft_action,
 )
 from wwise_waapi.native_catalog import NATIVE_HOSTS  # noqa: E402
 from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -375,11 +390,8 @@ from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMiss
 )
 from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     AUTHORING_UI_EXECUTION_PROFILE,
-    CONTEXT_RUNTIME_ONLY_POST_EXECUTION_URIS,
     CONSOLE_EXECUTION_PROFILE,
     POST_EXECUTION_PROJECT_GUARD_CONTEXT_RUNTIME_ONLY,
-    POST_EXECUTION_PROJECT_GUARD_POLICIES,
-    POST_EXECUTION_PROJECT_GUARD_REVALIDATE,
     PROJECT_GUARD_INVARIANT,
 )
 from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -430,7 +442,7 @@ from wwise_waapi.business_adapters import (  # noqa: E402  # pyright: ignore[rep
 from wwise_waapi.audio_import_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     AUDIO_IMPORT_BUSINESS_BATCH_MAX_ROWS,
 )
-from wwise_waapi.console_project_operations import CLI_PROJECT_FILE_URIS, CONSOLE_PROJECT_LOAD_URIS, exact_console_project_absence
+from wwise_waapi.console_project_operations import CONSOLE_PROJECT_LOAD_URIS, exact_console_project_absence
 from wwise_waapi.cli_console_business_cli import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     CliConsoleBusinessCliError,
     add_cli_console_plan_arguments,
@@ -639,16 +651,11 @@ from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[r
     TRANSACTION_PREVIEW_CONTRACT,
     TransactionGuardError,
     build_project_guard,
-    build_runtime_guard,
     build_transaction_preview_artifact,
     validate_transaction_context_runtime_guards,
     validate_transaction_guards,
 )
-from wwise_waapi.transaction_cleanup import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    project_persistent_artifact,
-)
 from wwise_waapi.transactions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    CONFIRMATION_TOKEN_MATERIAL_CONTRACT,
     STATE_DIRECTORY_ENV,
     InvalidTransition,
     PreviewAlreadyExists,
@@ -671,9 +678,6 @@ NAMED_OPERATION_WIRE_PATH_URIS: Mapping[str, str] = {
     ),
 }
 OBJECT_SET_BUSINESS_BATCH_MAX_ROWS = 8
-TRANSACTION_CONFIRMATION_BINDING_CONTRACT = (
-    "waapi-skill.confirmation-binding/v1"
-)
 MAX_MEDIA_POOL_RESULTS = 200
 MAX_MEDIA_POOL_FILTERS = 16
 MAX_MEDIA_POOL_DATABASES = 8
@@ -4136,434 +4140,13 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
         return list_gateway_operations(args, env=env)
     if args.command == "operation-schema":
         return describe_operation_schema(args, env=env)
-    if args.command in {"transaction-show", "confirm", "reject"}:
-        store = resolve_transaction_store(args, env=env)
-        transaction_id = args.transaction_id
-        if args.command == "transaction-show":
-            snapshot = store.load_snapshot(transaction_id)
-            record = snapshot.record
-            preview = snapshot.preview
-            events = snapshot.events
-            payload = {
-                "contract": GATEWAY_RESULT_CONTRACT,
-                "ok": True,
-                "status": "ok",
-                "command": "transaction-show",
-                "offline": True,
-                "transaction_id": transaction_id,
-                "state": record.state.value,
-                "artifact_hash": preview.artifact_hash,
-            }
-            if args.history_view is not None:
-                if args.summary_only or args.none_state_outcome is not None:
-                    raise GatewayInputError('History detail pages cannot be combined with summary or None-state views')
-                payload.update(transaction_history_view_payload(snapshot, args, envelope=payload,
-                    state_dir=resolve_transaction_state_directory(args, env=env)))
-                # Strictly read-only: no confirmation/execute continuation fallthrough.
-                return payload
-            if args.none_state_outcome is not None:
-                if args.summary_only:
-                    raise GatewayInputError('A None-state outcome detail page cannot be combined with --summary-only')
-                payload.update(transaction_none_state_outcome_payload(snapshot, args, envelope=payload,
-                    state_dir=resolve_transaction_state_directory(args, env=env)))
-                # This fixed read-only view never falls through to confirm/execute.
-                if gateway_json_document_size(payload) > 32 * 1024:
-                    raise GatewayResultShapeError('The complete outcome page and continuation exceed their fixed output bound',
-                        details={'transaction_id': args.transaction_id, 'view': args.none_state_outcome,
-                            'max_utf8_bytes': 32 * 1024, 'observed_utf8_bytes': gateway_json_document_size(payload)})
-                return payload
-            if args.outcome_artifact_hash or args.outcome_event_hash or args.outcome_page:
-                raise GatewayInputError('Outcome hash/page options require --none-state-outcome or --history-view')
-            if args.summary_only:
-                try:
-                    payload.update(transaction_show_summary(preview.artifact, events,
-                        state_dir=resolve_transaction_state_directory(args, env=env)))
-                except GatewayResultShapeError as exc:
-                    exc.details.update(
-                        {
-                            "transaction_id": transaction_id,
-                            "state": record.state.value,
-                            "artifact_hash": preview.artifact_hash,
-                        }
-                    )
-                    raise
-            else:
-                artifact_view = project_persistent_artifact(preview.artifact)
-                payload.update({"artifact": artifact_view, "events": list(events)})
-            staged = preview.artifact.get("request", {}).get("arguments", {}).get("voice_source_staging")
-            if staged is not None:
-                from wwise_waapi.voice_source_staging import projection as stage_projection
-                payload["staged_completion"] = stage_projection(staged, verified=record.state is TransactionState.VERIFIED)
-            if project_persistent_artifact(preview.artifact) != preview.artifact:
-                payload["artifact_projection"] = "persistent_project_guidance; artifact_hash_identifies_unchanged_stored_artifact"
-            if record.state is TransactionState.AWAITING_CONFIRMATION:
-                require_current_preview_authority(preview.artifact)
-                confirmation_token = snapshot.confirmation_token
-                if confirmation_token is None:
-                    raise GatewayInputError(
-                        "awaiting transaction snapshot did not produce a confirmation token"
-                    )
-                # Keep the actionable continuation after the complete review
-                # body.  If a large result is truncated before the immutable
-                # request or event evidence is visible, the confirm argv is
-                # not exposed early enough to invite an unsafe continuation.
-                payload["confirmation"] = {
-                    "contract": TRANSACTION_CONFIRMATION_BINDING_CONTRACT,
-                    "token": confirmation_token,
-                    "binding": {
-                        "material_contract": CONFIRMATION_TOKEN_MATERIAL_CONTRACT,
-                        "transaction_id": transaction_id,
-                        "artifact_hash": preview.artifact_hash,
-                        "state": record.state.value,
-                        "event_sequence": record.event_sequence,
-                        "last_event_hash": record.last_event_hash,
-                    },
-                }
-                payload["next_command"] = gateway_copy.transaction_next_command(
-                    "confirm",
-                    [
-                        "confirm",
-                        transaction_id,
-                        "--confirmation-token",
-                        confirmation_token,
-                    ],
-                    state_dir=args.state_dir,
-                    requires_explicit_user_confirmation=True,
-                )
-            elif record.state is TransactionState.POLICY_AUTHORIZED:
-                require_current_preview_authority(preview.artifact, policy_authorized=True)
-                authorization = transaction_authorization(
-                    record=record,
-                    events=events,
-                )
-                current_policy = load_gateway_config(env).config.project_modification_policy
-                payload["authorization"] = {
-                    **authorization,
-                    "current_policy": current_policy,
-                }
-                if current_policy == "allow_changes":
-                    payload["next_command"] = gateway_copy.transaction_next_command(
-                        "execute",
-                        ["execute", transaction_id],
-                        state_dir=args.state_dir,
-                    )
-                else:
-                    payload["policy_execution_blocked"] = True
-                    payload["repreview_required"] = True
-            return payload
-        if args.command == "confirm":
-            require_transaction_confirmation_policy(
-                store=store,
-                transaction_id=transaction_id,
-                env=env,
-            )
-            require_current_preview_authority(store.load_preview(transaction_id).artifact)
-            record = store.confirm(
-                transaction_id,
-                confirmation_token=args.confirmation_token,
-            )
-            return transaction_state_payload(
-                "confirm",
-                record,
-                offline=True,
-                state_dir=args.state_dir,
-            )
-        record = store.reject(transaction_id, details={"reason": args.reason})
-        return transaction_state_payload(
-            "reject",
-            record,
-            offline=True,
-            state_dir=args.state_dir,
-        )
+    if args.command == "transaction-show":
+        return show_transaction(args, env=env)
+    if args.command == "confirm":
+        return confirm_transaction(args, env=env)
+    if args.command == "reject":
+        return reject_transaction(args, env=env)
     raise GatewayInputError(f"unsupported offline command: {args.command}")
-
-
-def require_project_modification_policy(
-    *,
-    env: Mapping[str, str],
-    action: str,
-) -> str:
-    """Re-read and return the canonical policy at each mutation boundary."""
-
-    policy = load_gateway_config(env).config.project_modification_policy
-    if policy == "read_only":
-        raise GatewayInputError(
-            f"project_modification_policy=read_only blocks transaction {action}"
-        )
-    return policy
-
-
-POLICY_AUTHORIZATION_AUTHORITY = "caller_asserted_current_user_change_request"
-
-
-def sealed_read_transaction_contract(
-    artifact: Mapping[str, Any],
-) -> Mapping[str, Any] | None:
-    """Return a current, immutable read-transaction contract or fail closed.
-
-    A handful of reflected read functions use the transaction lane for bounded
-    schema validation and result verification.  ``read_only`` must permit those
-    reads without permitting a model to relabel a mutation.  Classification is
-    therefore restricted to a hash-checked ``waapi.call`` artifact whose
-    request, dispatch, sealed contract, and current packaged catalog all agree.
-    """
-
-    if artifact.get("contract") != TRANSACTION_PREVIEW_CONTRACT:
-        return None
-    request = artifact.get("request")
-    prepared = artifact.get("prepared_operation")
-    if not isinstance(request, Mapping) or not isinstance(prepared, Mapping):
-        return None
-    if request.get("operation") != "waapi.call" or prepared.get("request") != request:
-        return None
-    version = request.get("version")
-    arguments = request.get("arguments")
-    dispatch_payload = prepared.get("dispatch")
-    pre_state = prepared.get("pre_state")
-    if (
-        not isinstance(version, str)
-        or not isinstance(arguments, Mapping)
-        or not isinstance(dispatch_payload, Mapping)
-        or not isinstance(pre_state, Mapping)
-    ):
-        return None
-    api = arguments.get("api")
-    call_args = arguments.get("args", {})
-    call_options = arguments.get("options", {})
-    if (
-        not isinstance(api, str)
-        or not isinstance(call_args, Mapping)
-        or not isinstance(call_options, Mapping)
-        or dict(dispatch_payload)
-        != {
-            "uri": api,
-            "args": dict(call_args),
-            "options": dict(call_options),
-        }
-    ):
-        return None
-    sealed_contract = pre_state.get("execution_contract")
-    if not isinstance(sealed_contract, Mapping):
-        return None
-    try:
-        capability = transaction_capability(version, api)
-    except (CapabilityNotFoundError, ValueError):
-        return None
-    current_contract = capability.execution_contract
-    try:
-        request_validation = validate_semantic_payload(
-            api,
-            call_args,
-            call_options,
-            version=version,
-            authoring_ui_profile=api in MODEL_OPERATIONS,
-        )
-    except (SemanticValidationError, TypeError, ValueError):
-        return None
-    expected_sealed_contract = {
-        **dict(current_contract),
-        "request_validation": request_validation.as_dict(),
-        "request_validation_strength": (
-            "partial_reflected_schema"
-            if request_validation.unresolved_refs
-            else "complete_reflected_schema"
-        ),
-        "io_audit": None,
-    }
-    if (
-        capability.preferred_route != "transaction_operation"
-        or "waapi.call" not in capability.transaction_operations
-        or current_contract.get("effect") != "read"
-        or tuple(current_contract.get("accepted_authorization_modes", ()))
-        != (AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,)
-        or dict(sealed_contract) != expected_sealed_contract
-    ):
-        return None
-    execution_policy = artifact.get("execution_policy")
-    if (
-        not isinstance(execution_policy, Mapping)
-        or execution_policy.get("requires_authorization") is not True
-        or tuple(execution_policy.get("accepted_authorization_modes", ()))
-        != (AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,)
-    ):
-        return None
-    return current_contract
-
-
-def require_transaction_preconnection_policy(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> str:
-    """Block read-only policy violations before opening a WAAPI connection."""
-
-    policy = load_gateway_config(env).config.project_modification_policy
-    if policy != "read_only":
-        return policy
-    store = resolve_transaction_store(args, env=env)
-    try:
-        artifact = store.load_preview(args.transaction_id).artifact
-    except TransactionNotFound as exc:
-        raise GatewayInputError(
-            "project_modification_policy=read_only blocks transaction execution"
-        ) from exc
-    if not isinstance(artifact, Mapping) or sealed_read_transaction_contract(artifact) is None:
-        raise GatewayInputError(
-            "project_modification_policy=read_only blocks transaction execution"
-        )
-    return policy
-
-
-def _verify_is_executed_project_transition(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> bool:
-    """Recognize the one verify lane allowed to wait for Authoring to settle."""
-
-    if args.command != "verify":
-        return False
-    try:
-        store = resolve_transaction_store(args, env=env)
-        if store.load(args.transaction_id).state is not TransactionState.EXECUTED_UNVERIFIED:
-            return False
-        artifact = store.load_preview(args.transaction_id).artifact
-        request = require_mapping(artifact.get("request"), "transaction request")
-        version = request.get("version")
-        if not isinstance(version, str):
-            return False
-        mode, _target = transaction_project_guard_spec(request, version=version)
-    except (GatewayInputError, TransactionNotFound, InvalidTransition, ValueError):
-        return False
-    return mode != PROJECT_GUARD_INVARIANT
-
-
-def require_transaction_confirmation_policy(
-    *,
-    store: TransactionStore,
-    transaction_id: str,
-    env: Mapping[str, str],
-) -> str:
-    """Permit explicit confirmation in read-only mode only for sealed reads."""
-
-    policy = load_gateway_config(env).config.project_modification_policy
-    if policy != "read_only":
-        return policy
-    try:
-        artifact = store.load_preview(transaction_id).artifact
-    except TransactionNotFound as exc:
-        raise GatewayInputError(
-            "project_modification_policy=read_only blocks transaction confirmation"
-        ) from exc
-    if not isinstance(artifact, Mapping) or sealed_read_transaction_contract(artifact) is None:
-        raise GatewayInputError(
-            "project_modification_policy=read_only blocks transaction confirmation"
-        )
-    return policy
-
-
-def require_current_preview_authority(
-    artifact: Mapping[str, Any], *, policy_authorized: bool = False,
-) -> PreviewAuthorization:
-    """Never issue new authority from historical or incomplete Preview evidence."""
-
-    decision = PreviewAuthorization.for_artifact(artifact, policy_authorized=policy_authorized)
-    if artifact.get("runtime_guard") != build_runtime_guard(gateway_config.SKILL_ROOT, artifact["request"]["version"]):
-        raise GatewayInputError("Packaged runtime changed. Recreate the Preview.")
-    return decision
-
-
-def transaction_authorization(
-    *,
-    record: Any,
-    events: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
-    """Project the durable execution authority without conflating policy and consent."""
-
-    if record.state is TransactionState.CONFIRMED:
-        if not any(event.get("event_type") == "confirmed" for event in events):
-            raise GatewayInputError(
-                "confirmed transaction is missing its durable confirmation event"
-            )
-        return {
-            "mode": AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
-            "explicit_confirmation": True,
-            "notice_required": False,
-        }
-    if record.state is TransactionState.POLICY_AUTHORIZED:
-        event = next(
-            (
-                candidate
-                for candidate in reversed(events)
-                if candidate.get("event_type") == "policy_authorized"
-            ),
-            None,
-        )
-        details = event.get("details") if isinstance(event, Mapping) else None
-        if not isinstance(details, Mapping):
-            raise GatewayInputError(
-                "policy-authorized transaction is missing its durable authorization event"
-            )
-        if (
-            details.get("policy") != "allow_changes"
-            or details.get("authority") != POLICY_AUTHORIZATION_AUTHORITY
-            or details.get("explicit_confirmation") is not False
-        ):
-            raise GatewayInputError(
-                "policy-authorized transaction has invalid durable authorization evidence"
-            )
-        return {
-            "mode": AUTHORIZATION_MODE_POLICY,
-            "policy": "allow_changes",
-            "authority": POLICY_AUTHORIZATION_AUTHORITY,
-            "explicit_confirmation": False,
-            "notice_required": True,
-        }
-    raise InvalidTransition(
-        f"Transaction {record.transaction_id!r} is not authorized for execution; "
-        f"current state is {record.state.value!r}."
-    )
-
-
-def require_transaction_execution_authorization(
-    *,
-    record: Any,
-    events: Sequence[Mapping[str, Any]],
-    env: Mapping[str, str],
-    read_only_transaction: bool = False,
-) -> dict[str, Any]:
-    """Revalidate durable authority and the current external policy before dispatch."""
-
-    authorization = transaction_authorization(record=record, events=events)
-    current_policy = load_gateway_config(env).config.project_modification_policy
-    if read_only_transaction:
-        if (
-            record.state is not TransactionState.CONFIRMED
-            or authorization.get("mode")
-            != AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION
-        ):
-            raise GatewayInputError(
-                "Read transactions require durable explicit confirmation."
-            )
-        return {
-            **authorization,
-            "current_policy": current_policy,
-            "read_only_transaction": True,
-        }
-    if current_policy == "read_only":
-        raise GatewayInputError(
-            "project_modification_policy=read_only blocks transaction execution"
-        )
-    if (
-        record.state is TransactionState.POLICY_AUTHORIZED
-        and current_policy != "allow_changes"
-    ):
-        raise GatewayInputError(
-            "A policy-authorized transaction can execute only while "
-            "project_modification_policy=allow_changes; create a new preview "
-            "under the current policy."
-        )
-    return {**authorization, "current_policy": current_policy}
 
 
 def resolve_profiler_voice_path(
@@ -16350,32 +15933,6 @@ def _compact_object_set_update_continuation(
     return compact
 
 
-def transaction_state_payload(
-    command: str,
-    record: Any,
-    *,
-    offline: bool,
-    state_dir: str | Path | None = None,
-) -> dict[str, Any]:
-    payload = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": True,
-        "status": record.state.value,
-        "command": command,
-        "offline": offline,
-        "transaction_id": record.transaction_id,
-        "state": record.state.value,
-        "artifact_hash": record.artifact_hash,
-    }
-    if command == "confirm" and record.state is TransactionState.CONFIRMED:
-        payload["next_command"] = gateway_copy.transaction_next_command(
-            "execute",
-            ["execute", record.transaction_id],
-            state_dir=state_dir,
-        )
-    return payload
-
-
 def _operation_draft_projection_handles(value: Any) -> set[str]:
     handles: set[str] = set()
     if isinstance(value, Mapping):
@@ -20932,162 +20489,6 @@ def operation_draft_payload(
         "offline": offline,
         "draft": draft,
     }
-
-
-def transaction_post_execution_project_guard_policy(
-    request: Mapping[str, Any],
-    prepared: Mapping[str, Any],
-    *,
-    version: str,
-) -> str:
-    """Read the post-execution project policy sealed into the preview."""
-
-    if request.get("operation") != "waapi.call":
-        return POST_EXECUTION_PROJECT_GUARD_REVALIDATE
-    arguments = require_mapping(request.get("arguments"), "waapi.call arguments")
-    api = arguments.get("api")
-    if not isinstance(api, str):
-        raise GatewayInputError("waapi.call preview lacks an API URI")
-    prepared_request = require_mapping(prepared.get("request"), "prepared request")
-    if prepared_request != request:
-        raise GatewayInputError(
-            "Prepared request does not match the immutable transaction request"
-        )
-    dispatch_payload = require_mapping(prepared.get("dispatch"), "prepared dispatch")
-    pre_state = require_mapping(prepared.get("pre_state"), "prepared pre-state")
-    expected_args = dict(require_mapping(arguments.get("args", {}), "waapi.call args"))
-    if api == "ak.wwise.core.blendContainer.addAssignment" and "blend_assignment" in pre_state:
-        from wwise_waapi.blend_assignment import materialize_index
-        plan = require_mapping(pre_state["blend_assignment"], "sealed Blend assignment plan")
-        before = require_mapping(plan.get("before"), "sealed Blend assignment before state")
-        assignments = before.get("assignments")
-        if not isinstance(assignments, list):
-            raise GatewayInputError("Blend index materialization requires its sealed assignment snapshot")
-        expected_args = materialize_index(expected_args, len(assignments))
-    expected_dispatch = {
-        "uri": api,
-        "args": expected_args,
-        "options": dict(require_mapping(arguments.get("options", {}), "waapi.call options")),
-    }
-    if dispatch_payload != expected_dispatch:
-        raise GatewayInputError(
-            "Prepared dispatch does not match the immutable transaction request"
-        )
-    sealed_contract = require_mapping(
-        pre_state.get("execution_contract"),
-        "prepared execution contract",
-    )
-    if sealed_contract.get("version") != version or sealed_contract.get("uri") != api:
-        raise GatewayInputError(
-            "Prepared execution contract does not match the immutable versioned request"
-        )
-    policy = sealed_contract.get("post_execution_project_guard_policy")
-    if not isinstance(policy, str) or policy not in POST_EXECUTION_PROJECT_GUARD_POLICIES:
-        raise GatewayInputError(
-            f"Execution contract for {api!r} has unsupported "
-            f"post_execution_project_guard_policy {policy!r}"
-        )
-    current_contract = transaction_capability(version, api).execution_contract
-    current_policy = current_contract.get("post_execution_project_guard_policy")
-    if not isinstance(current_policy, str) or current_policy not in POST_EXECUTION_PROJECT_GUARD_POLICIES:
-        raise GatewayInputError(
-            f"Packaged execution contract for {api!r} lacks an explicit supported "
-            "post-execution project-guard policy"
-        )
-    if policy != current_policy:
-        raise GatewayInputError(
-            f"Prepared execution contract for {api!r} no longer matches the packaged "
-            "post-execution project-guard policy"
-        )
-    if (
-        policy == POST_EXECUTION_PROJECT_GUARD_CONTEXT_RUNTIME_ONLY
-        and (
-            api not in CONTEXT_RUNTIME_ONLY_POST_EXECUTION_URIS
-            or sealed_contract.get("route") != "isolated_transaction"
-            or sealed_contract.get("project_guard_mode") != PROJECT_GUARD_INVARIANT
-            or sealed_contract.get("verification_strategy") != "result_schema"
-            or current_contract.get("route") != "isolated_transaction"
-            or current_contract.get("project_guard_mode") != PROJECT_GUARD_INVARIANT
-            or current_contract.get("verification_strategy") != "result_schema"
-            or require_mapping(
-                prepared.get("verification_plan"),
-                "prepared verification plan",
-            )
-            != ({
-                "kind": "console-project-process",
-                "uri": api,
-                "version": version,
-                "base_result_strategy": "result_schema",
-            } if api in CLI_PROJECT_FILE_URIS else {
-                "kind": "result-schema",
-                "uri": api,
-                "version": version,
-                "strategy": "result_schema",
-            })
-        )
-    ):
-        raise GatewayInputError(
-            "The context/runtime-only post-execution policy requires the sealed "
-            "reviewed explicit-project Wwise CLI isolated/result-schema contract"
-        )
-    return policy
-
-
-def strengthen_project_transition_verification(
-    verification: VerificationResult,
-    *,
-    guard_validation: Mapping[str, Any],
-    project_call: Mapping[str, Any],
-    project_creation: bool = False,
-    project_opening: bool = False,
-) -> VerificationResult:
-    """Combine the transition with any independently observed creation effect."""
-
-    if not verification.ok:
-        return verification
-    transition = guard_validation.get("project_transition")
-    if not isinstance(transition, Mapping) or transition.get("matched") is not True:
-        raise GatewayInputError(
-            "Project transition verification requires one matched structured postcondition"
-        )
-    assertion = {
-        "name": "live project matches the immutable transition postcondition",
-        "passed": True,
-        "evidence": dict(transition),
-    }
-    readback = {
-        "kind": "project-transition-observation",
-        "call": dispatch_call_summary(project_call),
-        "project": transition.get("actual"),
-    }
-    assertions = [*verification.assertions, assertion]
-    business_verified = True
-    if project_creation or project_opening:
-        artifacts = [row for row in verification.readbacks
-            if row.get('kind') in {'console-created-project-artifact', 'authoring-created-project-artifact', 'console-open-project-identity'}]
-        if len(artifacts) != 1:
-            raise GatewayInputError('Project transition requires its independent saved identity observation')
-        saved = artifacts[0]['project']
-        actual = transition.get('actual', {})
-        identity_matches = (_canonical_guid(saved.get('id')) and _canonical_guid(actual.get('id'))
-            and saved['id'].upper() == actual['id'].upper()
-            and saved.get('name') == actual.get('name'))
-        assertions.append({'name': 'Saved project identity matches the observed open project',
-            'passed': identity_matches, 'evidence': {'saved': saved, 'live': actual}})
-        business_verified = identity_matches and (project_opening or verification.business_state_verified)
-    passed = all(row.get('passed') is True for row in assertions)
-    return VerificationResult(
-        operation=verification.operation,
-        status=('verification_failed' if not passed else 'verified' if business_verified else 'result_schema_checked'),
-        assertions=tuple(assertions),
-        readbacks=(*verification.readbacks, readback),
-        message=('The returned WAAPI payload and live project transition postcondition both passed.' if not (project_creation or project_opening) else
-            'Saved artifact identity does not match the observed project.' if not passed else
-            'The returned WAAPI payload and requested project transition/effect checks passed.' if business_verified else
-            'The project transition passed; requested artifact semantics remain explicitly unresolved.'),
-        verification_strength=f"{verification.verification_strength}+project_transition_readback",
-        business_state_verified=business_verified,
-    )
 
 
 def parse_operation_draft_cli_actions(
