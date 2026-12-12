@@ -2,10 +2,44 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Any, Mapping
 
 from .builders.common import SemanticEnvelope, SemanticPreview
 from .builders.schema import validate_resolved_semantic_payload, validate_semantic_payload
+from .operation_contracts import OperationRequest, json_mapping as _json_mapping
+
+
+PREPARED_OPERATION_CONTRACT = "waapi-skill.prepared-operation/v1"
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedOperation:
+    request: OperationRequest
+    semantic_preview: SemanticPreview
+    resolved_roles: Mapping[str, Any]
+    preflight_reads: tuple[Mapping[str, Any], ...]
+    pre_state: Mapping[str, Any]
+    verification_plan: Mapping[str, Any]
+    cleanup: Mapping[str, Any]
+    warnings: tuple[str, ...] = ()
+
+    def as_dict(self) -> dict[str, Any]:
+        return {
+            "contract": PREPARED_OPERATION_CONTRACT,
+            "request": self.request.as_dict(),
+            "operation": self.request.operation,
+            "version": self.request.version,
+            "dispatch": self.semantic_preview.dispatch_payload(),
+            "semantic_preview": self.semantic_preview.as_dict(),
+            "resolved_roles": {key: _json_mapping(value) for key, value in self.resolved_roles.items()},
+            "preflight_reads": [_json_mapping(item) for item in self.preflight_reads],
+            "pre_state": _json_mapping(self.pre_state),
+            "verification_plan": _json_mapping(self.verification_plan),
+            "cleanup": _json_mapping(self.cleanup),
+            "warnings": list(self.warnings),
+            "raw_dispatch_allowed": False,
+        }
 
 
 OBJECT_SET_URI = "ak.wwise.core.object.set"
