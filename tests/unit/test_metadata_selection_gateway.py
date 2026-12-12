@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from wwise_waapi import gateway_copy
 
 from tests.unit.test_field_interface_closure_gateway import FieldTask, FIRST, SECOND, VERSIONS
 
@@ -62,7 +63,7 @@ def test_large_selected_metadata_is_paged_and_field_can_be_declared(tmp_path: Pa
     if shell_family == "windows":
         import types
         from tests.unit.test_object_graph_business_gateway import gateway
-        original = gateway.transaction_next_command
+        original = gateway_copy.transaction_next_command
         def windows_continuation(*args, **kwargs):
             actual_os = gateway.os
             gateway.os = types.SimpleNamespace(**{**vars(actual_os), "name": "nt"})
@@ -70,7 +71,7 @@ def test_large_selected_metadata_is_paged_and_field_can_be_declared(tmp_path: Pa
                 return original(*args, **kwargs)
             finally:
                 gateway.os = actual_os
-        monkeypatch.setattr(gateway, "transaction_next_command", windows_continuation)
+        monkeypatch.setattr(gateway_copy, "transaction_next_command", windows_continuation)
     task = FieldTask(tmp_path, version, "object.setProperty")
     text = "声" * 16000
     task.metadata["FadeTime"]["display"] = {"name": "Fade Time", "description": text}

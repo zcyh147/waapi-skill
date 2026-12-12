@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
+from wwise_waapi import gateway_copy
 
 from wwise_waapi.metadata_discovery import metadata_typed_value_type
 from wwise_waapi.versions import SUPPORTED_WWISE_VERSION_KEYS
@@ -300,7 +301,7 @@ def test_public_metadata_result_bank_preserves_each_selected_native_fact(tmp_pat
 def _metadata_command_platform(monkeypatch, platform: str) -> None:
     if platform == "windows":
         import types
-        original = waapi_gateway.transaction_next_command
+        original = gateway_copy.transaction_next_command
         def windows_command(*args, **kwargs):
             actual = waapi_gateway.os
             waapi_gateway.os = types.SimpleNamespace(**{**vars(actual), "name": "nt"})
@@ -308,7 +309,7 @@ def _metadata_command_platform(monkeypatch, platform: str) -> None:
                 return original(*args, **kwargs)
             finally:
                 waapi_gateway.os = actual
-        monkeypatch.setattr(waapi_gateway, "transaction_next_command", windows_command)
+        monkeypatch.setattr(gateway_copy, "transaction_next_command", windows_command)
 
 
 def _assert_metadata_command(command, platform: str) -> None:
@@ -1776,7 +1777,7 @@ def test_metadata_detail_rejects_malformed_optional_objects(tmp_path: Path, key:
 
 def test_metadata_detail_windows_envelopes_fit_the_public_page_bound(tmp_path: Path, monkeypatch) -> None:
     import types
-    original = waapi_gateway.transaction_next_command
+    original = gateway_copy.transaction_next_command
     def windows_continuation(*args, **kwargs):
         actual_os = waapi_gateway.os
         waapi_gateway.os = types.SimpleNamespace(**{**vars(actual_os), "name": "nt"})
@@ -1784,7 +1785,7 @@ def test_metadata_detail_windows_envelopes_fit_the_public_page_bound(tmp_path: P
             return original(*args, **kwargs)
         finally:
             waapi_gateway.os = actual_os
-    monkeypatch.setattr(waapi_gateway, "transaction_next_command", windows_continuation)
+    monkeypatch.setattr(gateway_copy, "transaction_next_command", windows_continuation)
     responses = _metadata_responses(tmp_path)
     responses[GET_PROPERTY_INFO_URI] = {"name": "Volume", "type": "Real32", "display": {"description": "声" * 20000},
                                         "restriction": {"type": "enum", "values": [{"value": i, "displayName": str(i)} for i in range(100)]}}

@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 from pathlib import Path
 import pytest
+from wwise_waapi import gateway_copy
 from tests.unit.test_field_interface_closure_gateway import FieldTask, FIRST, gateway
 from tests.semantic.support.codex_gateway_broker import CodexGatewayBroker, ExpectedGatewayStep, ResponseBinding
 from tests.semantic.support.codex_repair_cases import metadata_chain_proven
@@ -41,7 +42,7 @@ def producer_chain(tmp_path, monkeypatch, *, equals=False):
 @pytest.mark.parametrize("dynamic", [False, True])
 @pytest.mark.parametrize("equals", [False, True])
 def test_real_draft_browse_and_selection_revisions_cross_authenticated_broker(tmp_path, monkeypatch, fault, dynamic, equals):
-    monkeypatch.setattr(gateway, "GATEWAY_RUNNER_PATH", tmp_path / "transport/scripts/run.py")
+    monkeypatch.setattr(gateway_copy, "GATEWAY_RUNNER_PATH", tmp_path / "transport/scripts/run.py")
     rows = producer_chain(tmp_path, monkeypatch, equals=equals)
     if fault == "list_increment":
         rows[2][1]["draft"]["revision"] = 3

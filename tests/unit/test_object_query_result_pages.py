@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import pytest
+from wwise_waapi import gateway_copy
 from tests.unit.test_waapi_gateway import FakeClient, gateway_env, live_info, PROJECT_GUID, waapi_gateway as gateway
 
 VERSIONS = ('2021.1', '2022.1', '2023.1', '2024.1', '2025.1')
@@ -279,7 +280,7 @@ def test_large_identity_is_explicitly_omitted_from_headers_and_never_mutation_ca
 @pytest.mark.parametrize('version', ['2025.1'])
 def test_windows_query_page_command_is_short_exact_and_context_bound(tmp_path, version, monkeypatch):
     import types
-    original = gateway.transaction_next_command
+    original = gateway_copy.transaction_next_command
     def windows_command(*args, **kwargs):
         actual = gateway.os
         gateway.os = types.SimpleNamespace(**{**vars(actual), 'name': 'nt'})
@@ -287,7 +288,7 @@ def test_windows_query_page_command_is_short_exact_and_context_bound(tmp_path, v
             return original(*args, **kwargs)
         finally:
             gateway.os = actual
-    monkeypatch.setattr(gateway, 'transaction_next_command', windows_command)
+    monkeypatch.setattr(gateway_copy, 'transaction_next_command', windows_command)
     task = QueryTask(tmp_path, version)
     first = task.first('--platform', '平台声' * 50, '--language', '語言' * 50)
     command = first['agent_result']['next_command']
@@ -336,7 +337,7 @@ def test_missing_host_session_discloses_partial_read_without_unbound_continuatio
 
 def test_large_detail_semantic_preview_survives_as_lossless_entries_in_short_windows_pages(tmp_path, monkeypatch):
     import types
-    original = gateway.transaction_next_command
+    original = gateway_copy.transaction_next_command
     def windows_command(*args, **kwargs):
         actual = gateway.os
         gateway.os = types.SimpleNamespace(**{**vars(actual), 'name': 'nt'})
@@ -344,7 +345,7 @@ def test_large_detail_semantic_preview_survives_as_lossless_entries_in_short_win
             return original(*args, **kwargs)
         finally:
             gateway.os = actual
-    monkeypatch.setattr(gateway, 'transaction_next_command', windows_command)
+    monkeypatch.setattr(gateway_copy, 'transaction_next_command', windows_command)
     task = QueryTask(tmp_path)
     term = '声' * 1500
     # Legal bounded closed declaration, not a raw native payload or expression.
@@ -471,7 +472,7 @@ class LongFieldTask(QueryTask):
 def test_query_pages_recover_exact_native_map_key_larger_than_one_fragment_page(tmp_path, version, key_style, monkeypatch):
     if key_style == 'astral':
         import types
-        original = gateway.transaction_next_command
+        original = gateway_copy.transaction_next_command
         def windows_command(*args, **kwargs):
             actual = gateway.os
             gateway.os = types.SimpleNamespace(**{**vars(actual), 'name': 'nt'})
@@ -479,7 +480,7 @@ def test_query_pages_recover_exact_native_map_key_larger_than_one_fragment_page(
                 return original(*args, **kwargs)
             finally:
                 gateway.os = actual
-        monkeypatch.setattr(gateway, 'transaction_next_command', windows_command)
+        monkeypatch.setattr(gateway_copy, 'transaction_next_command', windows_command)
     task = LongFieldTask(tmp_path, version)
     task.field = 'NativeProperty' + {'ascii': 'A' * 25000, 'escaped-unicode': '声~/' * 9000, 'astral': '𝄞🎧/' * 5000}[key_style]
     task.row['notes'] += '\\quoted " /~\n🎧\t'
