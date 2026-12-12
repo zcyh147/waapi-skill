@@ -23,6 +23,7 @@ from enum import Enum
 from pathlib import Path
 from typing import Any, Callable, Collection, Iterator, Mapping, Sequence
 
+from .authorization import DEFAULT_TRANSACTION_AUTHORIZATION_MODES
 from .business_declaration_state import (
     BUSINESS_SESSION_UPDATE_EVENTS,
     BusinessDeclarationSession,
@@ -31,6 +32,7 @@ from .business_declaration_state import (
 from .business_declarations import BusinessContext, BusinessDeclarationError
 from .business_adapters import business_adapter
 from .canonical import canonical_json_bytes, canonical_sha256
+from .draft_authorization import PreviewAuthorization
 from .filesystem_security import path_is_link_or_reparse
 from .operation_composer import (
     MAX_TYPED_ACTIONS_PER_APPLY,
@@ -360,6 +362,28 @@ class OperationDraftRecord:
     seal: Mapping[str, Any] | None = None
     connection_binding: Mapping[str, Any] | None = None
     intent: str | None = None
+
+    def require_reviewed_design(self, revision: int, policy: str | None) -> Mapping[str, Any]:
+        _require_expected_revision(self, revision)
+        if (
+            self.intent != "design" or self.state is not OperationDraftState.EDITABLE
+            or self.check is None or self.check.get("source_revision") != revision - 1
+            or "design_preview" not in self.check
+            or (self.composition or {}).get("compound_parent") is not None
+        ):
+            raise OperationDraftCheckRequired(
+                "Request a change only from the current reviewed Design Preview of a top-level Draft."
+            )
+        if policy == "read_only":
+            raise OperationDraftInvalidTransition("read_only blocks a change request.")
+        if policy is None or self.check.get("design_policy") != policy:
+            raise OperationDraftBindingDrift("Policy changed. Review a fresh design first.")
+        return self.check
+
+    def require_reviewed_change_policy(self, policy: str) -> None:
+        if self.check is not None and "reviewed_design" in self.check:
+            if self.check["reviewed_design"]["design_policy"] != policy:
+                raise OperationDraftBindingDrift("Policy changed. Review a fresh design first.")
 
     def require_standard_intent(self) -> None:
         if self.intent is None:
@@ -1045,6 +1069,7 @@ class OperationDraftStore:
         business_preview: BusinessPreview | None = None,
         design_preview: Mapping[str, Any] | None = None,
         design_policy: str | None = None,
+        request_change: bool = False,
         now: datetime | None = None,
     ) -> OperationDraftRecord:
         """CAS-publish bounded successful live-check evidence."""
@@ -1161,6 +1186,23 @@ class OperationDraftStore:
                 if record.operation != 'object.copy':
                     raise ValueError('Source file authority belongs only to a checked copy')
                 check['source_copy_file_binding'] = dict(source_copy_file_binding)
+            if request_change:
+                reviewed = record.require_reviewed_design(expected_revision, design_policy)
+                # Under the same CAS lock, only the check time and source
+                # revision may differ from the design the user reviewed.
+                if reviewed != {
+                    **check, "source_revision": expected_revision - 1,
+                    "checked_at": reviewed["checked_at"],
+                }:
+                    raise OperationDraftBindingDrift(
+                        "Reviewed design bindings changed. Review a fresh design first."
+                    )
+                del check["design_preview"], check["design_policy"]
+                check["reviewed_design"] = dict(reviewed)
+            elif record.check is not None and "reviewed_design" in record.check:
+                raise OperationDraftInvalidTransition(
+                    "Follow the checked change request or start a fresh design."
+                )
             if len(canonical_json_bytes(check)) > MAX_OPERATION_DRAFT_EVIDENCE_BYTES:
                 raise OperationDraftLimitExceeded(
                     "Operation Draft check evidence exceeds its fixed byte ceiling.",
@@ -1168,7 +1210,7 @@ class OperationDraftStore:
                 )
             updated = OperationDraftRecord(
                 connection_binding=record.connection_binding,
-                intent=record.intent,
+                intent="standard" if request_change else record.intent,
                 draft_id=record.draft_id,
                 state=record.state,
                 revision=record.revision + 1,
@@ -1186,7 +1228,7 @@ class OperationDraftStore:
                         draft_id=record.draft_id,
                         sequence=len(record.audit) + 1,
                         revision=record.revision + 1,
-                        event_type="checked",
+                        event_type="change_requested" if request_change else "checked",
                         from_state=record.state,
                         to_state=record.state,
                         timestamp=checked_at,
@@ -1245,6 +1287,7 @@ class OperationDraftStore:
             )
             record = loaded.record
             record.require_standard_intent()
+            record.require_reviewed_change_policy(policy)
             if record.schema_version != OPERATION_DRAFT_SCHEMA_VERSION:
                 raise OperationDraftRecreateRequired(
                     "This legacy Operation Draft must be recreated before it can be sealed."
@@ -1407,11 +1450,8 @@ class OperationDraftStore:
                 raise OperationDraftSealReplayMismatch(
                     "Seal commit does not match the durable source-revision reservation."
                 )
-            expected_transaction_state = (
-                "policy_authorized"
-                if seal.get("apply") is True
-                and seal.get("policy") == "allow_changes"
-                else "awaiting_confirmation"
+            expected_transaction_state = PreviewAuthorization.for_request(seal["request"]).preview_state(
+                apply=seal["apply"], policy=seal["policy"],
             )
             if transaction_state != expected_transaction_state:
                 raise OperationDraftSealReplayMismatch(
@@ -2545,6 +2585,8 @@ def _validate_durable_check(
         if check.get("design_policy") not in ("read_only", "ask_before_changes", "allow_changes"):
             raise ValueError("draft design policy is invalid")
         expected.update({"design_preview", "design_policy"})
+    elif "reviewed_design" in check:
+        expected.add("reviewed_design")
     if 'source_copy_file_binding' in check:
         from .source_copy_proof import validate_file_binding
         validate_file_binding(check['source_copy_file_binding'], operation_version)
@@ -2564,6 +2606,21 @@ def _validate_durable_check(
         raise ValueError("draft check timestamp is invalid")
     if _parse_timestamp(checked_at) > _parse_timestamp(updated_at):
         raise ValueError("draft check timestamp exceeds the record timestamp")
+    if "reviewed_design" in check:
+        prior = check["reviewed_design"]
+        if not isinstance(prior, dict) or "reviewed_design" in prior:
+            raise ValueError("invalid reviewed design")
+        _validate_durable_check(
+            prior, revision=source_revision, state=OperationDraftState.EDITABLE,
+            operation_version=operation_version, schema_digest=schema_digest,
+            composer_digest=composer_digest, updated_at=checked_at,
+        )
+        if prior.get("design_policy") not in ("allow_changes", "ask_before_changes") or prior != {
+            **{k: v for k, v in check.items() if k != "reviewed_design"},
+            "checked_at": prior["checked_at"], "source_revision": source_revision - 1,
+            "design_preview": prior["design_preview"], "design_policy": prior["design_policy"],
+        }:
+            raise ValueError("change request differs from its reviewed design")
     if (
         check.get("live_version") != operation_version
         or check.get("schema_digest") != schema_digest
@@ -2598,6 +2655,7 @@ def _validate_durable_seal(
     revision: int,
     state: OperationDraftState,
     version: str,
+    historical: bool,
     schema_digest: str,
     composer_digest: str,
     check: Mapping[str, Any] | None,
@@ -2631,6 +2689,12 @@ def _validate_durable_seal(
         raise ValueError("draft seal fields are invalid")
     if check is None:
         raise ValueError("draft seal is missing its source check")
+    if "reviewed_design" in check and (
+        check["reviewed_design"]["design_policy"] != seal.get("policy")
+        or check["source_revision"] + 1 != seal.get("source_revision")
+        or seal.get("apply") is not True
+    ):
+        raise ValueError("draft seal differs from the requested change")
     source_revision = seal.get("source_revision")
     if (
         isinstance(source_revision, bool)
@@ -2701,10 +2765,14 @@ def _validate_durable_seal(
         ):
             raise ValueError("draft seal reservation state is invalid")
     elif state is OperationDraftState.SEALED:
-        expected_transaction_state = (
-            "policy_authorized"
-            if seal.get("apply") is True and seal.get("policy") == "allow_changes"
-            else "awaiting_confirmation"
+        # Pre-intent seals remain offline archive evidence only. Preserve their
+        # original interpretation without consulting the current URI catalog.
+        decision = (
+            PreviewAuthorization(DEFAULT_TRANSACTION_AUTHORIZATION_MODES, read=False)
+            if historical else PreviewAuthorization.for_request(request)
+        )
+        expected_transaction_state = decision.preview_state(
+            apply=seal["apply"], policy=seal["policy"],
         )
         if (
             revision != source_revision + 2
@@ -3068,11 +3136,21 @@ def _record_from_mapping(
             raise ValueError("a design cannot have a seal")
         if check is not None and (payload.get("intent") == "design") != ("design_preview" in check):
             raise ValueError("draft intent does not match checked evidence")
+        if check is not None and "reviewed_design" in check:
+            prior = check["reviewed_design"]
+            if (
+                payload.get("intent") != "standard"
+                or prior["design_preview"]["operation"] != payload["operation"]
+                or payload["audit"][check["source_revision"]]["event_type"] != "change_requested"
+                or payload["audit"][prior["source_revision"]]["event_type"] != "checked"
+            ):
+                raise ValueError("invalid reviewed design revision")
         seal = _validate_durable_seal(
             payload["seal"],
             revision=revision,
             state=state,
             version=payload["version"],
+            historical="intent" not in payload,
             schema_digest=schema_digest,
             composer_digest=composer_digest,
             check=check,

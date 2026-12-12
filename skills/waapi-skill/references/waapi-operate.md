@@ -26,7 +26,7 @@ Skip schema/catalog discovery. Incomplete JSON stops.
 
 ### New transaction
 
-Clarify intent. For review add `--design` to `operation-schema` or `request-schema`. Report Design Preview effects and limits, then stop. Never save, confirm or execute it.
+Follow `SKILL.md` for `--design` and later `--request-change`. Never save, confirm or execute a design. Without a Draft require fresh target selection and a new typed request. New Previews need fresh authorization.
 
 For a prior-query subset, exact-ID read every selected GUID and match name/type/path before the transaction contract; schema/metadata remain required.
 

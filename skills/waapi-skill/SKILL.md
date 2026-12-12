@@ -173,12 +173,14 @@ Conditional read for a query not fully covered by the fixed commands, exact-iden
 
 Use operate for changes and design previews. An exact path/GUID identity preflight inside a change request is part of the operate lane; read only `references/waapi-operate.md` for that task.
 
-Clarify ambiguous intent first. For review only, add `--design` to `operation-schema` or `request-schema`. Follow its returned route, report effects and limits, then stop at Design Preview under every policy. Never confirm or execute it.
+Clarify ambiguous intent first. For review add `--design` to `operation-schema` or `request-schema`. Follow its route, report effects and limits, then stop at Design Preview under every policy. Never confirm or execute it.
+
+Only on a later explicit change request reuse this task's reviewed Draft with `draft-check <id> --task-authority <original> --expected-revision <reviewed> --request-change`. Stop on drift.
 
 Finish any required selected-subset exact-ID readback first. Finish any user-requested exact path/type preflight before `operation-schema object.create`. Only an explicit before-preview type/path check of the same-name request root triggers it; a parent path, preserved sibling, or post-execution verification does not.
 After that preflight, use `operation-schema` and its sole continuation. Business declarations start the Draft first, bind the exact owner or new-object kind, and use returned discovery commands for requested dynamic fields. Common fields use disclosed business parameters; dynamic fields use copied Field Handles. In every case, never infer a native token or scope.
 
-For actual changes follow `session_context` policy. Copy `preview-from-draft` exactly, never append `--apply`.
+For actual changes follow `session_context` policy and copy the returned `preview-from-draft` continuation exactly. Never append `--apply` to `preview-from-draft`.
 
 - `read_only` blocks changes.
 - `ask_before_changes`: create the executable Preview without asking first, summarize it, state nothing changed, ask to proceed, and end the turn. Even when the same request names later independent changes, run no more Gateway commands in that turn.

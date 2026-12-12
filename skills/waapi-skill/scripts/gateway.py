@@ -31,7 +31,9 @@ if str(SKILL_ROOT) not in sys.path:
 
 from wwise_waapi.recovery import PREWRITE_GUARD_REJECTION, recovery_receipt
 from wwise_waapi.design_preview import design_preview, design_receipt, design_start  # noqa: E402
-from wwise_waapi.draft_authorization import DraftAction, draft_action, transaction_capability  # noqa: E402
+from wwise_waapi.draft_authorization import (  # noqa: E402
+    DraftAction, PreviewAuthorization, draft_action, transaction_capability,
+)
 from wwise_waapi.native_catalog import (NATIVE_CATALOG_ROOT, NATIVE_HOSTS, load_native_catalog, native_capability)  # noqa: E402
 from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     CapabilityCatalog,
@@ -145,6 +147,7 @@ from wwise_waapi.object_query_schema import (  # noqa: E402
     MAX_QUERY_BUSINESS_OUTPUTS,
     MAX_QUERY_CUSTOM_FIELD_CHARS,
     MAX_QUERY_CUSTOM_OUTPUTS,
+    MAX_QUERY_PAGE_BYTES,
     QUERY_BUSINESS_KIND_PREDICATE,
     QUERY_BUSINESS_KINDS,
     QUERY_BUSINESS_PREDICATES,
@@ -219,7 +222,6 @@ from wwise_waapi.builders.schema import (  # noqa: E402  # pyright: ignore[repor
 from wwise_waapi.authorization import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
     AUTHORIZATION_MODE_POLICY,
-    EXPLICIT_CONFIRMATION_ONLY_OPERATIONS,
 )
 from wwise_waapi.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     PROJECT_MODIFICATION_POLICIES,
@@ -566,6 +568,7 @@ from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[r
     TRANSACTION_PREVIEW_CONTRACT,
     TransactionGuardError,
     build_project_guard,
+    build_runtime_guard,
     build_transaction_preview_artifact,
     validate_transaction_context_runtime_guards,
     validate_transaction_guards,
@@ -3356,6 +3359,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     draft_check.add_argument("draft_id")
+    draft_check.add_argument(
+        "--request-change", action="store_true",
+        help="Revalidate this reviewed design for a new change request, without confirming it",
+    )
     draft_check.add_argument("--task-authority", required=True)
     draft_check.add_argument("--expected-revision", required=True, type=int)
     draft_check.add_argument(
@@ -3634,6 +3641,8 @@ def execute_gateway(
         and payload["agent_result"].get("result_detail") == "compact"
         else MAX_GATEWAY_RESULT_JSON_BYTES
     )
+    if payload.get("command") == "query-object" and "projection_boundary" in payload:
+        result_limit = MAX_QUERY_PAGE_BYTES
     return constrain_live_gateway_result(
         exit_code,
         payload,
@@ -3736,9 +3745,12 @@ def _execute_gateway_unconstrained(
                     if "projection" not in record["plan"]:
                         raise QueryResultPageError("This query plan predates retained observations; restart the original read")
                     args.result_seal = canonical_sha256(record)
-                    args.result_offset = parse_offset(args.result_page, args.result_seal)
+                    args.result_offset, args.result_character = parse_offset(
+                        args.result_page, args.result_seal, record["plan"]["projection"]["payload"])
                 except QueryResultPageError as exc:
-                    raise GatewayResultShapeError(str(exc), details={"native_query_dispatched": False}, error_code=exc.code) from exc
+                    raise GatewayResultShapeError(str(exc),
+                        details={"native_query_dispatched": False, "restart_original_read": True},
+                        error_code=exc.code) from exc
                 args.result_record = record
                 args.detail = record["plan"]["projection"]["detail"]
             args.original_query_argv = original_argv
@@ -10800,6 +10812,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             if project_persistent_artifact(preview.artifact) != preview.artifact:
                 payload["artifact_projection"] = "persistent_project_guidance; artifact_hash_identifies_unchanged_stored_artifact"
             if record.state is TransactionState.AWAITING_CONFIRMATION:
+                require_current_preview_authority(preview.artifact)
                 confirmation_token = snapshot.confirmation_token
                 if confirmation_token is None:
                     raise GatewayInputError(
@@ -10833,6 +10846,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                     requires_explicit_user_confirmation=True,
                 )
             elif record.state is TransactionState.POLICY_AUTHORIZED:
+                require_current_preview_authority(preview.artifact, policy_authorized=True)
                 authorization = transaction_authorization(
                     record=record,
                     events=events,
@@ -10858,6 +10872,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                 transaction_id=transaction_id,
                 env=env,
             )
+            require_current_preview_authority(store.load_preview(transaction_id).artifact)
             record = store.confirm(
                 transaction_id,
                 confirmation_token=args.confirmation_token,
@@ -11262,6 +11277,17 @@ def require_transaction_confirmation_policy(
     return policy
 
 
+def require_current_preview_authority(
+    artifact: Mapping[str, Any], *, policy_authorized: bool = False,
+) -> PreviewAuthorization:
+    """Never issue new authority from historical or incomplete Preview evidence."""
+
+    decision = PreviewAuthorization.for_artifact(artifact, policy_authorized=policy_authorized)
+    if artifact.get("runtime_guard") != build_runtime_guard(SKILL_ROOT, artifact["request"]["version"]):
+        raise GatewayInputError("Packaged runtime changed. Recreate the Preview.")
+    return decision
+
+
 def transaction_authorization(
     *,
     record: Any,
@@ -11492,6 +11518,12 @@ def require_persisted_connection_binding(
             raise GatewayInputError(
                 "Selected connection configuration changed after Draft creation; recreate the Draft."
             )
+        if getattr(args, "request_change", False):
+            record.require_reviewed_design(
+                args.expected_revision, load_gateway_config(env).config.project_modification_policy
+            )
+        if args.command == "preview-from-draft":
+            record.require_reviewed_change_policy(load_gateway_config(env).config.project_modification_policy)
     if getattr(args, "transaction_id", None) is not None:
         artifact = resolve_transaction_store(args, env=env).load_preview(
             args.transaction_id
@@ -15782,8 +15814,8 @@ def dispatch_command(
                 raise GatewayResultShapeError("Query configuration, project or host session changed; restart the original read",
                     details={"native_query_dispatched": False, "restart_original_read": True},
                     error_code="QUERY_RESULT_CONTINUATION_CHANGED")
-            return _render_retained_object_query_page(args, args.result_record, seal=args.result_seal,
-                offset=args.result_offset)
+            return _render_retained_object_query_page(args, args.result_record, env=env, seal=args.result_seal,
+                offset=args.result_offset, character=args.result_character)
         if _retained_read_has_session(live_info) and not original_file_reference_match_requested(args):
             try:
                 context = _query_result_context(args, env=env, connection=connection,
@@ -17444,6 +17476,7 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
         return payload
     parent = store.inspect(args.owner_id, task_authority=args.task_authority)
     parent.require_standard_intent()
+    parent.require_reviewed_change_policy(load_gateway_config(env).config.project_modification_policy)
     require(parent.revision == args.expected_revision, 'Baseline parent revision changed')
     materialized = store.materialize_request(parent.draft_id, task_authority=args.task_authority,
         expected_revision=args.expected_revision, schema_digest=operation_draft_schema_digest(parent.operation, detected_version),
@@ -17884,11 +17917,13 @@ def dispatch_operation_draft_check(
     runtime_fingerprint = runtime_guard.get("fingerprint")
     if not isinstance(runtime_fingerprint, str):
         raise GatewayInputError("Checked runtime guard lacks its fingerprint")
-    design = materialized.record.intent == "design"
+    reviewing = materialized.record.intent == "design"
+    design = reviewing and not args.request_change
     record = store.record_check(
         args.draft_id,
-        design_preview=design_preview(business_operation, prepared) if design else None,
-        design_policy=load_gateway_config(env).config.project_modification_policy if design else None,
+        request_change=args.request_change,
+        design_preview=design_preview(business_operation, prepared) if reviewing else None,
+        design_policy=load_gateway_config(env).config.project_modification_policy if reviewing else None,
         task_authority=args.task_authority,
         expected_revision=args.expected_revision,
         schema_digest=schema_digest,
@@ -21805,6 +21840,7 @@ def create_transaction_preview(
         if existing_snapshot is not None:
             return _resume_reserved_transaction_preview(
                 snapshot=existing_snapshot,
+                configuration=configuration,
                 store=store,
                 canonical_request=canonical_request,
                 project_guard=project_guard,
@@ -21876,7 +21912,12 @@ def create_transaction_preview(
         operation = canonical_request["operation"]
         if operation == "waapi.call":
             operation = canonical_request["arguments"]["api"]
-        return design_receipt(args.command, design_preview(operation, prepared))
+        review = design_preview(operation, prepared)
+        review["limitations"].append(
+            "No Draft retained. A later explicit change requires a fresh typed request "
+            "and fresh selection of any targets."
+        )
+        return design_receipt(args.command, review)
     if pre_state.get('source_copy_saved_proof', {}).get('status') == 'baseline_save_pending':
         raise GatewayInputError('Selected project documents are dirty; follow the checked Draft baseline Save continuation or explicitly decline it before copy Preview.')
     sealed_contract = pre_state.get("execution_contract")
@@ -21909,6 +21950,7 @@ def create_transaction_preview(
         raise OperationDraftBindingDrift(
             "Packaged runtime changed after the Operation Draft check."
         )
+    decision = PreviewAuthorization.for_artifact(artifact)
     transaction_id = (
         reserved_transaction_id
         or (reserve_transaction_id() if reserve_transaction_id is not None else None)
@@ -21922,6 +21964,7 @@ def create_transaction_preview(
         existing_snapshot = store.load_snapshot(transaction_id)
         return _resume_reserved_transaction_preview(
             snapshot=existing_snapshot,
+            configuration=configuration,
             store=store,
             canonical_request=canonical_request,
             project_guard=project_guard,
@@ -21937,9 +21980,7 @@ def create_transaction_preview(
                 expected_runtime_guard_fingerprint
             ),
         )
-    operation = canonical_request.get("operation")
-    confirmation_only = operation in EXPLICIT_CONFIRMATION_ONLY_OPERATIONS
-    if args.apply and current_policy == "allow_changes" and not confirmation_only:
+    if decision.preview_state(apply=args.apply, policy=current_policy) == "policy_authorized":
         transaction = store.authorize_by_policy(
             transaction_id,
             policy="allow_changes",
@@ -21967,7 +22008,7 @@ def create_transaction_preview(
             "notice_required": True,
             "requires_later_user_message": True,
         }
-        if confirmation_only:
+        if decision.confirmation_only and not decision.read:
             authorization["reason"] = "dangerous_host_control_requires_confirmation"
         next_command = transaction_next_command(
             "transaction-show",
@@ -22029,6 +22070,7 @@ def create_transaction_preview(
 def _resume_reserved_transaction_preview(
     *,
     snapshot: Any,
+    configuration: Mapping[str, Any],
     store: TransactionStore,
     canonical_request: Mapping[str, Any],
     project_guard: Mapping[str, Any],
@@ -22053,6 +22095,7 @@ def _resume_reserved_transaction_preview(
         )
     if (
         artifact.get("request") != canonical_request
+        or artifact.get("connection_configuration") != configuration
         or artifact.get("project_guard") != project_guard
         or _preview_artifact_ttl_seconds(artifact) != ttl_seconds
     ):
@@ -22094,13 +22137,8 @@ def _resume_reserved_transaction_preview(
             "Reserved transaction artifact hash differs from the sealed Draft."
         )
     transaction_id = snapshot.record.transaction_id
-    operation = canonical_request.get("operation")
-    confirmation_only = operation in EXPLICIT_CONFIRMATION_ONLY_OPERATIONS
-    desired_state = (
-        TransactionState.POLICY_AUTHORIZED
-        if apply and policy == "allow_changes" and not confirmation_only
-        else TransactionState.AWAITING_CONFIRMATION
-    )
+    decision = require_current_preview_authority(artifact)
+    desired_state = TransactionState(decision.preview_state(apply=apply, policy=policy))
     record = snapshot.record
     if (
         expected_transaction_state is not None
@@ -22151,7 +22189,7 @@ def _resume_reserved_transaction_preview(
             "notice_required": True,
             "requires_later_user_message": True,
         }
-        if confirmation_only:
+        if decision.confirmation_only and not decision.read:
             authorization["reason"] = "dangerous_host_control_requires_confirmation"
         next_command = transaction_next_command(
             "transaction-show",
@@ -22370,6 +22408,9 @@ def _dispatch_transaction_command_with_execution_lease(
                 "policy-authorized before execution; "
                 f"current state is {record.state.value!r}."
             )
+        PreviewAuthorization.for_artifact(
+            artifact, policy_authorized=record.state is TransactionState.POLICY_AUTHORIZED,
+        )
         authorization_events = store.read_events(transaction_id)
         authorization = transaction_authorization(
             record=record,
@@ -26244,7 +26285,7 @@ def _query_result_context(args, *, env, connection, detected_version, dispatcher
 def _finish_object_query_result(args, payload, *, native, env, connection,
                                 detected_version, dispatcher, common, live_info):
     from wwise_waapi.canonical import canonical_json_bytes, canonical_sha256
-    from wwise_waapi.object_query_result_pages import ObjectQueryPlanStore, QueryResultPageError
+    from wwise_waapi.object_query_result_pages import ObjectQueryPlanStore, QueryResultPageError, retained_payload
     if not payload.get("ok"):
         return payload
     kind_proofs = list(getattr(args, 'query_reference_kind_proofs', ()))
@@ -26279,11 +26320,9 @@ def _finish_object_query_result(args, payload, *, native, env, connection,
             if canonical_sha256(context) != origin_digest:
                 raise QueryResultPageError("Query configuration, project or host session changed during the read")
         origin_evidence = payload.get("related_read_evidence")
-        retained_payload = {key: value for key, value in payload.items() if key not in
-            {"agent_result", "mutation_selection", "continuations", "related_read_evidence"}}
         plan = {"argv": args.original_query_argv,
             **({"origin_related_read_evidence": origin_evidence} if origin_evidence is not None else {}),
-            "projection": {"detail": bool(args.detail), "payload": retained_payload,
+            "projection": {"detail": bool(args.detail), "payload": retained_payload(payload, detail=args.detail),
                 "native_result_sha256": canonical_sha256(native["result"])}}
         issued = int(time.time())
         handle = None
@@ -26292,7 +26331,7 @@ def _finish_object_query_result(args, payload, *, native, env, connection,
             handle = store.issue(plan=plan, context=context, issued=issued)
         record = {"contract": ObjectQueryPlanStore.CONTRACT, "handle": handle, "plan": plan,
             "context": context, "expires_at": issued + 900}
-        return _render_retained_object_query_page(args, record, seal=canonical_sha256(record), offset=0,
+        return _render_retained_object_query_page(args, record, env=env, seal=canonical_sha256(record), offset=0,
             unavailable_reason="project_identity_unavailable" if _retained_read_has_session(live_info)
                 else "host_session_identity_unavailable")
     except QueryResultPageError as exc:
@@ -26301,9 +26340,9 @@ def _finish_object_query_result(args, payload, *, native, env, connection,
             error_code=exc.code) from exc
 
 
-def _render_retained_object_query_page(args, record, *, seal, offset, unavailable_reason=None):
+def _render_retained_object_query_page(args, record, *, env, seal, offset, character=0, unavailable_reason=None):
     from wwise_waapi.canonical import canonical_json_bytes
-    from wwise_waapi.object_query_result_pages import QueryResultPageError, QueryResultProjectionLimitError, build_page
+    from wwise_waapi.object_query_result_pages import QueryResultPageError, build_page
 
     plan = record["plan"]
     projection = plan["projection"]
@@ -26320,39 +26359,43 @@ def _render_retained_object_query_page(args, record, *, seal, offset, unavailabl
     evidence_fragment_required = detail and len(canonical_json_bytes(origin_evidence)) > 4096
     page_payload = {**payload, "detail_fragment_required": detail_fragment_required,
         "scope_fragment_required": scope_fragment_required, "evidence_fragment_required": evidence_fragment_required}
-    page_positions = 32
+    envelope = {key: value for key, value in payload.items()
+                if key not in {"objects", "ordered_objects", "native_observation"}}
+    if detail_fragment_required:
+        envelope.pop("semantic_preview", None)
+    if scope_fragment_required:
+        envelope.pop("related_scope_binding", None)
+    if evidence_fragment_required:
+        envelope.pop("related_read_evidence", None)
+    envelope["native_query_dispatched"] = not (offset or character)
+    envelope["projection_boundary"] = {
+        "page_limit_bytes": MAX_QUERY_PAGE_BYTES, "mutation_authority": False,
+        "semantic_preview_source": "agent_result.entries/semantic_preview" if detail_fragment_required else "inline_when_detail_requested",
+        "related_read_evidence_source": "agent_result.entries/related_read_evidence" if evidence_fragment_required else "inline_when_detail_requested",
+        "related_scope_binding_source": "agent_result.entries/related_scope_binding" if scope_fragment_required else "inline_when_detail_requested",
+        "identity_rule": "For a later mutation, obtain the user's exact choice and run a fresh query-object --exact-id for each chosen GUID. Stop if its name, type or path differs from the exact retained identity."}
+    session = build_gateway_session_context(args=args, env=env, payload=envelope)
+
+    def response(page):
+        return {**envelope, "status": "ok" if page["projection_complete"] else "partial",
+                "projection_complete": page["projection_complete"],
+                "objects_source": "agent_result.fragment" if "fragment" in page else "agent_result.objects",
+                "agent_result": page}
+
+    def fits_document(page):
+        result = project_successful_query_object_payload(response(page), detail=detail)
+        return (probe_gateway_json_document_size(result, 28 * 1024) == "ok"
+                and probe_gateway_json_document_size({**result, "session_context": session}, MAX_QUERY_PAGE_BYTES) == "ok")
+
     try:
-        while True:
-            page = build_page(page_payload, offset=offset, seal=seal,
-                native_result_sha256=projection["native_result_sha256"], expires_at=record["expires_at"],
-                next_command=(lambda token: transaction_next_command("query-object", [*prefix, "query-object",
-                    "--result-query", handle, "--result-page", token])) if handle is not None else None,
-                maximum_entries=page_positions)
-            if handle is None and not page["projection_complete"]:
-                page["page"]["continuation_unavailable_reason"] = unavailable_reason
-            result = {key: value for key, value in payload.items() if key not in {"objects", "native_observation"}}
-            if detail_fragment_required:
-                result.pop("semantic_preview", None)
-            if scope_fragment_required:
-                result.pop("related_scope_binding", None)
-            if evidence_fragment_required:
-                result.pop("related_read_evidence", None)
-            result.update(status="ok" if page["projection_complete"] else "partial",
-                native_query_dispatched=not bool(offset), projection_complete=page["projection_complete"],
-                projection_boundary={"page_limit_bytes": 32 * 1024, "mutation_authority": False,
-                    "semantic_preview_source": "agent_result.entries/semantic_preview" if detail_fragment_required else "inline_when_detail_requested",
-                    "related_read_evidence_source": "agent_result.entries/related_read_evidence" if evidence_fragment_required else "inline_when_detail_requested",
-                    "related_scope_binding_source": "agent_result.entries/related_scope_binding" if scope_fragment_required else "inline_when_detail_requested",
-                    "identity_rule": "For a later mutation, obtain the user's exact choice and run a fresh query-object --exact-id for each chosen GUID. Stop if its name, type or path differs from the exact retained identity."},
-                objects_source="agent_result.objects", agent_result=page)
-            if probe_gateway_json_document_size(project_successful_query_object_payload(result, detail=detail), 28 * 1024) == "ok":
-                return result
-            positions = page["page"]["next_offset"] - offset
-            if positions <= 1:
-                raise QueryResultProjectionLimitError("One query entry with diagnostics exceeds its bounded output; refine the original read")
-            page_positions = max(1, positions // 2)
+        page = build_page(page_payload, offset=offset, character=character, seal=seal,
+            native_result_sha256=projection["native_result_sha256"], expires_at=record["expires_at"],
+            next_command=(lambda token: transaction_next_command("query-object", [*prefix, "query-object",
+                "--result-query", handle, "--result-page", token])) if handle is not None else None,
+            fits_document=fits_document, unavailable_reason=unavailable_reason)
+        return response(page)
     except QueryResultPageError as exc:
-        if not offset:
+        if not (offset or character):
             raise
         raise GatewayResultShapeError(str(exc),
             details={"native_query_dispatched": False, "projection_complete": False}, error_code=exc.code) from exc
