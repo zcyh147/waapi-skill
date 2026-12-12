@@ -4,12 +4,14 @@ import importlib.util
 import json
 import stat
 import sys
+from functools import cache
 from pathlib import Path
 from typing import Any, Callable, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
 from wwise_waapi import gateway_copy
 
+from wwise_waapi.gateway_metadata_input import metadata_attenuation_curve_roles
 from wwise_waapi.metadata_discovery import metadata_typed_value_type
 from wwise_waapi.versions import SUPPORTED_WWISE_VERSION_KEYS
 from tests.support.metadata_result_case_bank import metadata_result_cases
@@ -530,6 +532,21 @@ def test_metadata_property_state_resolves_meaning_before_exact_native_read(
     )
 
 
+@pytest.fixture(scope="module")
+def attenuation_schema(tmp_path_factory):
+    @cache
+    def load(version: str) -> str:
+        code, schema = waapi_gateway.execute_gateway(
+            ["request-schema", GET_ATTENUATION_CURVE_URI],
+            env=_gateway_env(tmp_path_factory.mktemp("attenuation-schema"), version=version),
+            client_factory=lambda _url: pytest.fail("schema discovery must be offline"),
+        )
+        assert code == 0, schema
+        return json.dumps(schema)
+
+    return load
+
+
 @pytest.mark.parametrize("exact_id_scope", (False, True))
 @pytest.mark.parametrize(
     ("version", "curve_role", "native_curve_type"),
@@ -542,13 +559,9 @@ def test_metadata_attenuation_compiles_business_curve_role(
     exact_id_scope: bool,
     curve_role: str,
     native_curve_type: str,
+    attenuation_schema,
 ) -> None:
-    schema_exit, schema = waapi_gateway.execute_gateway(
-        ["request-schema", GET_ATTENUATION_CURVE_URI],
-        env=_gateway_env(tmp_path, version=version),
-        client_factory=lambda _url: pytest.fail("schema discovery must be offline"),
-    )
-    assert schema_exit == 0, schema
+    schema = json.loads(attenuation_schema(version))
     forms = schema["continuation"]["input_forms"]
     assert curve_role in forms["curve_role"]["choices"]
     responses = _metadata_responses(tmp_path, version=version)
@@ -1396,13 +1409,9 @@ def test_metadata_discover_never_invents_rejected_property_name(
 
 @pytest.mark.parametrize("version", SUPPORTED_WWISE_VERSION_KEYS)
 def test_attenuation_read_schema_discloses_complete_business_inputs(
-    tmp_path: Path, version: str,
+    attenuation_schema, version: str,
 ) -> None:
-    exit_code, schema = waapi_gateway.execute_gateway(
-        ["request-schema", GET_ATTENUATION_CURVE_URI], env=_gateway_env(tmp_path, version=version),
-        client_factory=lambda _url: pytest.fail("request schema must be offline"),
-    )
-    assert exit_code == 0, schema
+    schema = json.loads(attenuation_schema(version))
     command = schema["continuation"]
     assert command == schema["commands"][0]
     assert command["subcommand"] == "metadata" and command["arguments"] == ["attenuation"]
@@ -1418,6 +1427,7 @@ def test_attenuation_read_schema_discloses_complete_business_inputs(
     assert forms["object"]["path_segments"]["maximum_item_utf8_bytes"] == 512
     assert forms["object"]["path_segments"]["maximum_path_utf8_bytes"] == 8192
     expected_roles = ATTENUATION_READ_ROLES_BY_VERSION[version]
+    assert metadata_attenuation_curve_roles(version) == dict(expected_roles)
     assert forms["curve_role"] == {"arguments": ["--curve-role", "<curve-role>"],
         "choices": [role for role, _ in expected_roles]}
     source = json.loads((SCRIPT_PATH.parents[1] / "resources" / "manifest" / version / "schemas.json").read_text(encoding="utf-8"))

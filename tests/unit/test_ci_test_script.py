@@ -16,9 +16,10 @@ from ci.run_live_test_command import (
     resolve_live_python_command,
 )
 from ci.test_driver import (
-    DESTRUCTIVE_TEST_NODES, LIVE_TEST_NODES, SUPPORTED_VERSIONS,
+    LIVE_TEST_NODES, SUPPORTED_VERSIONS,
     main as developer_launch,
 )
+from tests.support.real_test_selection import EXPECTED_DESTRUCTIVE_TEST_NODES
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -54,7 +55,8 @@ def test_targeted_nonlive_never_dispatches_a_broad_or_misleading_selection(capsy
 
 
 def _record_driver_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
-                             mode: str, version: str, pytest_args: tuple[str, ...], status: int = 0, windows: bool = False):
+                             mode: str, version: str, pytest_args: tuple[str, ...], status: int = 0,
+                             fail_at: int = 1, windows: bool = False, positional: bool = False):
     from ci import test_readiness
 
     # Routing-only child: no real process runs; readiness has separate guard controls.
@@ -70,9 +72,10 @@ def _record_driver_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
 
     def record_child(command, **options):
         calls.append((tuple(command), options))
-        return subprocess.CompletedProcess(command, status)
+        return subprocess.CompletedProcess(command, status if len(calls) == fail_at else 0)
 
-    code = developer_launch(("--version", version, "--mode", mode, "--", *pytest_args),
+    launcher_args = (version, mode) if positional else ("--version", version, "--mode", mode)
+    code = developer_launch((*launcher_args, "--", *pytest_args),
         repo_root=tmp_path, python_executable=sys.executable, command_runner=record_child, windows=windows,
         environment={"WWISE_CONSOLE": str(console), "WWISE_SAMPLE_PROJECT_PATH": str(project),
                      "WWISE_SANDBOX_ROOT": str(tmp_path / "sandbox")})
@@ -83,7 +86,7 @@ def _record_driver_selection(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *,
 @pytest.mark.parametrize("mode", ("live", "destructive"))
 @pytest.mark.parametrize("selection", (
     ("tests/live/test_exact.py",),
-    ("tests/destructive/test_exact.py::test_one",),
+    ("tests/destructive/test_gateway_workflow_transaction_matrix.py::test_console_owned_runtime_read_batch",),
     ("tests/destructive/test_exact.py::test_one", "tests/destructive/test_other.py::test_two", "-q"),
 ))
 def test_real_driver_explicit_selection_never_adds_version_defaults(tmp_path, monkeypatch, version, mode, selection):
@@ -117,7 +120,7 @@ def test_real_driver_flags_and_option_operands_keep_version_defaults(tmp_path, m
                                            pytest_args=pytest_args)
     assert code == 0 and len(calls) == 5
     for version, (command, options) in zip(SUPPORTED_VERSIONS, calls, strict=True):
-        defaults = LIVE_TEST_NODES[version] if mode == "live" else DESTRUCTIVE_TEST_NODES[version]
+        defaults = LIVE_TEST_NODES[version] if mode == "live" else EXPECTED_DESTRUCTIVE_TEST_NODES[version]
         assert command == (sys.executable, "-m", "pytest", *defaults, *pytest_args)
         assert options["env"]["WWISE_VERSION"] == version
 
@@ -138,7 +141,7 @@ def test_real_driver_locked_coverage_options_keep_version_defaults(tmp_path, mon
     code, calls = _record_driver_selection(tmp_path, monkeypatch, mode=mode, version="all", pytest_args=pytest_args)
     assert code == 0 and len(calls) == 5
     for version, (command, options) in zip(SUPPORTED_VERSIONS, calls, strict=True):
-        defaults = LIVE_TEST_NODES[version] if mode == "live" else DESTRUCTIVE_TEST_NODES[version]
+        defaults = LIVE_TEST_NODES[version] if mode == "live" else EXPECTED_DESTRUCTIVE_TEST_NODES[version]
         assert command == (sys.executable, "-m", "pytest", *defaults, *pytest_args)
         assert options["env"]["WWISE_VERSION"] == version
 
@@ -232,12 +235,13 @@ def test_matrix_unit_selection_rejects_before_readiness_or_dispatch(tmp_path, mo
 
 def test_explicit_matrix_runs_default_live_then_destructive_for_each_version(tmp_path, monkeypatch):
     args = ("-k", "tests/unit/test_fake.py::operand", "-q")
-    code, calls = _record_driver_selection(tmp_path, monkeypatch, mode="matrix", version="all", pytest_args=args)
+    code, calls = _record_driver_selection(tmp_path, monkeypatch, mode="matrix", version="all",
+                                           pytest_args=args, positional=True)
     versions = ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1")
     expected = [
         (version, risk, nodes[version])
         for version in versions
-        for risk, nodes in (("0", LIVE_TEST_NODES), ("1", DESTRUCTIVE_TEST_NODES))
+        for risk, nodes in (("0", LIVE_TEST_NODES), ("1", EXPECTED_DESTRUCTIVE_TEST_NODES))
     ]
     assert code == 0
     for (command, options), (version, risk, nodes) in zip(calls, expected, strict=True):
@@ -249,9 +253,11 @@ def test_explicit_matrix_runs_default_live_then_destructive_for_each_version(tmp
 
 def test_real_driver_matrix_selection_stops_on_first_child_failure(tmp_path, monkeypatch):
     code, calls = _record_driver_selection(tmp_path, monkeypatch, mode="matrix", version="all",
-        pytest_args=("tests/live/test_exact.py::test_one",), status=9)
-    assert code == 9 and len(calls) == 1
-    assert calls[0][1]["env"]["WWISE_VERSION"] == "2021.1"
+                                           pytest_args=("-q",), status=9, fail_at=4)
+    assert code == 9
+    assert [(options["env"]["WWISE_VERSION"], options["env"]["WWISE_DESTRUCTIVE"])
+            for _, options in calls] == [("2021.1", "0"), ("2021.1", "1"), ("2022.1", "0"), ("2022.1", "1")]
+    assert calls[-1][0] == (sys.executable, "-m", "pytest", *EXPECTED_DESTRUCTIVE_TEST_NODES["2022.1"], "-q")
 
 
 @pytest.mark.parametrize("version", ("2024.1", "2025.1"))
@@ -869,8 +875,8 @@ def test_ci_test_all_runs_nonlive_before_matrix(tmp_path: Path) -> None:
     assert len(calls) == 11
     assert _pytest_argv(calls[0]) == ["-m", "pytest", "-m", "not live and not destructive", "-q", "-ra"]
     assert _pytest_argv(calls[1])[0:4] == ["-m", "pytest", "tests/live/test_2021_1_live_prerequisites.py::test_2021_1_live_read_only_prerequisites_validate_exact_get_info_before_matrix", "tests/live/test_2021_1_reflection_prerequisites.py::test_2021_1_live_reflection_prerequisites_and_resource_generation"]
-    assert "tests/destructive/test_gateway_transaction_matrix.py" in _pytest_argv(calls[2])
-    assert "tests/destructive/test_gateway_workflow_transaction_matrix.py" in _pytest_argv(calls[2])
+    for call, nodes in zip(calls[2::2], EXPECTED_DESTRUCTIVE_TEST_NODES.values(), strict=True):
+        assert _pytest_argv(call) == ["-m", "pytest", *nodes, "-q", "-ra"]
     assert _pytest_argv(calls[3])[0:4] == ["-m", "pytest", "tests/live/test_2022_live_prerequisites.py::test_2022_live_environment_prerequisites_fail_fast", "tests/live/test_2022_reflection_inventory.py::test_2022_live_reflection_inventory_runs_against_sandbox"]
 
 

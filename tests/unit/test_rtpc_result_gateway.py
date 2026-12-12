@@ -46,16 +46,18 @@ def _assert_rejected(tmp_path, code, payload):
     assert not list((tmp_path / "state" / "runtime-inspection-observations-v1").glob("*.json"))
 
 
-@pytest.mark.parametrize("version", ['2025.1'])
-@pytest.mark.parametrize("invalid", [7, "63D15B0F-16E7-4B8A-B9CA-7BF10AD315B4", "{not-a-guid}"])
-def test_rtpc_read_rejects_invalid_id_before_retaining_any_rows(tmp_path, version, invalid):
+@pytest.mark.parametrize("version", VERSIONS)
+def test_rtpc_read_preserves_single_row_at_default_limit(tmp_path, version):
     code, payload = _read(tmp_path / "baseline", version, [ROW])
     assert code == 0, payload
     assert payload["agent_result"]["return"] == [ROW]
+    assert list(payload)[-1] == "agent_result"
 
+
+@pytest.mark.parametrize("version", ['2025.1'])
+@pytest.mark.parametrize("invalid", [7, "63D15B0F-16E7-4B8A-B9CA-7BF10AD315B4", "{not-a-guid}"])
+def test_rtpc_read_rejects_invalid_id_before_retaining_any_rows(tmp_path, version, invalid):
     malformed = {**ROW, "id": invalid}
-    # The invalid row is outside the first displayed range: retained rows must
-    # all be checked, including rows a caller would reach only by continuation.
     code, payload = _read(tmp_path / "invalid", version, [malformed, ROW], max_results=1)
     _assert_rejected(tmp_path / "invalid", code, payload)
     assert payload["error_code"] == "RUNTIME_INSPECTION_RESULT_INVALID"
@@ -65,10 +67,6 @@ def test_rtpc_read_rejects_invalid_id_before_retaining_any_rows(tmp_path, versio
 @pytest.mark.parametrize("version", ['2025.1'])
 @pytest.mark.parametrize("invalid", [True, -1, 18446744073709551616, 1.5, "1", None])
 def test_rtpc_read_rejects_invalid_game_object_before_retaining_any_rows(tmp_path, version, invalid):
-    code, payload = _read(tmp_path / "baseline", version, [ROW])
-    assert code == 0, payload
-    assert payload["agent_result"]["return"] == [ROW]
-
     code, payload = _read(tmp_path / "invalid", version, [{**ROW, "gameObjectId": invalid}, ROW], max_results=1)
     _assert_rejected(tmp_path / "invalid", code, payload)
     assert payload["error_code"] == "RUNTIME_INSPECTION_RESULT_INVALID"
@@ -78,10 +76,6 @@ def test_rtpc_read_rejects_invalid_game_object_before_retaining_any_rows(tmp_pat
 @pytest.mark.parametrize("version", VERSIONS[:-1])
 @pytest.mark.parametrize("invalid", [False, 7, None, {}, []])
 def test_rtpc_read_rejects_nonstring_legacy_name_before_retaining_any_rows(tmp_path, version, invalid):
-    code, payload = _read(tmp_path / "baseline", version, [ROW])
-    assert code == 0, payload
-    assert payload["agent_result"]["return"] == [ROW]
-
     code, payload = _read(tmp_path / "invalid", version, [{**ROW, "name": invalid}, ROW], max_results=1)
     _assert_rejected(tmp_path / "invalid", code, payload)
     assert payload["error_code"] == "RUNTIME_INSPECTION_RESULT_INVALID"
