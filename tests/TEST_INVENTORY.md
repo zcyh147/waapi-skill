@@ -5179,9 +5179,9 @@ for the precise candidate/run scope and subsequent focused validation.
 | Full local suite | Unit plus strict real matrix | `ci/test.sh --version all --mode all -- -q -ra` | Runs the non-live suite first, then the strict real matrix across 2021.1, 2022.1, 2023.1, 2024.1, and 2025.1 | Yes for the matrix half |
 | Full strict real matrix | Live plus destructive | `ci/test.sh --version all --mode matrix -- -q -ra` | Sequential real Wwise coverage for 2021.1, 2022.1, 2023.1, 2024.1, and 2025.1 focused live and destructive nodes | Yes |
 | 2021 live focused run | Live | `ci/test.sh --version 2021.1 --mode live -- -q -ra` | Read-only 2021.1 prerequisites, reflection, WAQL object get, and safe object topic behavior | Yes |
-| 2021 destructive focused run | Destructive | `ci/test.sh --version 2021.1 --mode destructive -- -q -ra` | 2021.1 copied sandbox mutation, soundbank/audio, and SwitchContainer assignment behavior | Yes |
+| 2021 destructive focused run | Destructive | `ci/test.sh --version 2021.1 --mode destructive -- -q -ra` | [Four exact core workflows](#current-default-destructive-selection) with native Undo grouping and explicit cleanup | Yes |
 | 2022 live focused run | Live | `ci/test.sh --version 2022.1 --mode live -- -q -ra` | Read-only 2022.1 prerequisites, reflection inventory, and WAQL object get behavior against the immutable `tests/_org/2022.1` fixture copy | Yes |
-| 2022 destructive focused run | Destructive | `ci/test.sh --version 2022.1 --mode destructive -- -q -ra` | 2022.1 copied sandbox mutation, undo, soundbank/audio, and SwitchContainer assignment behavior using a per-test copy of `tests/_org/2022.1` | Yes |
+| 2022 destructive focused run | Destructive | `ci/test.sh --version 2022.1 --mode destructive -- -q -ra` | [Four exact core workflows](#current-default-destructive-selection) with native Undo rollback readback | Yes |
 | Smoke | Strict real launch probe | `ci/test.sh --version all --mode smoke` | HeadlessLifecycle starts WwiseConsole, waits for WAAPI readiness, calls `ak.wwise.core.getInfo`, and shuts down | Yes |
 | Fresh Codex screening | Formal memory-off Codex v2 semantic campaign | `skills/waapi-skill/.venv/bin/python tests/semantic/run_codex_skill_campaign.py --profile screening --campaign-root skills/waapi-skill-workspace/campaign-screening` | Runs 40 fresh isolated sessions with immutable input fingerprints, append-only attempts, broker-reconciled gateway commands, and hard-gate grading | Yes for live cases |
 | Fresh Codex formal sample | Formal memory-off Codex v2 semantic campaign | `skills/waapi-skill/.venv/bin/python tests/semantic/run_codex_skill_campaign.py --profile formal_98 --campaign-root skills/waapi-skill-workspace/campaign-formal-98` | Runs the declared 98-session formal sample with resume-safe atomic pairs; incomplete or quota-blocked evidence is infrastructure state, not a Skill verdict | Yes for live cases |
@@ -5422,7 +5422,60 @@ allowlists. It proves the five fixed schemas and inventory capture only; it
 does not prove the GUI/project effect of `execute`, nor any live
 `register`/`unregister` behavior.
 
+## Current default Destructive selection
+
+Destructive mode selects four exact pytest nodes for each of Wwise 2021.1 through
+2025.1 on both launchers. `matrix` runs Live then Destructive for each version in
+order and stops at the first nonzero exit. Smoke and the owned Authoring entry
+point use their own selections.
+
+| Default node | Scope and assertion |
+| --- | --- |
+| `tests/destructive/test_gateway_transaction_matrix.py::test_gateway_transaction_object_lifecycle_across_selected_version` | Gateway preview, confirmation, execution, verification, and cleanup for the object lifecycle |
+| `tests/destructive/test_gateway_transaction_matrix.py::test_gateway_wait_topic_matches_runner_owned_object_create_and_unsubscribes` | Controlled object creation, matching event GUID and payload, unsubscribe, and probe cleanup |
+| `tests/destructive/test_gateway_workflow_transaction_matrix.py::test_closed_gateway_workflows_across_selected_version` | Closed audio import, SoundBank inclusion and output, and SwitchContainer assignment with readback and cleanup |
+| The version's native Undo node in the [historical inventory below](#strict-real-matrix-node-inventory) | 2021.1 verifies begin/end grouping and explicit probe deletion because the Undo URI is unavailable. 2022.1–2025.1 verify the created object reads back absent after native Undo. |
+
+The two nodes in `test_gateway_transaction_matrix.py` share one module-level
+Console lifecycle. The closed workflow has its own lifecycle and native Undo
+uses its own sandbox. The four nodes therefore plan three Console starts per
+version on the normal path. The launcher selects one pytest child per version's
+Destructive lane. Actual starts and cleanup come from the [real-launch audit](AGENTS.md#strict-real-modes).
+
+### Explicit-only Destructive selection
+
+Native CRUD, audio import, SoundBank membership, and Switch assignment are
+explicit-only in all five versions. Each keeps its original readback, cleanup,
+and separate sandbox. The Gateway cases exercise the public interface. Select
+the matching native node when direct native behavior or a version difference
+needs new evidence. The [historical matrix inventory](#strict-real-matrix-node-inventory)
+lists the exact standalone native selectors for each version.
+
+Every other test in `test_gateway_workflow_transaction_matrix.py` is also
+explicit-only. This includes the following families.
+
+| Workflow family | Selection and evidence |
+| --- | --- |
+| Seven Console project witnesses | Select one matching-version node in its own process and sandbox. Keep the creation evidence path and the sealed creation donor required by the corresponding migration. [Pinned nodes and donor prerequisites](destructive/support/console_project_acceptance.py) |
+| Six owned Console Profiler, transport, runtime read and meter cursor cases | Select one matching-version node with its own lifecycle. [Pinned probes and readers](destructive/support/console_profiler_probe.py), [historical grouped-read results](#2026-10-24-r125-grouped-console-runtime-reads-and-source-compatibility) |
+| Standalone CLI verify, dump, media-ID, generation, project open, and Lua | Use one exact node per process and keep its host, fixture, and result-strength limits. [Console lifecycle safety](AGENTS.md#strict-real-modes), [historical Console outcomes](#2026-10-26-200201-representative-console-outcomes), [media-ID evidence](#2026-10-27-184-media-id-effect-checks) |
+| Other business acceptance and diagnostics | Select the exact version-applicable node for import, media, conversion, SoundBank, Dialogue, music, graph and history, metadata, RTPC, Source and plug-in behavior, Soundcaster, structure events, Blend assignment, log, Profiler, transport, SoundEngine, host/UI/debug or Tone. [Workflow node definitions](destructive/test_gateway_workflow_transaction_matrix.py), [historical Core file results](#2026-10-27-183-core-file-workflows-and-definition-coverage), [Tone evidence](#2026-10-19-tone-writer-compatibility-and-bounded-operator-observation) |
+
+Pass one exact selector after `--` to replace the default selection. Use the
+matching WwiseConsole and SampleProject configuration and keep each test's
+version, host, sandbox, and evidence prerequisites. [Local real-Wwise configuration](AGENTS.md#local-real-wwise-path-config)
+
+```bash
+ci/test.sh --version 2024.1 --mode destructive -- tests/destructive/test_2024_project_mutation_sandbox.py::test_2024_object_create_set_delete_readbacks_against_per_test_sandbox -q -ra
+```
+
+```bat
+ci\test.bat --version 2024.1 --mode destructive -- tests/destructive/test_2024_project_mutation_sandbox.py::test_2024_object_create_set_delete_readbacks_against_per_test_sandbox -q -ra
+```
+
 ## Strict real matrix node inventory
+
+Historical collection before the [current exact Destructive selection](#current-default-destructive-selection).
 
 Collected with `ci/test.sh --version all --mode matrix -- --collect-only -q`. The command collected 60 version-scoped invocations without running test bodies: 20 focused live invocations and 40 destructive invocations.
 
@@ -5496,7 +5549,8 @@ Collected with `ci/test.sh --version all --mode matrix -- --collect-only -q`. Th
 | Generic soundbank and audio | Destructive sandbox | `tests/destructive/test_soundbank_audio_sandbox.py` | Audio import, tab-delimited import, imported topics, SoundBank inclusions, generation, and process definition evidence or blockers | Yes |
 | Generic core object deferred cases | Destructive sandbox | `tests/destructive/test_object_deferred_sandbox.py` | Reopened core object function and topic cases with readable postconditions or exact blockers | Yes |
 | Generic SwitchContainer assignment | Destructive sandbox | `tests/destructive/test_switchcontainer_assignment_sandbox.py` | Assignment add, get, remove, topic identity payloads, readback pairs, and cleanup | Yes |
-| Versioned destructive matrix files | Destructive sandbox | `tests/destructive/test_2021_1_*_sandbox.py`, `tests/destructive/test_2022_*_sandbox.py`, `tests/destructive/test_2023_*_sandbox.py`, `tests/destructive/test_2024_*_sandbox.py`, `tests/destructive/test_2025_1_*_sandbox.py` | Version-specific project mutation, undo, audio import, SoundBank inclusion, and SwitchContainer assignment behavior in copied or per-test sandboxes | Yes |
+| Versioned native mutation nodes | Destructive sandbox | [Explicit-only exact selectors](#explicit-only-destructive-selection) | Version-specific CRUD, audio import, SoundBank inclusion, and SwitchContainer assignment behavior in individual sandboxes | Yes |
+| Gateway workflow diagnostics and witnesses | Destructive sandbox | [Explicit-only workflow families](#explicit-only-destructive-selection) | Targeted business acceptance and diagnostic evidence under each node's host and lifecycle constraints | Yes |
 
 ## Unit and contract test groups
 
