@@ -6,8 +6,9 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping
 
 from .audio_import_business_contracts import audio_import_business_contract_data
-from .authoring_model_business import MODEL_OPERATIONS, model_business_contract, materialize_model_business
+from .authoring_model_business import MODEL_OPERATIONS, model_business_contract
 from .authoring_layout_business import LAYOUT_MUTATION_URIS, layout_business_contract_data, materialize_layout_business_request
+from .authoring_operation_requests import materialize_model_business
 from .authoring_ui_business_contracts import authoring_ui_business_contract_data
 from .exact_artifact_business_contracts import (
     exact_artifact_business_contract_data,

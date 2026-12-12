@@ -15,8 +15,7 @@ from pathlib import Path
 from typing import Any, Mapping, Sequence
 
 from .layout_blueprint import declared_layout_matches, declared_layout_mismatches
-from .authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, validate_model_call, state_query_from_assignments, canonical_state_result, model_file_audit
-from .authoring_wafm import select_registered_template
+from .authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, validate_model_call, model_file_audit
 from .authoring_layout import LAYOUT_READ_URIS, validate_layout_read_result
 from .authoring_layout_business import LAYOUT_MUTATION_URIS, LAYOUT_SET_URI, LAYOUT_REMOVE_URI, LAYOUT_GET_OR_CREATE_URI, LAYOUT_CLOSE_URI, LAYOUT_UNDOCK_URI, LAYOUT_DOCK_URI, LAYOUT_SPLITTER_URI, LAYOUT_RESET_URI, reset_selection_observation, blueprint_view_catalog, layout_view_identities, splitter_state_observation, splitter_element_context, docking_topology_proof, layout_subtree_ids, dock_state_observation, layout_element_observation, require_layout_rectangle, docking_side_matches, validate_layout_view_binding, validate_layout_call, layout_live_binding_validator, require_layout_absence, require_temporary_layout, view_creation_observation, canonical_view_instances
 
@@ -51,6 +50,7 @@ from .builders.schema import validate_semantic_payload, validate_semantic_result
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
 from . import (
     operation_delete,
+    operation_authoring_model,
     operation_debug,
     operation_lua,
     operation_replay_guard,
@@ -2381,14 +2381,9 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             except SoundBankContractError as exc:
                 raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
         if api in MODEL_OPERATIONS:
-            verification = {"kind": "authoring-model-state", "uri": api, "version": request.version,
-                "binding": dict(arguments["model_binding"]), "native_args": dict(call_args)}
-            if api == 'ak.wwise.ui.model.setState':
-                query = state_query_from_assignments(call_args)
-                try:
-                    metadata['model_state_before'] = canonical_state_result(read(MODEL_READ_URI, query, {}), query)
-                except ValueError as exc:
-                    raise OperationContractError('INVALID_MODEL_STATE_OBSERVATION', str(exc)) from exc
+            verification = operation_authoring_model.prepare(
+                api=api, request=request, arguments=arguments, call_args=call_args, metadata=metadata, read=read,
+            )
         if api in LAYOUT_MUTATION_URIS:
             try:
                 validate_layout = layout_live_binding_validator(read=read)
@@ -3139,10 +3134,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             except ValueError as exc:
                 raise OperationContractError('STALE_LAYOUT_IDENTITY', str(exc)) from exc
         if api == 'ak.wwise.ui.model.setState':
-            query = state_query_from_assignments(call_args)
-            observed = canonical_state_result(read_call(MODEL_READ_URI, query, {}), query)
-            if canonical_sha256(observed) != canonical_sha256(prepared.get('pre_state', {}).get('model_state_before')):
-                raise OperationContractError('STALE_MODEL_STATE', 'Widget state changed after Preview; inspect and preview again')
+            operation_authoring_model.guard(
+                prepared=prepared, call_args=call_args, read_call=read_call,
+            )
         expected = {"uri": api, "args": dict(call_args), "options": dict(call_options)}
         actual = {
             "uri": dispatch_payload.get("uri"),
@@ -3991,45 +3985,9 @@ def verify_prepared_operation(
                 validation.as_dict(),
             )
     elif kind == "authoring-model-state":
-        uri, version = plan['uri'], plan['version']
-        try:
-            validation = validate_semantic_result(uri, execution_result.get('result'), version=version, authoring_ui_profile=True)
-        except SemanticValidationError as exc:
-            check('Authoring operation returned its exact reflected result', False, exc.as_dict())
-        else:
-            check('Authoring operation returned its exact reflected result', True, validation.as_dict())
-        business_state_verified = False
-        success_status = 'result_schema_checked'
-        verification_strength = 'native_result_only_observable_effect_unfinished'
-        if uri in {MODEL_READ_URI, 'ak.wwise.ui.model.setState'}:
-            native = plan['native_args']
-            query = native if uri == MODEL_READ_URI else state_query_from_assignments(native)
-            observed_raw = execution_result.get('result') if uri == MODEL_READ_URI else read_call(MODEL_READ_URI, query, {})
-            observed = canonical_state_result(observed_raw, query)
-            readbacks.append({'uri': MODEL_READ_URI, 'args': query, 'options': {}, 'result': observed_raw})
-            if uri != MODEL_READ_URI:
-                expected = {row['widgetID']: {item['attribute']: item['value'] for item in row['state']} for row in native['state']}
-                check('Independently read widget state matches the selected assignments', canonical_sha256(observed) == canonical_sha256(expected), {'expected': expected, 'observed': observed})
-            business_state_verified = True
-            success_status = 'verified'
-            verification_strength = 'independent_widget_state_observation'
-        if uri == 'ak.wwise.ui.model.createHandle':
-            value = execution_result.get('result', {}).get('handleID')
-            import re
-            valid_id = isinstance(value, str) and bool(re.fullmatch(r'\{[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\}', value))
-            check('Frontend creation returned an owned native identity', valid_id, {'handleID': value})
-            if valid_id:
-                widgets = select_registered_template(plan['binding']['resources']['template'], plan['binding']['plan'].get('template_key'))[0]['widgets']
-                query = {'handleID': value, 'state': [{'widgetID': row['key'], 'state': []} for row in widgets]}
-                observed_raw = read_call(MODEL_READ_URI, query, {})
-                canonical_state_result(observed_raw, query)
-                readbacks.append({'uri': MODEL_READ_URI, 'args': query, 'options': {}, 'result': observed_raw})
-        if uri == 'ak.wwise.ui.model.registerWafm':
-            check('Authoring accepted the owned template registration', execution_result.get('result', {}).get('success') is True, execution_result.get('result'))
-        if uri == 'ak.wwise.ui.window.create':
-            import re
-            value = execution_result.get('result', {}).get('windowID')
-            check('Window creation returned an owned native identity', isinstance(value, str) and bool(re.fullmatch(r'\{[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\}', value)), {'windowID': value})
+        success_status, verification_strength, business_state_verified = operation_authoring_model.verify(
+            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
+        )
     elif kind == 'authoring-layout-reset-observation':
         try:
             validation = validate_semantic_result(str(plan['uri']), execution_result.get('result'),

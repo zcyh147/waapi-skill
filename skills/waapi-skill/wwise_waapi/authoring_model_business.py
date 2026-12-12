@@ -198,19 +198,6 @@ def compile_model_plan(operation: str, version: str, plan: Any, resources: Mappi
     raise ValueError('Authoring business operation implementation remains unfinished')
 
 
-def materialize_model_business(operation: str, session: Any) -> Mapping[str, Any]:
-    from .operation_registry import parse_operation_request
-    if set(session.settings) != {'authoring_model_plan', 'authoring_model_binding'}:
-        raise ValueError('Submit the complete disclosed Authoring model/window plan')
-    binding = session.settings['authoring_model_binding']
-    args = compile_model_plan(operation, session.context.wwise_version,
-        session.settings['authoring_model_plan'], binding['resources'])
-    request = {'contract': 'waapi-skill.operation-request/v1', 'operation': 'waapi.call', 'version': session.context.wwise_version,
-               'arguments': {'api': operation, 'args': args, 'options': {}, 'model_binding': binding}}
-    parse_operation_request(request, expected_version=session.context.wwise_version)
-    return request
-
-
 def validate_model_call(version: str, operation: str, args: Mapping[str, Any], options: Mapping[str, Any], binding: Any) -> None:
     if not isinstance(binding, Mapping) or set(binding) != {'operation', 'context', 'plan', 'resources', 'sha256'} or binding.get('operation') != operation:
         raise ValueError('Authoring operation requires its Gateway-owned business binding')
