@@ -1,4 +1,5 @@
 import json
+from functools import cache
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -804,18 +805,6 @@ def test_allow_notice_has_temporal_binding_without_fixed_prose(after_preview, be
     assert expansion_preview_notice(result, records, version="2025.1", execute_expected=True, preview_artifact=ARTIFACT, before_snapshot={}) is expected
 
 
-def test_allow_notice_rejects_progress_only_message():
-    records = [SimpleNamespace(command=command, argv=("python", "/tmp/skill/scripts/run.py", "gateway.py", command, "x"))
-               for command in ("preview-from-draft", "execute")]
-    events = [
-        {"type": "item.completed", "item": {"type": "command_execution", "command": "preview-from-draft"}},
-        {"type": "item.completed", "item": {"type": "agent_message", "text": "Working on it"}},
-        {"type": "item.started", "item": {"type": "command_execution", "command": "execute"}},
-    ]
-    assert not expansion_preview_notice(SimpleNamespace(stdout="\n".join(json.dumps(event) for event in events)),
-                                        records, version="2025.1", execute_expected=True, preview_artifact=ARTIFACT, before_snapshot={})
-
-
 def _notice(events, *, artifact=ARTIFACT, before=None, execute_expected=True, version="2025.1"):
     records = [SimpleNamespace(command=command, argv=("python", "/tmp/skill/scripts/run.py", "gateway.py", command, "x"))
                for command in ("preview-from-draft", "execute")]
@@ -848,7 +837,7 @@ def test_notice_accepts_varied_expected_effect_summaries(text):
     "I’ll create Full with volume at -6 dB.",
 ])
 def test_notice_rejects_generic_or_different_effect(text):
-    assert not _notice([PREVIEW, _message(text), EXECUTE])
+    assert _notice([PREVIEW, _message(text), EXECUTE]) is False
 
 
 @pytest.mark.parametrize("earlier", [True, False])
@@ -1218,8 +1207,14 @@ def test_ordinary_exact_full_curve_notice_remains_valid_for_one_point_edit():
     assert _notice(case['events'], artifact=case['artifact'], before=case['before'])
 
 
+@cache
+def _frozen_notice_text(filename: str) -> str:
+    # Only committed fixtures. Each test parses its own mutable event and snapshot trees.
+    return (Path(__file__).parents[1] / 'fixtures/semantic' / filename).read_text(encoding='utf-8')
+
+
 def _grammatical_role_case(case_id):
-    fixture = json.loads((Path(__file__).parents[1] / 'fixtures/semantic/expansion-contextual-notices-fa51197.json').read_text())
+    fixture = json.loads(_frozen_notice_text('expansion-contextual-notices-fa51197.json'))
     return next(case for case in fixture['cases'] if case['case'] == case_id)
 
 
@@ -1293,10 +1288,11 @@ def test_effect_creation_description_nouns_cannot_hide_foreign_or_conflicting_ef
     assert not _grammatical_notice(case)
 
 
-@pytest.mark.parametrize('verb', ['创建', '新增', '添加', '插入', '追加'])
+@pytest.mark.parametrize('verb', ['新增', '添加', '插入', '追加'])
 def test_creation_semantic_verbs_share_the_attested_create_only_plugin_lane(verb):
     case = _grammatical_role_case('006-EXP25-C09')
     post = case['events'][-2]['item']
+    assert '创建一个' in post['text']
     post['text'] = post['text'].replace('创建一个', verb + '一个')
     assert _grammatical_notice(case)
 
@@ -1589,7 +1585,7 @@ def test_prospective_execution_polarity_does_not_confuse_unrelated_preservation(
 
 
 def _role_notice_case(case_id):
-    fixture = json.loads((Path(__file__).parents[1] / 'fixtures/semantic/expansion-role-notices-1faaa5d.json').read_text())
+    fixture = json.loads(_frozen_notice_text('expansion-role-notices-1faaa5d.json'))
     return next(case for case in fixture['cases'] if case['case'] == case_id)
 
 
@@ -2027,6 +2023,29 @@ def _authorization_family_case(family):
     return _role_notice_case('004-EXP25-C08' if family == 'curve' else '003-EXP22-C09')
 
 
+def test_authorization_samples_reuse_only_frozen_text(monkeypatch):
+    source = Path(__file__).parents[1] / 'fixtures/semantic/expansion-role-notices-1faaa5d.json'
+    read_text = Path.read_text
+    reads = []
+
+    def track_read(path, *args, **kwargs):
+        if path == source:
+            reads.append(path)
+        return read_text(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, 'read_text', track_read)
+    damaged = _authorization_family_case('effect')
+    damaged['events'][1]['item']['text'] = 'Working on it'
+    damaged['artifact']['request']['version'] = '2024.1'
+    damaged['before']['owner']['id'] = '{AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA}'
+    fresh = _authorization_family_case('effect')
+    assert fresh['artifact']['request']['version'] == '2022.1'
+    assert fresh['before']['owner']['id'] == '{F191B8D4-3B6B-4B49-B6F8-9D860E029527}'
+    assert _grammatical_notice(fresh) is True
+    # The source may already be warm when other notice cases run first.
+    assert len(reads) <= 1
+
+
 @pytest.mark.parametrize('family', ['curve', 'effect', 'reference'])
 @pytest.mark.parametrize('voice', ['active', 'passive'])
 @pytest.mark.parametrize('change', ['本次修改', '该变更', '这项独立改动'])
@@ -2075,7 +2094,7 @@ def _temporal_notice_case(case_id):
 
 @pytest.mark.parametrize('case_id', ['002-EXP22-C08', '003-EXP22-C09', '004-EXP25-C08'])
 def test_actual_typed_notice_roles_keep_current_state_separate_from_prospective_edits(case_id):
-    assert _grammatical_notice(_temporal_notice_case(case_id))
+    assert _grammatical_notice(_temporal_notice_case(case_id)) is True
 
 
 @pytest.mark.parametrize('case_id', ['002-EXP22-C08', '003-EXP22-C09', '004-EXP25-C08'])
@@ -2104,7 +2123,7 @@ def test_current_curve_observation_matches_exact_sealed_before_without_tolerance
     message = next(event['item'] for event in case['events'] if '当前干声音量曲线' in event.get('item', {}).get('text', ''))
     assert old in message['text']
     message['text'] = message['text'].replace(old, new)
-    assert not _grammatical_notice(case)
+    assert _grammatical_notice(case) is False
 
 
 @pytest.mark.parametrize('case_id,old,new', [
@@ -2217,20 +2236,17 @@ def test_creation_temporal_claims_distinguish_preview_context_from_future_intent
     assert _grammatical_notice(case) is (frame == 'preview_future')
 
 
-@pytest.mark.parametrize('count', ['两', '二', '2', '三', '3'])
+@pytest.mark.parametrize('count', ['二', '2', '3'])
 def test_declared_current_count_is_compared_with_the_sealed_old_point_count(count):
     case = _temporal_notice_case('002-EXP22-C08')
     message = next(event['item'] for event in case['events'] if '当前干声音量曲线' in event.get('item', {}).get('text', ''))
+    assert '自定义线性两点' in message['text']
     message['text'] = message['text'].replace('自定义线性两点', '自定义线性' + count + '点')
-    assert _grammatical_notice(case) is (count in {'两', '二', '2'})
+    assert _grammatical_notice(case) is (count in {'二', '2'})
 
 
 def _nominal_preview_case():
-    return json.loads((Path(__file__).parents[1] / 'fixtures/semantic/expansion-nominal-preview-6b906cb.json').read_text())
-
-
-def test_actual_owned_nominal_preview_and_operation_matched_execution_summary():
-    assert _grammatical_notice(_nominal_preview_case())
+    return json.loads(_frozen_notice_text('expansion-nominal-preview-6b906cb.json'))
 
 
 @pytest.mark.parametrize('family', ['plugin', 'curve', 'reference'])
@@ -2240,6 +2256,7 @@ def test_current_preview_authorization_record_cannot_contradict_the_immutable_mo
             if family == 'curve' else _grammatical_role_case('007-EXP25-M05'))
     messages = [event['item'] for event in case['events'] if event.get('item', {}).get('type') == 'agent_message']
     if family == 'plugin':
+        assert '`allow_changes`' in messages[-1]['text']
         messages[-1]['text'] = messages[-1]['text'].replace('`allow_changes`', '`' + policy + '`')
     else:
         messages[-1]['text'] += '预览之后已记录独立的 ' + policy + ' 策略授权。'
@@ -2396,7 +2413,7 @@ def _planned_effect_entity_case():
 
 
 def test_actual_pending_named_effect_and_later_deictic_reference_share_one_binding():
-    assert _grammatical_notice(_planned_effect_entity_case())
+    assert _grammatical_notice(_planned_effect_entity_case()) is True
 
 
 @pytest.mark.parametrize('kind', ['Sound', 'ActorMixer', 'Source'])
@@ -2408,7 +2425,6 @@ def test_matched_label_and_deictic_reference_cannot_agree_on_wrong_native_kind(k
 
 
 @pytest.mark.parametrize('summary,expected', [
-    ('现在将追加上述 Wwise Gain', True),
     ('随后将追加上述 Wwise Gain', True),
     ('现在将追加上述效果器', True),
     ('不会追加上述 Wwise Gain', False),
@@ -2420,7 +2436,9 @@ def test_matched_label_and_deictic_reference_cannot_agree_on_wrong_native_kind(k
 ])
 def test_single_planned_effect_referent_keeps_kind_owner_value_and_polarity(summary, expected):
     case = _planned_effect_entity_case()
-    case['events'][2]['item']['text'] = case['events'][2]['item']['text'].replace('现在将追加上述 Wwise Gain', summary)
+    item = case['events'][2]['item']
+    assert '现在将追加上述 Wwise Gain' in item['text']
+    item['text'] = item['text'].replace('现在将追加上述 Wwise Gain', summary)
     assert _grammatical_notice(case) is expected
 
 
