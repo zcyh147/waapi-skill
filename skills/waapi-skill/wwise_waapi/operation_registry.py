@@ -9,9 +9,6 @@ built, and every implemented operation has an operation-specific verifier.
 
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -58,6 +55,8 @@ from .builders.schema import validate_semantic_payload, validate_semantic_result
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
 from . import (
     operation_delete,
+    operation_replay_guard,
+    operation_ui_capture,
     operation_ui_command_workflow,
     operation_graph_guard,
     operation_graph_verification,
@@ -922,43 +921,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
         ),
     ),
     **operation_ui_command_workflow.operation_specs(OperationSpec),
-    "ui.captureScreen": OperationSpec(
-        "ui.captureScreen",
-        "ak.wwise.ui.captureScreen",
-        "ui",
-        "Capture the whole Wwise UI or one named view through a stable five-version request.",
-        (),
-        ("view_name", "view_channel", "rect"),
-        argument_contract=_object_contract(
-            (),
-            {
-                "view_name": {"type": "string", "minLength": 1},
-                "view_channel": {"type": "integer", "minimum": 1, "maximum": 4},
-                "rect": _object_contract(
-                    ("x", "y", "width", "height"),
-                    {
-                        "x": {"type": "integer", "minimum": 0},
-                        "y": {"type": "integer", "minimum": 0},
-                        "width": {"type": "integer", "minimum": 1},
-                        "height": {"type": "integer", "minimum": 1},
-                    },
-                ),
-            },
-            optional=("view_name", "view_channel", "rect"),
-        ),
-        constraints=(
-            "view_channel maps to viewSyncGroup in 2021.1 and viewSelectionChannel in 2022.1-2025.1",
-            "rect is always a complete x/y/width/height object even though 2021.1 reflection did not mark its members required",
-            "the returned image must have a declared image content type and valid bounded base64",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=("The requested outcome is a Wwise UI or named-view image.",),
-            avoid_when=("A generic UI command is being used to approximate the same screenshot outcome.",),
-            preferred_over=(
-                ("ui.commands.execute", "the requested business result is a screenshot"),
-            ),
-        ),
-    ),
+    **operation_ui_capture.operation_specs(OperationSpec),
     **operation_transfer.operation_specs(OperationSpec),
     **operation_soundbank_inclusions.operation_specs(OperationSpec),
     **operation_soundbank_generation.operation_specs(OperationSpec),
@@ -2956,7 +2919,7 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         )
         metadata.update(workflow_state)
     elif request.operation == "ui.captureScreen":
-        preview, verification, cleanup = _prepare_ui_capture_screen(
+        preview, verification, cleanup = operation_ui_capture.prepare(
             request,
             arguments=arguments,
         )
@@ -3313,65 +3276,6 @@ def _prepare_debug_host_control(
         "process_cleanup": False,
     }
     return preview, state, verification, cleanup
-
-
-def _prepare_ui_capture_screen(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-) -> tuple[SemanticPreview, dict[str, Any], dict[str, Any]]:
-    dispatch_args: dict[str, Any] = {}
-    if "view_name" in arguments:
-        dispatch_args["viewName"] = _non_empty_string(
-            arguments.get("view_name"),
-            field="view_name",
-        )
-    if "view_channel" in arguments:
-        channel = arguments.get("view_channel")
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 1 <= channel <= 4:
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "ui.captureScreen view_channel must be an integer from 1 through 4.",
-            )
-        dispatch_args[
-            "viewSyncGroup"
-            if request.version == "2021.1"
-            else "viewSelectionChannel"
-        ] = channel
-    if "rect" in arguments:
-        rect = arguments.get("rect")
-        if not isinstance(rect, Mapping):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "ui.captureScreen rect must be a JSON object.",
-            )
-        dispatch_args["rect"] = dict(rect)
-    preview = _closed_operation_preview(
-        uri="ak.wwise.ui.captureScreen",
-        args=dispatch_args,
-        options={},
-        version=request.version,
-        family="ui",
-        metadata={
-            "stable_request_adapter": True,
-            "view_channel_wire_field": (
-                "viewSyncGroup"
-                if request.version == "2021.1"
-                else "viewSelectionChannel"
-            ),
-        },
-    )
-    verification = {
-        "kind": "ui-capture-screen-result",
-        "version": request.version,
-        "max_base64_chars": 1024 * 1024,
-    }
-    cleanup = {
-        "kind": "none",
-        "automatic": False,
-        "automatic_retry": False,
-    }
-    return preview, verification, cleanup
 
 
 def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall, history_resolver=None, copy_proof_context=None) -> Mapping[str, Any]:
@@ -3899,79 +3803,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             "readbacks": [_json_mapping(item) for item in readbacks],
         }
     if operation in REPLAY_GUARD_OPERATIONS:
-        request_payload = prepared.get("request")
-        dispatch_payload = prepared.get("dispatch")
-        pre_state = prepared.get("pre_state")
-        if (
-            not isinstance(request_payload, Mapping)
-            or not isinstance(dispatch_payload, Mapping)
-            or not isinstance(pre_state, Mapping)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"{operation} preview lacks request, dispatch, or pre-state evidence.",
-            )
-        replay_request = parse_operation_request(request_payload)
-
-        def reject_read(
-            uri: str,
-            args: Mapping[str, Any],
-            options: Mapping[str, Any],
-        ) -> Mapping[str, Any]:
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"{operation} unexpectedly requested a live read during immutable replay.",
-                details={"uri": uri, "args": dict(args), "options": dict(options)},
-            )
-
-        replayed = prepare_operation(replay_request, read_call=reject_read).as_dict()
-        expected_dispatch = replayed.get("dispatch")
-        expected_pre_state = replayed.get("pre_state")
-        dispatch_matches = (
-            isinstance(expected_dispatch, Mapping)
-            and dict(dispatch_payload) == dict(expected_dispatch)
-        )
-        pre_state_matches = (
-            isinstance(expected_pre_state, Mapping)
-            and dict(pre_state) == dict(expected_pre_state)
-        )
-        assertions.extend(
-            [
-                {
-                    "name": f"{operation} dispatch still matches the immutable closed request",
-                    "passed": dispatch_matches,
-                    "evidence": {
-                        "expected_uri": (
-                            expected_dispatch.get("uri")
-                            if isinstance(expected_dispatch, Mapping)
-                            else None
-                        ),
-                        "actual_uri": dispatch_payload.get("uri"),
-                        "expected_sha256": (
-                            hashlib.sha256(canonical_json_bytes(expected_dispatch)).hexdigest()
-                            if isinstance(expected_dispatch, Mapping)
-                            else None
-                        ),
-                        "actual_sha256": hashlib.sha256(
-                            canonical_json_bytes(dispatch_payload)
-                        ).hexdigest(),
-                    },
-                },
-                {
-                    "name": f"{operation} sealed source/mode/host-control evidence is unchanged",
-                    "passed": pre_state_matches,
-                    "evidence": {
-                        "expected_sha256": (
-                            hashlib.sha256(canonical_json_bytes(expected_pre_state)).hexdigest()
-                            if isinstance(expected_pre_state, Mapping)
-                            else None
-                        ),
-                        "actual_sha256": hashlib.sha256(
-                            canonical_json_bytes(pre_state)
-                        ).hexdigest(),
-                    },
-                },
-            ]
+        operation_replay_guard.guard(
+            operation, prepared, parse_request=parse_operation_request,
+            prepare=prepare_operation, assertions=assertions,
         )
     pre_state = prepared.get("pre_state")
     role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
@@ -5357,57 +5191,8 @@ def verify_prepared_operation(
         if terminal is not None:
             return terminal
     elif kind == "ui-capture-screen-result":
-        success_status = "result_schema_checked"
-        verification_strength = "result_schema_only"
-        business_state_verified = False
-        version = plan.get("version")
-        max_chars = plan.get("max_base64_chars")
-        if (
-            not isinstance(version, str)
-            or isinstance(max_chars, bool)
-            or not isinstance(max_chars, int)
-            or max_chars < 1
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "UI capture verification plan is malformed.",
-            )
-        check_result_schema("ak.wwise.ui.captureScreen", version)
-        payload = _execution_payload(execution_result)
-        content_type = payload.get("contentType")
-        encoded = payload.get("contentBase64")
-        check(
-            "screen capture reports an image content type",
-            isinstance(content_type, str) and content_type.startswith("image/"),
-            {"content_type": content_type},
-        )
-        encoded_is_bounded = (
-            isinstance(encoded, str)
-            and bool(encoded)
-            and len(encoded) <= max_chars
-        )
-        check(
-            "screen capture base64 is present and bounded",
-            encoded_is_bounded,
-            {
-                "encoded_length": len(encoded) if isinstance(encoded, str) else None,
-                "limit": max_chars,
-            },
-        )
-        decoded_length: int | None = None
-        valid_base64 = False
-        if encoded_is_bounded:
-            try:
-                decoded = base64.b64decode(encoded, validate=True)
-            except (binascii.Error, ValueError):
-                pass
-            else:
-                decoded_length = len(decoded)
-                valid_base64 = decoded_length > 0
-        check(
-            "screen capture content is valid non-empty base64",
-            valid_base64,
-            {"decoded_length": decoded_length},
+        success_status, verification_strength, business_state_verified = operation_ui_capture.verify(
+            plan, execution_result=execution_result, check_result_schema=check_result_schema, check=check,
         )
     elif kind == "object-linked-state":
         operation_platform_link.verify(
