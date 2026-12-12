@@ -25,6 +25,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_query_schema import describe_query_schema  # noqa: E402
 from wwise_waapi.gateway_topic_schema import describe_topic_schema  # noqa: E402
 from wwise_waapi.gateway_catalog import (  # noqa: E402
     describe_capability,
@@ -255,7 +256,6 @@ from wwise_waapi.object_query_related import (  # noqa: E402
     RELATED_FIELD_MODES, parse_related_request, fixed_related_bindings, related_native_fields,
 )
 from wwise_waapi.object_query_schema import (  # noqa: E402
-    BUSINESS_QUERY_CONTRACT,
     MAX_QUERY_BUSINESS_OUTPUTS,
     MAX_QUERY_CUSTOM_FIELD_CHARS,
     MAX_QUERY_CUSTOM_OUTPUTS,
@@ -8064,37 +8064,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
     if args.command == "object-types":
         return list_object_types(args, env=env)
     if args.command == "query-schema":
-        versions = resolve_catalog_versions(args, env=env)
-        contracts = {
-            version: query_business_schema_payload(
-                version,
-                advanced=args.advanced,
-                output=args.output,
-                view=args.schema_view or "summary",
-            )
-            for version in versions
-        }
-        if len(versions) == 1:
-            return {
-                **contracts[versions[0]],
-                "offline": True,
-                "versions": list(versions),
-            }
-        return {
-            "contract": GATEWAY_RESULT_CONTRACT,
-            "ok": True,
-            "status": "ok",
-            "command": "query-schema",
-            "offline": True,
-            "query_layer": (
-                "advanced-native-waql" if args.advanced else "business-declaration"
-            ),
-            "query_contract": (
-                ADVANCED_QUERY_CONTRACT if args.advanced else BUSINESS_QUERY_CONTRACT
-            ),
-            "versions": list(versions),
-            "contracts": contracts,
-        }
+        return describe_query_schema(args, env=env)
     if args.command == "operations":
         versions = (
             tuple(SUPPORTED_WWISE_VERSION_KEYS)
