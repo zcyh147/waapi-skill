@@ -110,6 +110,26 @@ def test_named_budget_rejects_new_expanded_case_in_linked_batch(checkout, tmp_pa
     assert result.returncode == 2 and '11' in result.stderr
 
 
+def test_batch_budget_refusal_allows_narrowed_previous_selection(checkout, tmp_path):
+    with (checkout / '.gitignore').open('a') as stream:
+        stream.write('\n/started\n')
+    node = _parameter_cases(checkout)
+    root = tmp_path / 'excess'
+    result = run_batch(checkout, root, [group('cases', [node])])
+    assert result.returncode == 2 and not (checkout / 'started').exists()
+    prior = root / 'summary.json'
+    row, = json.loads(prior.read_bytes())['groups']
+    assert row['outcome'] == 'BLOCKED' and row['execution_state'] == 'NOT_STARTED'
+    assert not row['executed'] and not row['result']
+    selection = Path(row['selection_failure']['artifact'])
+    proof = selection.read_bytes()
+    assert json.loads(proof)['phase_reports'] == {}
+    retry = run_batch(checkout, tmp_path / 'retry', [group('cases', [node + '[10]'])],
+                      previous=str(prior))
+    assert retry.returncode == 0, retry.stdout + retry.stderr
+    assert (checkout / 'started').exists() and selection.read_bytes() == proof
+
+
 def test_targeted_interruption_and_timeout_stop_for_initiative_review(checkout, capsys):
     from ci.test_driver import TestDriver, TestRequest
 

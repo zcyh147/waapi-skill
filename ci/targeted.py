@@ -38,6 +38,15 @@ def pytest_collection_finish(session):
     # Check pytest's final collection after marker and keyword deselection.
     if session.testsfailed:
         return
+    try:
+        _validate_selection(session)
+    except pytest.UsageError:
+        # Only our own pre-setup refusal can certify a batch as unstarted.
+        session.config.waapi_selection_refused = True
+        raise
+
+
+def _validate_selection(session):
     if not session.items:
         raise pytest.UsageError(f"No Non-live tests matched. {NODE_HINT}")
     selectors = set()
