@@ -1099,6 +1099,66 @@ def test_main_preserves_top_level_order_and_prints_agent_result_last(
     assert waapi_gateway.probe_gateway_json_document_size(payload, exact_size - 1) == "too_large"
 
 
+@pytest.fixture
+def offline_gateway_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    for key, value in gateway_env(tmp_path).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("WAAPI_SKILL_STATE_DIR", str(tmp_path / "state"))
+    monkeypatch.setattr(
+        waapi_gateway, "default_client_factory",
+        lambda _url: pytest.fail("CLI argument handling must precede any connection"),
+    )
+
+
+def _cli_rejection(argv: list[str], capsys: pytest.CaptureFixture[str]) -> dict[str, Any]:
+    assert waapi_gateway.main(argv) == 2
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert len(output.out.encode("utf-8")) <= 2048
+    payload = json.loads(output.out)
+    assert payload["ok"] is False
+    assert payload["error_code"] == "INVALID_ARGUMENTS"
+    assert payload["recovery"]["stage"] == "pre_dispatch_rejection"
+    assert payload["recovery"]["original_write_replay_allowed"] is False
+    return payload
+
+
+def test_cli_rejects_unknown_option_without_echoing_transaction_input(offline_gateway_cli, capsys):
+    payload = _cli_rejection(["execute", "private-id", "--private-option=" + "秘密" * 4000], capsys)
+    assert "private" not in json.dumps(payload)
+    assert "秘密" not in json.dumps(payload, ensure_ascii=False)
+    assert "execute --help" in payload["message"]
+    assert "unrecognized" in payload["message"].lower()
+    assert payload["recovery"]["project_write_outcome"] == (
+        "prior_transaction_outcome_not_established_by_this_rejection"
+    )
+
+
+def test_cli_identifies_invalid_choice_with_allowed_values(offline_gateway_cli, capsys):
+    payload = _cli_rejection(["capabilities", "--item-type=private-value"], capsys)
+    assert "private" not in json.dumps(payload)
+    assert "capabilities --help" in payload["message"]
+    assert "--item-type" in payload["message"]
+    assert "function" in payload["message"] and "topic" in payload["message"]
+
+
+def test_cli_names_missing_required_argument_without_exposing_token(offline_gateway_cli, capsys):
+    payload = _cli_rejection(["confirm", "--confirmation-token", "private-credential"], capsys)
+    assert "private" not in json.dumps(payload)
+    assert "transaction_id" in payload["message"]
+    assert "confirm --help" in payload["message"]
+
+
+def test_cli_help_remains_human_readable_without_connecting(offline_gateway_cli, capsys):
+    with pytest.raises(SystemExit) as help_exit:
+        waapi_gateway.main(["status", "--help"])
+    assert help_exit.value.code == 0
+    output = capsys.readouterr()
+    assert output.err == ""
+    assert "gateway.py status" in output.out
+    assert "--detail" in output.out
+
+
 def test_main_keeps_non_transaction_output_strict_json(
     monkeypatch: pytest.MonkeyPatch,
     capsys: Any,
