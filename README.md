@@ -169,8 +169,15 @@ python skills/waapi-skill/scripts/run.py gateway.py --version 2025.1 query-schem
 For smaller replies, follow the directory's `details` for the same version.
 Use `--output NAME`, `--section related-outputs` or `--section field-conditions`
 individually. Advanced reads still use `query-schema --advanced`. Stop if the
-JSON is incomplete, even on exit code zero. The `query-object` request and
-terminal `agent_result` are unchanged.
+JSON is incomplete, even on exit code zero.
+
+`query-object` requests and unpaged replies are unchanged. For paged replies,
+inspect the final `agent_result.entries_encoding` on each page. Append
+`complete-objects` rows from `objects` in order. For `object-json-fragment`,
+join `fragment.value` by character offset until `fragment.complete` and decode
+one object. Existing pointer and document encodings still apply to diagnostics
+and oversized observations. Copy each returned `next_command` unchanged.
+`projection_complete` confirms delivery of the retained result only.
 
 The first invocation automatically prepares the Skill-local Python environment.
 If Windows exposes Python as `py`, use that command instead of `python`.

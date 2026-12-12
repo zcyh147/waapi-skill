@@ -144,6 +144,7 @@ from wwise_waapi.object_query_schema import (  # noqa: E402
     MAX_QUERY_BUSINESS_OUTPUTS,
     MAX_QUERY_CUSTOM_FIELD_CHARS,
     MAX_QUERY_CUSTOM_OUTPUTS,
+    MAX_QUERY_PAGE_BYTES,
     QUERY_BUSINESS_KIND_PREDICATE,
     QUERY_BUSINESS_KINDS,
     QUERY_BUSINESS_PREDICATES,
@@ -3624,6 +3625,8 @@ def execute_gateway(
         and payload["agent_result"].get("result_detail") == "compact"
         else MAX_GATEWAY_RESULT_JSON_BYTES
     )
+    if payload.get("command") == "query-object" and "projection_boundary" in payload:
+        result_limit = MAX_QUERY_PAGE_BYTES
     return constrain_live_gateway_result(
         exit_code,
         payload,
@@ -3726,9 +3729,12 @@ def _execute_gateway_unconstrained(
                     if "projection" not in record["plan"]:
                         raise QueryResultPageError("This query plan predates retained observations; restart the original read")
                     args.result_seal = canonical_sha256(record)
-                    args.result_offset = parse_offset(args.result_page, args.result_seal)
+                    args.result_offset, args.result_character = parse_offset(
+                        args.result_page, args.result_seal, record["plan"]["projection"]["payload"])
                 except QueryResultPageError as exc:
-                    raise GatewayResultShapeError(str(exc), details={"native_query_dispatched": False}, error_code=exc.code) from exc
+                    raise GatewayResultShapeError(str(exc),
+                        details={"native_query_dispatched": False, "restart_original_read": True},
+                        error_code=exc.code) from exc
                 args.result_record = record
                 args.detail = record["plan"]["projection"]["detail"]
             args.original_query_argv = original_argv
@@ -15742,8 +15748,8 @@ def dispatch_command(
                 raise GatewayResultShapeError("Query configuration, project or host session changed; restart the original read",
                     details={"native_query_dispatched": False, "restart_original_read": True},
                     error_code="QUERY_RESULT_CONTINUATION_CHANGED")
-            return _render_retained_object_query_page(args, args.result_record, seal=args.result_seal,
-                offset=args.result_offset)
+            return _render_retained_object_query_page(args, args.result_record, env=env, seal=args.result_seal,
+                offset=args.result_offset, character=args.result_character)
         if _retained_read_has_session(live_info) and not original_file_reference_match_requested(args):
             try:
                 context = _query_result_context(args, env=env, connection=connection,
@@ -26182,7 +26188,7 @@ def _query_result_context(args, *, env, connection, detected_version, dispatcher
 def _finish_object_query_result(args, payload, *, native, env, connection,
                                 detected_version, dispatcher, common, live_info):
     from wwise_waapi.canonical import canonical_json_bytes, canonical_sha256
-    from wwise_waapi.object_query_result_pages import ObjectQueryPlanStore, QueryResultPageError
+    from wwise_waapi.object_query_result_pages import ObjectQueryPlanStore, QueryResultPageError, retained_payload
     if not payload.get("ok"):
         return payload
     kind_proofs = list(getattr(args, 'query_reference_kind_proofs', ()))
@@ -26217,11 +26223,9 @@ def _finish_object_query_result(args, payload, *, native, env, connection,
             if canonical_sha256(context) != origin_digest:
                 raise QueryResultPageError("Query configuration, project or host session changed during the read")
         origin_evidence = payload.get("related_read_evidence")
-        retained_payload = {key: value for key, value in payload.items() if key not in
-            {"agent_result", "mutation_selection", "continuations", "related_read_evidence"}}
         plan = {"argv": args.original_query_argv,
             **({"origin_related_read_evidence": origin_evidence} if origin_evidence is not None else {}),
-            "projection": {"detail": bool(args.detail), "payload": retained_payload,
+            "projection": {"detail": bool(args.detail), "payload": retained_payload(payload, detail=args.detail),
                 "native_result_sha256": canonical_sha256(native["result"])}}
         issued = int(time.time())
         handle = None
@@ -26230,7 +26234,7 @@ def _finish_object_query_result(args, payload, *, native, env, connection,
             handle = store.issue(plan=plan, context=context, issued=issued)
         record = {"contract": ObjectQueryPlanStore.CONTRACT, "handle": handle, "plan": plan,
             "context": context, "expires_at": issued + 900}
-        return _render_retained_object_query_page(args, record, seal=canonical_sha256(record), offset=0,
+        return _render_retained_object_query_page(args, record, env=env, seal=canonical_sha256(record), offset=0,
             unavailable_reason="project_identity_unavailable" if _retained_read_has_session(live_info)
                 else "host_session_identity_unavailable")
     except QueryResultPageError as exc:
@@ -26239,9 +26243,9 @@ def _finish_object_query_result(args, payload, *, native, env, connection,
             error_code=exc.code) from exc
 
 
-def _render_retained_object_query_page(args, record, *, seal, offset, unavailable_reason=None):
+def _render_retained_object_query_page(args, record, *, env, seal, offset, character=0, unavailable_reason=None):
     from wwise_waapi.canonical import canonical_json_bytes
-    from wwise_waapi.object_query_result_pages import QueryResultPageError, QueryResultProjectionLimitError, build_page
+    from wwise_waapi.object_query_result_pages import QueryResultPageError, build_page
 
     plan = record["plan"]
     projection = plan["projection"]
@@ -26258,39 +26262,43 @@ def _render_retained_object_query_page(args, record, *, seal, offset, unavailabl
     evidence_fragment_required = detail and len(canonical_json_bytes(origin_evidence)) > 4096
     page_payload = {**payload, "detail_fragment_required": detail_fragment_required,
         "scope_fragment_required": scope_fragment_required, "evidence_fragment_required": evidence_fragment_required}
-    page_positions = 32
+    envelope = {key: value for key, value in payload.items()
+                if key not in {"objects", "ordered_objects", "native_observation"}}
+    if detail_fragment_required:
+        envelope.pop("semantic_preview", None)
+    if scope_fragment_required:
+        envelope.pop("related_scope_binding", None)
+    if evidence_fragment_required:
+        envelope.pop("related_read_evidence", None)
+    envelope["native_query_dispatched"] = not (offset or character)
+    envelope["projection_boundary"] = {
+        "page_limit_bytes": MAX_QUERY_PAGE_BYTES, "mutation_authority": False,
+        "semantic_preview_source": "agent_result.entries/semantic_preview" if detail_fragment_required else "inline_when_detail_requested",
+        "related_read_evidence_source": "agent_result.entries/related_read_evidence" if evidence_fragment_required else "inline_when_detail_requested",
+        "related_scope_binding_source": "agent_result.entries/related_scope_binding" if scope_fragment_required else "inline_when_detail_requested",
+        "identity_rule": "For a later mutation, obtain the user's exact choice and run a fresh query-object --exact-id for each chosen GUID. Stop if its name, type or path differs from the exact retained identity."}
+    session = build_gateway_session_context(args=args, env=env, payload=envelope)
+
+    def response(page):
+        return {**envelope, "status": "ok" if page["projection_complete"] else "partial",
+                "projection_complete": page["projection_complete"],
+                "objects_source": "agent_result.fragment" if "fragment" in page else "agent_result.objects",
+                "agent_result": page}
+
+    def fits_document(page):
+        result = project_successful_query_object_payload(response(page), detail=detail)
+        return (probe_gateway_json_document_size(result, 28 * 1024) == "ok"
+                and probe_gateway_json_document_size({**result, "session_context": session}, MAX_QUERY_PAGE_BYTES) == "ok")
+
     try:
-        while True:
-            page = build_page(page_payload, offset=offset, seal=seal,
-                native_result_sha256=projection["native_result_sha256"], expires_at=record["expires_at"],
-                next_command=(lambda token: transaction_next_command("query-object", [*prefix, "query-object",
-                    "--result-query", handle, "--result-page", token])) if handle is not None else None,
-                maximum_entries=page_positions)
-            if handle is None and not page["projection_complete"]:
-                page["page"]["continuation_unavailable_reason"] = unavailable_reason
-            result = {key: value for key, value in payload.items() if key not in {"objects", "native_observation"}}
-            if detail_fragment_required:
-                result.pop("semantic_preview", None)
-            if scope_fragment_required:
-                result.pop("related_scope_binding", None)
-            if evidence_fragment_required:
-                result.pop("related_read_evidence", None)
-            result.update(status="ok" if page["projection_complete"] else "partial",
-                native_query_dispatched=not bool(offset), projection_complete=page["projection_complete"],
-                projection_boundary={"page_limit_bytes": 32 * 1024, "mutation_authority": False,
-                    "semantic_preview_source": "agent_result.entries/semantic_preview" if detail_fragment_required else "inline_when_detail_requested",
-                    "related_read_evidence_source": "agent_result.entries/related_read_evidence" if evidence_fragment_required else "inline_when_detail_requested",
-                    "related_scope_binding_source": "agent_result.entries/related_scope_binding" if scope_fragment_required else "inline_when_detail_requested",
-                    "identity_rule": "For a later mutation, obtain the user's exact choice and run a fresh query-object --exact-id for each chosen GUID. Stop if its name, type or path differs from the exact retained identity."},
-                objects_source="agent_result.objects", agent_result=page)
-            if probe_gateway_json_document_size(project_successful_query_object_payload(result, detail=detail), 28 * 1024) == "ok":
-                return result
-            positions = page["page"]["next_offset"] - offset
-            if positions <= 1:
-                raise QueryResultProjectionLimitError("One query entry with diagnostics exceeds its bounded output; refine the original read")
-            page_positions = max(1, positions // 2)
+        page = build_page(page_payload, offset=offset, character=character, seal=seal,
+            native_result_sha256=projection["native_result_sha256"], expires_at=record["expires_at"],
+            next_command=(lambda token: transaction_next_command("query-object", [*prefix, "query-object",
+                "--result-query", handle, "--result-page", token])) if handle is not None else None,
+            fits_document=fits_document, unavailable_reason=unavailable_reason)
+        return response(page)
     except QueryResultPageError as exc:
-        if not offset:
+        if not (offset or character):
             raise
         raise GatewayResultShapeError(str(exc),
             details={"native_query_dispatched": False, "projection_complete": False}, error_code=exc.code) from exc
