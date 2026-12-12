@@ -21,6 +21,8 @@ def load_module(name, path):
 
 
 gateway = load_module("native_catalog_gateway_test", ROOT / "skills/waapi-skill/scripts/gateway.py")
+from wwise_waapi import gateway_catalog  # noqa: E402
+
 collector = load_module("native_catalog_collector_test", ROOT / "tests/maintenance/collect_authoring_core.py")
 # A synthetic reflection-only route stays unimplemented as real coverage grows.
 URI = "ak.wwise.ui.layout.testOnlyReflectedRead"
@@ -70,7 +72,7 @@ def test_maintainer_collects_unknown_native_schema_without_enabling_execution(tm
     (catalog_root / "2025.1/wwise-authoring.json").write_bytes((output / "native-catalog.json").read_bytes())
     import hashlib
     (catalog_root / "index.json").write_text(json.dumps({"2025.1/wwise-authoring.json": hashlib.sha256((output / "native-catalog.json").read_bytes()).hexdigest()}))
-    monkeypatch.setattr(gateway, "NATIVE_CATALOG_ROOT", catalog_root, raising=False)
+    monkeypatch.setattr(gateway_catalog, "NATIVE_CATALOG_ROOT", catalog_root)
     code, discovered = gateway.execute_gateway(["--version", "2025.1", "describe", URI, "--native-host", "wwise-authoring", "--full-schema"], env=env, client_factory=lambda url: pytest.fail("native discovery must be offline"))
     assert code == 0, discovered
     row = discovered["availability"]["2025.1"]["capability"]
@@ -118,7 +120,7 @@ def _write_native_fixture(tmp_path, monkeypatch, change=None, reseal=True):
     raw = json.dumps(catalog).encode()
     (root / "2025.1/wwise-authoring.json").write_bytes(raw)
     (root / "index.json").write_text(json.dumps({"2025.1/wwise-authoring.json": hashlib.sha256(raw).hexdigest()}))
-    monkeypatch.setattr(gateway, "NATIVE_CATALOG_ROOT", root)
+    monkeypatch.setattr(gateway_catalog, "NATIVE_CATALOG_ROOT", root)
     return root
 
 
@@ -283,7 +285,7 @@ def test_each_version_and_host_collects_through_its_public_gateway(tmp_path, mon
     raw = (capture / "native-catalog.json").read_bytes()
     (catalog_root / version / f"{host}.json").write_bytes(raw)
     (catalog_root / "index.json").write_text(json.dumps({f"{version}/{host}.json": hashlib.sha256(raw).hexdigest()}))
-    monkeypatch.setattr(gateway, "NATIVE_CATALOG_ROOT", catalog_root)
+    monkeypatch.setattr(gateway_catalog, "NATIVE_CATALOG_ROOT", catalog_root)
     code, result = gateway.execute_gateway(["--version", version, "describe", URI, "--native-host", host, "--full-schema"], env={}, client_factory=lambda url: pytest.fail("offline"))
     assert code == 0, result
     row = result["availability"][version]["capability"]
