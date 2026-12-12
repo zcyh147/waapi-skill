@@ -66,9 +66,11 @@ Success rows are objects in the array; only an explicit empty array is empty. Ov
 
 ### Relationship-guided next hops
 
-`Target`, `activeSource`, `OutputBus`, and `parent` are relationship objects. Only `Target.id`, `activeSource.id`, `OutputBus.id`, or `parent.id` is next-hop identity. Require a canonical braced GUID; stop if missing or malformed. Query that GUID directly; do not reread the current row or search by name or path. Gateway target/role revalidation still runs during preview/execute/verify. Preserve first-returned order, de-duplicate the GUIDs, and query each distinct GUID exactly once in a separate `query-object --exact-id`; never merge IDs.
+For Sound routing use `--include-related output-bus identity` or replace `identity` with a fixed output like `volume-db`. Gateway batches distinct GUIDs and restores each occurrence in source order. Check `related.output-bus.object` for the Bus identity. Stop on unavailable or null routes.
 
-A relationship display `name`, including `OutputBus.name`, never proves an absolute path. If a rule gives an absolute Bus path, exact-ID query every distinct `OutputBus` GUID for `id`, `name`, `type`, and `path`; compare returned `path`, never `name` with its final segment.
+`Target`, `activeSource`, `OutputBus`, and `parent` are relationship objects. Only `Target.id`, `activeSource.id`, `OutputBus.id`, or `parent.id` is next-hop identity. Require a canonical braced GUID. For separate hops, stop if missing or malformed. Query that GUID directly. Do not reread the current row or search by name or path. Preserve first-returned order and query each distinct GUID exactly once with `query-object --exact-id`. Gateway target/role revalidation still runs during preview/execute/verify.
+
+A relationship display `name`, including `OutputBus.name`, never proves an absolute path. If a rule gives an absolute Bus path, use the grouped result or exact-ID query every distinct `OutputBus` GUID for `id`, `name`, `type`, and `path`. Always compare returned `path`, never `name` with its final segment.
 
 If a broad ordinary or advanced query returns multiple candidates and the user selects some to change, run `query-object --exact-id` on each selected GUID and match `id`, `name`, `type`, and `path`. Never reread unselected rows; relationship read hops are exempt. An advanced-WAQL candidate needs an exact choice and the simple exact-id readback. The exact-ID readback must match or stop. Raw WAQL itself is never a mutation identity.
 
