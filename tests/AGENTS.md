@@ -38,6 +38,36 @@ Non-live groups in a batch. Collection alone can list more IDs. The launcher
 clears inherited pytest options and plugin settings. Use `-k` only to narrow
 an explicit selection. Keep the fixed preflight separate.
 
+### Cumulative work budgets
+
+For initiative work, the execution owner sets `WAAPI_TEST_WORK` on **every**
+targeted invocation, including batches. For example, use
+`WAAPI_TEST_WORK=waapi208/query-summary` on POSIX or set
+`$env:WAAPI_TEST_WORK = 'waapi208/query-summary'` in PowerShell. Both names use
+1–64 lowercase ASCII letters, digits or hyphens, starting with a letter or
+digit. Keep the original name for the same work across sessions, tickets,
+branches and linked worktrees. Without an identity the launcher announces a
+one-off allowance, valid only for independent work.
+
+One work item may select at most 10 distinct expanded cases and spend 300
+seconds. The initiative stops for review at 1,800 seconds. Run sequentially.
+The launcher charges child wall time, including collection, failures, retries
+and cleanup. Put performance samples inside the selected test. Include any
+earlier external samples and launcher overhead in the owner's short work
+record and stop at the earlier limit. A rolling checkpoint in the shared Git
+directory stores just elapsed time and selected IDs. A pending checkpoint
+blocks competing attempts. If interrupted, check the owned processes and
+reconcile any pending checkpoint with the owner before resuming.
+
+Keep original results. Report skips, unfinished nodes, timeouts and unknown
+cleanup as verification gaps. Triage failed assertions against the contract
+to distinguish product and test defects. Separate environment failures
+(prerequisites or startup) and reporting failures (missing or inconsistent
+results). Reuse unaffected results only within their original scope. Select
+only failed cases and callers affected by the repair. For a batch use its
+existing `previous` summary or report-only `recover_from` path. Never retry
+automatically or widen to a full gate.
+
 ## Explicit gates
 
 Select and authorize full suites, fixed preflights, real Wwise runs, and Fresh

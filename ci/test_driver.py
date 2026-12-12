@@ -180,6 +180,9 @@ Notes:
   - {NODE_HINT}
   - Targeted execution allows at most 10 expanded cases. Use --full-suite
     before -- only for an explicitly authorized broad Non-live run.
+  - For an initiative set WAAPI_TEST_WORK=initiative/work-name on every
+    targeted run. Keep the original name across tickets and worktrees.
+    Limit 300 seconds per item, review after 1800 seconds across items.
   - Run full suites, fixed gates, and real Wwise modes only when explicitly requested.
   - The former focused mode has been retired.
   - Opt-in test-batch/v1 plans select finite groups, sources and dependencies.
@@ -412,6 +415,7 @@ class TestDriver:
         python_executable: str | None = None,
         command_runner: Callable[..., subprocess.CompletedProcess[Any]] | None = None,
         windows: bool | None = None,
+        clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self.repo_root = repo_root.expanduser().resolve(strict=False)
         self.environment = build_base_environment(
@@ -420,8 +424,12 @@ class TestDriver:
         )
         # Nested launcher invocations cannot inherit another batch's output or scope.
         for name in tuple(self.environment):
-            if name.startswith("WAAPI_TEST_BATCH_"):
+            if name.startswith(("WAAPI_TEST_BATCH_", "WAAPI_TEST_BUDGET_")):
                 self.environment.pop(name)
+        self.work = self.environment.pop("WAAPI_TEST_WORK", None)
+        self.batch_allowance = None
+        self.budget_blocked = False
+        self.clock = clock
         self.python_executable = sys.executable if python_executable is None else python_executable
         self.command_runner = subprocess.run if command_runner is None else command_runner
         self.windows = os.name == "nt" if windows is None else windows
@@ -434,7 +442,11 @@ class TestDriver:
                 from .test_batch import run_batch
             else:
                 from test_batch import run_batch
-            return run_batch(self, request.batch_plan)
+            self.batch_allowance = {"seconds": 0, "nodes": []}
+            try:
+                return run_batch(self, request.batch_plan)
+            finally:
+                self.batch_allowance = None
         if request.mode == "notice-fast":
             return self._run_notice_fast(request.pytest_args)
         if request.mode == "program":
@@ -458,7 +470,7 @@ class TestDriver:
                 return result
         return 0
 
-    def _run_child(self, command: Sequence[str], environment: Mapping[str, str]) -> int:
+    def _run_child(self, command: Sequence[str], environment: Mapping[str, str], **options) -> int:
         try:
             completed = self.command_runner(
                 tuple(command),
@@ -466,6 +478,7 @@ class TestDriver:
                 env=dict(environment),
                 shell=False,
                 check=False,
+                **options,
             )
         except OSError as exc:
             print(f"test command failed to start: {exc}", file=sys.stderr)
@@ -530,18 +543,12 @@ class TestDriver:
             mode="nonlive",
             pytest_args=pytest_args,
         )
-        return self._run_child(
-            (
-                self.python_executable,
-                "-m",
-                "pytest",
-                "-m",
-                "not live and not destructive",
-                *options,
-                *pytest_args,
-            ),
-            environment,
-        )
+        command = (self.python_executable, "-m", "pytest", "-m", "not live and not destructive",
+                   *options, *pytest_args)
+        if targeted:
+            from ci.budget import run_targeted
+            return run_targeted(self, command, environment)
+        return self._run_child(command, environment)
 
     def _run_notice_fast(self, pytest_args: Sequence[str]) -> int:
         environment = self._nonlive_environment()
