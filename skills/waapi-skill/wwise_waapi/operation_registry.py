@@ -9,21 +9,16 @@ built, and every implemented operation has an operation-specific verifier.
 
 from __future__ import annotations
 
-import base64
-import binascii
-import hashlib
 import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from .layout_blueprint import declared_layout_matches, declared_layout_mismatches
-from .authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, validate_model_call, state_query_from_assignments, canonical_state_result, model_file_audit
-from .authoring_wafm import select_registered_template
-from .authoring_layout import LAYOUT_READ_URIS, validate_layout_read_result
-from .authoring_layout_business import LAYOUT_MUTATION_URIS, LAYOUT_SET_URI, LAYOUT_REMOVE_URI, LAYOUT_GET_OR_CREATE_URI, LAYOUT_CLOSE_URI, LAYOUT_UNDOCK_URI, LAYOUT_DOCK_URI, LAYOUT_SPLITTER_URI, LAYOUT_RESET_URI, reset_selection_observation, blueprint_view_catalog, layout_view_identities, splitter_state_observation, splitter_element_context, docking_topology_proof, layout_subtree_ids, dock_state_observation, layout_element_observation, require_layout_rectangle, docking_side_matches, validate_layout_view_binding, validate_layout_call, layout_live_binding_validator, require_layout_absence, require_temporary_layout, view_creation_observation, canonical_view_instances
+from .authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, validate_model_call, model_file_audit
+from .authoring_layout import LAYOUT_READ_URIS
+from .authoring_layout_business import LAYOUT_MUTATION_URIS, validate_layout_call
 
-from .console_project_operations import CLI_PROJECT_FILE_URIS, PROJECT_FILE_URIS, observe_cli_project_outcome, CONSOLE_CREATE_URI, AUTHORING_CREATE_URI, PROJECT_CREATE_URIS, prepare_console_project_creation, validate_console_project_creation, inspect_created_project, prepare_cli_project_effect, validate_cli_project_effect, inspect_cli_project_effect, prepare_console_project_open, validate_console_project_open
+from .console_project_operations import CLI_PROJECT_FILE_URIS, PROJECT_FILE_URIS
 from .canonical import canonical_json_bytes, canonical_sha256
 from .runtime_inspection_business_contracts import (
     LOG_ADD_ITEM_URI, LOG_CLEAR_URI, LOG_GET_URI, runtime_log_observation_support,
@@ -36,7 +31,7 @@ from .runtime_inspection_business_contracts import (
 from .object_inline_curve import observe_inline_curve_proof
 from .object_lifecycle_graph import lifecycle_snapshot_equal
 from .business_adapters import business_adapter
-from .builders.identity import OBJECT_GET_URI, ObjectIdentity, ResolvedObject
+from .builders.identity import OBJECT_GET_URI, ResolvedObject
 from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
@@ -46,10 +41,6 @@ from .builders.debug_lua import (
     CLI_LUA_RESERVED_FIELDS,
     CORE_LUA_RESERVED_FIELDS,
     DebugLuaContractError,
-    LUA_SOURCE_AUTHORITY,
-    MAX_LUA_SOURCE_BYTES,
-    MAX_LUA_WA_ARGS_BYTES,
-    MAX_LUA_WA_ARGS_KEYS,
     normalize_lua_wa_args,
     seal_inline_lua_source,
     seal_isolated_lua_file,
@@ -58,6 +49,17 @@ from .builders.schema import validate_semantic_payload, validate_semantic_result
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
 from . import (
     operation_delete,
+    operation_authoring_layout,
+    operation_authoring_model,
+    operation_debug,
+    operation_lua,
+    operation_project_files,
+    operation_project_setting,
+    operation_replay_guard,
+    operation_source_control,
+    operation_tone,
+    operation_ui_capture,
+    operation_ui_command_workflow,
     operation_graph_guard,
     operation_graph_verification,
     operation_import_contracts,
@@ -89,6 +91,7 @@ from .operation_effect_placement import (
 )
 from .operation_field_metadata import (
     _compound_platform_guid,
+    _compound_project_platform,
     _non_empty_string,
     OBJECT_IS_PROPERTY_ENABLED_URI,
 )
@@ -112,14 +115,11 @@ from .operation_object_reads import (
     _bounded_multi_identity_read,
     _import_object_get_options,
     _PLUGIN_GUID,
-    _read_object_type_catalog,
-    _resolve_object_type,
     _valid_object_id,
     OBJECT_GET_TYPES_URI,
 )
 from .operation_platform_link import OBJECT_IS_LINKED_URI
 from .operation_plugin_creation import _raise_plugin_operation_error
-from .operation_preview import _closed_operation_preview
 from .operation_verification import (
     _execution_payload,
     _execution_result_id,
@@ -130,6 +130,7 @@ from .operation_verification import (
 from . import operation_switch_assignment as switch_assignment
 from .switch_assignment_business_contracts import SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS
 from .operation_contracts import (
+    GET_INFO_URI,
     OperationContractError,
     OperationRequest,
     ReadCall,
@@ -139,11 +140,9 @@ from .operation_contracts import (
     selection_guidance as _selection_guidance,
 )
 from .operation_readbacks import (
-    field_value as _field_value,
     identity_key as _identity_key,
     object_rows as _rows,
     parent_value as _parent_value,
-    reference_identity as _reference_identity,
     same_identity as _same_identity,
 )
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
@@ -173,39 +172,11 @@ from .operation_plugin import (
     normalize_plugin_creation,
 )
 from .operation_ui_commands import (
-    EXECUTE_URI as UI_COMMAND_EXECUTE_URI,
     GET_COMMANDS_URI as UI_COMMAND_GET_COMMANDS_URI,
     LUA_COMMAND_VERSIONS as UI_COMMAND_LUA_VERSIONS,
-    MAX_ARGUMENT_TOKEN_CHARS as UI_COMMAND_MAX_ARGUMENT_TOKEN_CHARS,
-    MAX_ARGUMENT_TOKENS as UI_COMMAND_MAX_ARGUMENT_TOKENS,
-    MAX_COMMAND_ID_CHARS as UI_COMMAND_MAX_ID_CHARS,
     MAX_COMMANDS_PER_PLAN as UI_COMMAND_MAX_COMMANDS,
-    MAX_DEFAULT_SHORTCUT_CHARS as UI_COMMAND_MAX_DEFAULT_SHORTCUT_CHARS,
-    MAX_DISPLAY_NAME_CHARS as UI_COMMAND_MAX_DISPLAY_NAME_CHARS,
-    MAX_LUA_MODULE_DIRECTORIES as UI_COMMAND_MAX_LUA_MODULE_DIRECTORIES,
-    MAX_LUA_SELECTED_RETURN_CHARS as UI_COMMAND_MAX_LUA_RETURN_CHARS,
-    MAX_LUA_SELECTED_RETURN_FIELDS as UI_COMMAND_MAX_LUA_RETURN_FIELDS,
-    MAX_MENU_SEGMENT_CHARS as UI_COMMAND_MAX_MENU_SEGMENT_CHARS,
-    MAX_MENU_SEGMENTS as UI_COMMAND_MAX_MENU_SEGMENTS,
-    MAX_OBJECT_TYPE_CHARS as UI_COMMAND_MAX_OBJECT_TYPE_CHARS,
-    MAX_OBJECT_TYPES as UI_COMMAND_MAX_OBJECT_TYPES,
-    MAX_PATH_CHARS as UI_COMMAND_MAX_PATH_CHARS,
-    REGISTER_URI as UI_COMMAND_REGISTER_URI,
-    START_MODES as UI_COMMAND_START_MODES,
-    UNREGISTER_EXISTING_ACKNOWLEDGEMENT,
-    UNREGISTER_URI as UI_COMMAND_UNREGISTER_URI,
     USER_SUPPLIED_SOURCE_AUTHORITY as UI_COMMAND_SOURCE_AUTHORITY,
-    UiCommandContractError,
-    build_ui_command_execute_plan,
-    build_ui_commands_register_plan,
-    build_ui_commands_unregister_descriptors_plan,
-    build_ui_commands_unregister_existing_plan,
-    validate_empty_ui_command_result,
-    validate_ui_command_plan,
-    validate_ui_command_runtime_preconditions,
-    verify_ui_command_inventory_postcondition,
 )
-from .operation_tone import TONE_URI, prepare_tone_verification, validate_tone_binding, verify_tone_output_file
 from .operation_soundbank import (
     SoundBankContractError,
 )
@@ -240,14 +211,6 @@ TRANSPORT_GET_STATE_URI = "ak.wwise.core.transport.getState"
 TRANSPORT_EXECUTE_ACTION_URI = "ak.wwise.core.transport.executeAction"
 CLI_CONVERT_EXTERNAL_SOURCE_URI = "ak.wwise.cli.convertExternalSource"
 AUTHORING_AUDIO_CONVERT_URI = "ak.wwise.core.audio.convert"
-CLI_EXECUTE_LUA_URI = "ak.wwise.cli.executeLuaScript"
-CORE_EXECUTE_LUA_URI = "ak.wwise.core.executeLuaScript"
-DEBUG_ENABLE_ASSERTS_URI = "ak.wwise.debug.enableAsserts"
-DEBUG_ENABLE_AUTOMATION_MODE_URI = "ak.wwise.debug.enableAutomationMode"
-DEBUG_RESTART_WAAPI_SERVERS_URI = "ak.wwise.debug.restartWaapiServers"
-DEBUG_TEST_ASSERT_URI = "ak.wwise.debug.testAssert"
-DEBUG_TEST_CRASH_URI = "ak.wwise.debug.testCrash"
-GET_INFO_URI = "ak.wwise.core.getInfo"
 UI_COMMAND_OPERATIONS = frozenset(
     {
         "ui.commands.execute",
@@ -356,229 +319,6 @@ FORBIDDEN_MODEL_AUTHORED_COMMAND_FIELDS: Mapping[str, frozenset[str]] = {
         }
     ),
 }
-
-
-_LUA_SOURCE_AUTHORITY_SCHEMA: Mapping[str, Any] = {
-    "const": LUA_SOURCE_AUTHORITY,
-    "description": (
-        "Caller assertion that the current user message supplied the exact file "
-        "path or complete inline Lua verbatim; the runtime cannot independently "
-        "prove provenance. Agents must not synthesize, repair, or wrap Lua and "
-        "must not use this lane as a fallback."
-    ),
-}
-_LUA_WA_ARGS_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "maxProperties": MAX_LUA_WA_ARGS_KEYS,
-    "maximumBytes": MAX_LUA_WA_ARGS_BYTES,
-    "x-keyMaximumBytes": 128,
-    "description": (
-        f"Strict JSON data passed to wa_args, capped at {MAX_LUA_WA_ARGS_BYTES} "
-        "bytes. Packaged Lua source/loader fields are reserved."
-    ),
-}
-_LUA_FILE_SCHEMA: Mapping[str, Any] = {
-    "type": "string",
-    "absoluteRegularFile": True,
-    "pattern": r"(?i)\.lua$",
-    "maximumBytes": MAX_LUA_SOURCE_BYTES,
-}
-
-
-def _ui_command_descriptor_contract() -> Mapping[str, Any]:
-    """Return the closed item shape shared by register and unregister."""
-
-    start_mode = {
-        "type": "string",
-        "enum": sorted(UI_COMMAND_START_MODES),
-    }
-    token_array = {
-        "type": "array",
-        "maxItems": UI_COMMAND_MAX_ARGUMENT_TOKENS,
-        "items": {
-            "type": "string",
-            "maxLength": UI_COMMAND_MAX_ARGUMENT_TOKEN_CHARS,
-        },
-    }
-    menu_path = {
-        "type": "array",
-        "minItems": 1,
-        "maxItems": UI_COMMAND_MAX_MENU_SEGMENTS,
-        "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": UI_COMMAND_MAX_MENU_SEGMENT_CHARS,
-            "pattern": r"^[^/\\]+$",
-        },
-    }
-    object_types = {
-        "type": "array",
-        "maxItems": UI_COMMAND_MAX_OBJECT_TYPES,
-        "uniqueItems": True,
-        "caseInsensitiveUniqueItems": True,
-        "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": UI_COMMAND_MAX_OBJECT_TYPE_CHARS,
-            "pattern": r"^[^,]+$",
-        },
-    }
-    handler = {
-        "type": "object",
-        "discriminator": {"propertyName": "kind"},
-        "oneOf": [
-            _object_contract(
-                ("kind",),
-                {"kind": {"const": "notification"}},
-            ),
-            _object_contract(
-                ("kind", "program_path"),
-                {
-                    "kind": {"const": "program"},
-                    "program_path": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": UI_COMMAND_MAX_PATH_CHARS,
-                        "absoluteRegularFile": True,
-                        "executable": True,
-                    },
-                    "argument_tokens": {
-                        **token_array,
-                        "maxItems": 0,
-                    },
-                    "redirect_outputs": {"type": "boolean"},
-                    "start_mode": start_mode,
-                    "working_directory": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": UI_COMMAND_MAX_PATH_CHARS,
-                        "absoluteDirectory": True,
-                    },
-                },
-                optional=(
-                    "argument_tokens",
-                    "redirect_outputs",
-                    "start_mode",
-                    "working_directory",
-                ),
-            ),
-            {
-                **_object_contract(
-                    ("kind", "lua_script_path"),
-                    {
-                        "kind": {"const": "lua_script"},
-                        "lua_script_path": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": UI_COMMAND_MAX_PATH_CHARS,
-                            "absoluteRegularFile": True,
-                        },
-                        "argument_tokens": token_array,
-                        "lua_module_directories": {
-                            "type": "array",
-                            "maxItems": UI_COMMAND_MAX_LUA_MODULE_DIRECTORIES,
-                            "uniqueItems": True,
-                            "caseInsensitiveUniqueItems": True,
-                            "items": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": UI_COMMAND_MAX_PATH_CHARS,
-                                "absoluteDirectory": True,
-                            },
-                        },
-                        "lua_selected_return": {
-                            "type": "array",
-                            "maxItems": UI_COMMAND_MAX_LUA_RETURN_FIELDS,
-                            "uniqueItems": True,
-                            "caseInsensitiveUniqueItems": True,
-                            "items": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": UI_COMMAND_MAX_LUA_RETURN_CHARS,
-                            },
-                        },
-                        "start_mode": start_mode,
-                        "working_directory": {
-                            "type": "string",
-                            "minLength": 1,
-                            "maxLength": UI_COMMAND_MAX_PATH_CHARS,
-                            "absoluteDirectory": True,
-                        },
-                    },
-                    optional=(
-                        "argument_tokens",
-                        "lua_module_directories",
-                        "lua_selected_return",
-                        "start_mode",
-                        "working_directory",
-                    ),
-                ),
-                "supported_versions": sorted(UI_COMMAND_LUA_VERSIONS),
-            },
-        ],
-    }
-    return _object_contract(
-        ("id", "display_name", "handler"),
-        {
-            "id": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": UI_COMMAND_MAX_ID_CHARS,
-            },
-            "display_name": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": UI_COMMAND_MAX_DISPLAY_NAME_CHARS,
-            },
-            "handler": handler,
-            "context_menu": _object_contract(
-                (),
-                {
-                    "base_path": {**menu_path, "minItems": 0},
-                    "enabled_for": object_types,
-                    "visible_for": object_types,
-                },
-                optional=("base_path", "enabled_for", "visible_for"),
-            ),
-            "default_shortcut": {
-                "type": "string",
-                "maxLength": UI_COMMAND_MAX_DEFAULT_SHORTCUT_CHARS,
-            },
-            "main_menu": _object_contract(
-                ("base_path",),
-                {"base_path": menu_path},
-            ),
-        },
-        optional=("context_menu", "default_shortcut", "main_menu"),
-    )
-
-
-def _ui_command_source_authority_condition() -> Mapping[str, Any]:
-    """Require the fixed assertion when any descriptor names a local path."""
-
-    return {
-        "if": {
-            "properties": {
-                "commands": {
-                    "contains": {
-                        "properties": {
-                            "handler": {
-                                "properties": {
-                                    "kind": {
-                                        "enum": ["program", "lua_script"]
-                                    }
-                                },
-                                "required": ["kind"],
-                            }
-                        },
-                        "required": ["handler"],
-                    }
-                }
-            },
-            "required": ["commands"],
-        },
-        "then": {"required": ["source_authority"]},
-    }
 
 
 @dataclass(frozen=True, slots=True)
@@ -935,412 +675,10 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
     **operation_plugin_creation.operation_specs(OperationSpec),
     **operation_rtpc.operation_specs(OperationSpec),
     **operation_object_set.operation_specs(OperationSpec),
-    "lua.executeCliFile": OperationSpec(
-        "lua.executeCliFile",
-        CLI_EXECUTE_LUA_URI,
-        "explicit-user-code",
-        "Execute one existing user-supplied Lua file through the Wwise CLI endpoint.",
-        ("script_file", "io_root", "source_authority"),
-        ("wa_args", "watchdog_seconds"),
-        argument_contract=_object_contract(
-            ("script_file", "io_root", "source_authority"),
-            {
-                "script_file": _LUA_FILE_SCHEMA,
-                "io_root": {
-                    "type": "string",
-                    "absoluteExistingDirectory": True,
-                },
-                "source_authority": _LUA_SOURCE_AUTHORITY_SCHEMA,
-                "wa_args": _LUA_WA_ARGS_SCHEMA,
-                "watchdog_seconds": {
-                    "type": "integer",
-                    "minimum": 0,
-                    "supported_versions": ["2024.1", "2025.1"],
-                },
-            },
-            optional=("wa_args", "watchdog_seconds"),
-        ),
-        constraints=(
-            "script_file must be an existing non-symlink .lua file canonically contained by io_root",
-            "the complete file size and SHA-256 are sealed at preview and rechecked before execution",
-            "source_authority is a caller assertion, not runtime provenance proof, and may be set only for a path supplied verbatim in the current user message",
-            "do-file, lua-path, require, migration, project, and arbitrary loader switches are not exposed",
-            "watchdog_seconds is accepted only in Wwise 2024.1-2025.1",
-            "Lua side effects are not inferred, confined, rolled back, or retried",
-        ),
-        supported_versions=("2023.1", "2024.1", "2025.1"),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "The user explicitly asks for WwiseConsole or CLI execution of an existing Lua file and supplies its exact path.",
-            ),
-            avoid_when=(
-                "The request is for the already connected Authoring project.",
-                "The Agent would have to author, repair, wrap, or synthesize Lua.",
-            ),
-            choose_instead=(
-                ("lua.executeCoreFile", "the user wants the existing file executed in connected Authoring"),
-                ("lua.executeCoreInline", "Wwise is 2025.1 and the user supplied exact inline Lua rather than a file"),
-            ),
-        ),
-    ),
-    "lua.executeCoreFile": OperationSpec(
-        "lua.executeCoreFile",
-        CORE_EXECUTE_LUA_URI,
-        "explicit-user-code",
-        "Execute one existing user-supplied Lua file in connected Wwise Authoring.",
-        ("script_file", "io_root", "source_authority"),
-        ("wa_args",),
-        argument_contract=_object_contract(
-            ("script_file", "io_root", "source_authority"),
-            {
-                "script_file": _LUA_FILE_SCHEMA,
-                "io_root": {
-                    "type": "string",
-                    "absoluteExistingDirectory": True,
-                },
-                "source_authority": _LUA_SOURCE_AUTHORITY_SCHEMA,
-                "wa_args": _LUA_WA_ARGS_SCHEMA,
-            },
-            optional=("wa_args",),
-        ),
-        constraints=(
-            "script_file must be an existing non-symlink .lua file canonically contained by io_root",
-            "the complete file size and SHA-256 are sealed at preview and rechecked before execution",
-            "source_authority is a caller assertion, not runtime provenance proof, and may be set only for a path supplied verbatim in the current user message",
-            "doFiles, luaPaths, requires, and hidden helper source are not exposed",
-            "Lua side effects are not inferred, confined, rolled back, or retried",
-        ),
-        supported_versions=("2023.1", "2024.1", "2025.1"),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "The user supplies an existing Lua file and wants it executed in the connected Authoring process.",
-            ),
-            avoid_when=(
-                "The user explicitly asks for WwiseConsole or CLI execution.",
-                "The Agent would have to author, repair, wrap, or synthesize Lua.",
-            ),
-            choose_instead=(
-                ("lua.executeCliFile", "the user explicitly requests the CLI host"),
-                ("lua.executeCoreInline", "Wwise is 2025.1 and the user supplied exact inline Lua rather than a file"),
-            ),
-        ),
-    ),
-    "lua.executeCoreInline": OperationSpec(
-        "lua.executeCoreInline",
-        CORE_EXECUTE_LUA_URI,
-        "explicit-user-code",
-        "Execute one exact user-supplied inline Lua string in Wwise 2025.1.",
-        ("lua_code", "io_root", "source_authority"),
-        ("wa_args",),
-        argument_contract=_object_contract(
-            ("lua_code", "io_root", "source_authority"),
-            {
-                "lua_code": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maximumBytes": MAX_LUA_SOURCE_BYTES,
-                },
-                "io_root": {
-                    "type": "string",
-                    "absoluteExistingDirectory": True,
-                },
-                "source_authority": _LUA_SOURCE_AUTHORITY_SCHEMA,
-                "wa_args": _LUA_WA_ARGS_SCHEMA,
-            },
-            optional=("wa_args",),
-        ),
-        constraints=(
-            "source_authority is a caller assertion, not runtime provenance proof; lua_code must be copied byte-for-byte from the current user message and is sealed by size and SHA-256",
-            "io_root is an explicit isolated transaction context; Lua's implicit side effects are still not claimed confined",
-            "the Skill never generates, repairs, wraps, or augments the Lua string",
-            "luaScript, doFiles, luaPaths, requires, and hidden helper source are not exposed",
-            "Lua side effects are not inferred, confined, rolled back, or retried",
-        ),
-        supported_versions=("2025.1",),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "Wwise is 2025.1 and the current user message supplies the exact inline Lua to execute in connected Authoring.",
-            ),
-            avoid_when=(
-                "The user supplied a Lua file path rather than complete inline source.",
-                "The Agent would have to author, repair, wrap, or augment the Lua.",
-            ),
-            choose_instead=(
-                ("lua.executeCoreFile", "the user supplied an existing file for connected Authoring"),
-                ("lua.executeCliFile", "the user explicitly requests CLI execution of an existing file"),
-            ),
-        ),
-    ),
-    "debug.setAsserts": OperationSpec(
-        "debug.setAsserts",
-        DEBUG_ENABLE_ASSERTS_URI,
-        "debug-runtime",
-        "Apply one policy-gated process-wide debug-assert ref-count change.",
-        ("enable",),
-        argument_contract=_object_contract(
-            ("enable",),
-            {"enable": {"type": "boolean"}},
-        ),
-        constraints=(
-            "the endpoint has no state getter; verification proves only the reflected result schema",
-            "Wwise implements a process-wide ref-count, so this operation is never retried or described as idempotent",
-        ),
-    ),
-    "debug.setAutomationMode": OperationSpec(
-        "debug.setAutomationMode",
-        DEBUG_ENABLE_AUTOMATION_MODE_URI,
-        "debug-runtime",
-        "Enable or disable Wwise automation mode through an immutable policy-gated preview.",
-        ("enable",),
-        argument_contract=_object_contract(
-            ("enable",),
-            {"enable": {"type": "boolean"}},
-        ),
-        constraints=(
-            "automation mode affects process-wide dialog and popup handling",
-            "the endpoint has no state getter; verification proves only the reflected result schema",
-            "the operation is never retried automatically",
-        ),
-    ),
-    "debug.restartWaapiServers": OperationSpec(
-        "debug.restartWaapiServers",
-        DEBUG_RESTART_WAAPI_SERVERS_URI,
-        "dangerous-host-control",
-        "Request a WAAPI server restart and terminate the transaction without reconnecting.",
-        (),
-        argument_contract=_object_contract((), {}),
-        constraints=(
-            "the Gateway-owned business route distinguishes this from an ordinary WAAPI call",
-            "disconnect is expected; delivery and server restart completion may remain indeterminate",
-            "the Wwise process is expected to remain running, but this gateway does not claim lifecycle observation",
-            "there is no automatic retry, reconnect, or generic verify phase",
-        ),
-        supported_versions=("2023.1", "2024.1", "2025.1"),
-    ),
-    "debug.testAssert": OperationSpec(
-        "debug.testAssert",
-        DEBUG_TEST_ASSERT_URI,
-        "dangerous-host-control",
-        "Deliberately trigger Wwise's private test assertion after explicit confirmation.",
-        (),
-        argument_contract=_object_contract((), {}),
-        constraints=(
-            "the Gateway-owned business route distinguishes this deliberate failure from an ordinary call",
-            "an assertion dialog, assertFailed event, disconnect, or continued process are host-build dependent",
-            "there is no automatic retry, cleanup promise, or business-state verification",
-        ),
-    ),
-    "debug.testCrash": OperationSpec(
-        "debug.testCrash",
-        DEBUG_TEST_CRASH_URI,
-        "dangerous-host-control",
-        "Deliberately request Wwise process termination after explicit confirmation.",
-        (),
-        argument_contract=_object_contract((), {}),
-        constraints=(
-            "the Gateway-owned business route distinguishes this deliberate crash from an ordinary call",
-            "disconnect and process termination are expected, but delivery and lifecycle completion may remain indeterminate",
-            "there is no automatic retry, reconnect, cleanup promise, or generic verify phase",
-        ),
-    ),
-    "ui.commands.execute": OperationSpec(
-        "ui.commands.execute",
-        UI_COMMAND_EXECUTE_URI,
-        "authoring-ui-command",
-        (
-            "Execute one explicitly named installed Wwise Authoring UI command ID "
-            "such as SaveProject without translating it into a similarly named "
-            "native API; Gateway checks fresh inventory."
-        ),
-        ("command",),
-        ("objects", "platforms", "value", "files"),
-        argument_contract=_object_contract(
-            ("command",),
-            {
-                "command": {"type": "string", "minLength": 1, "maxLength": 512},
-                "objects": {
-                    "type": "array",
-                    "maxItems": 64,
-                    "items": {"type": "string", "maxLength": 1024},
-                },
-                "platforms": {
-                    "type": "array",
-                    "maxItems": 16,
-                    "items": {"type": "string", "maxLength": 256},
-                },
-                "value": {
-                    "description": "Optional finite JSON scalar forwarded as the command value.",
-                },
-                "files": {
-                    "type": "array",
-                    "maxItems": 64,
-                    "items": {"type": "string", "absoluteRegularFile": True},
-                    "supported_versions": ["2025.1"],
-                },
-            },
-            optional=("objects", "platforms", "value", "files"),
-        ),
-        constraints=(
-            "available only when live getInfo.isCommandLine is false",
-            "the command ID must be present in a fresh getCommands result immediately before dispatch",
-            "files is available only in Wwise 2025.1 and every file identity/content proof is replayed before dispatch",
-            "generic command effects have no business-state readback and are never retried automatically",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "The user explicitly asks to execute an installed Wwise UI command or perform GUI command automation.",
-                "The user names an installed command ID such as SaveProject, even when a similarly named native WAAPI function exists.",
-                "No dedicated semantic operation owns the requested business outcome.",
-            ),
-            avoid_when=(
-                "A dedicated operation can express and verify the requested project change.",
-                "The command is being chosen only as a shortcut around a closed semantic boundary.",
-            ),
-            choose_instead=(
-                (
-                    "the matching dedicated operation",
-                    "the request names a supported import, object, SoundBank, Switch Container, debug, Lua, or capture outcome",
-                ),
-            ),
-            preferred_over=(
-                (
-                    "request-schema for a similarly named native URI",
-                    "the user supplied an installed Wwise UI command ID",
-                ),
-            ),
-        ),
-    ),
-    "ui.commands.register": OperationSpec(
-        "ui.commands.register",
-        UI_COMMAND_REGISTER_URI,
-        "authoring-ui-command",
-        "Register bounded Wwise Authoring UI commands from closed descriptors and verify their IDs appear.",
-        ("commands",),
-        ("source_authority",),
-        argument_contract={
-            **_object_contract(
-                ("commands",),
-                {
-                    "commands": {
-                        "type": "array",
-                        "minItems": 1,
-                        "maxItems": UI_COMMAND_MAX_COMMANDS,
-                        "caseInsensitiveUniqueBy": "$.id",
-                        "items": _ui_command_descriptor_contract(),
-                    },
-                    "source_authority": {
-                        "const": UI_COMMAND_SOURCE_AUTHORITY,
-                        "description": (
-                            "Required only for exact existing program or Lua paths supplied "
-                            "verbatim by the user."
-                        ),
-                    },
-                },
-                optional=("source_authority",),
-            ),
-            "allOf": [_ui_command_source_authority_condition()],
-        },
-        constraints=(
-            "available only when live getInfo.isCommandLine is false",
-            "host platform is derived only from live getInfo.platform; callers cannot supply it",
-            "x64 and win32 map to Windows, macosx maps to macOS, and every other platform fails closed",
-            "all command IDs must be absent immediately before dispatch and present after dispatch",
-            "external program/Lua paths are immutable proven local paths; the Skill never authors source code",
-            "generic Program descriptors name one final proved executable and require empty argument_tokens",
-        ),
-    ),
-    "ui.commands.unregister": OperationSpec(
-        "ui.commands.unregister",
-        UI_COMMAND_UNREGISTER_URI,
-        "authoring-ui-command",
-        "Unregister command IDs from closed descriptor evidence or an explicitly acknowledged ID list; both standalone forms have unknown ownership and no inferred inverse.",
-        (),
-        ("commands", "source_authority", "command_ids", "acknowledgement"),
-        argument_contract={
-            "type": "object",
-            "additionalProperties": False,
-            "properties": {
-                "commands": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": UI_COMMAND_MAX_COMMANDS,
-                    "caseInsensitiveUniqueBy": "$.id",
-                    "items": _ui_command_descriptor_contract(),
-                },
-                "source_authority": {"const": UI_COMMAND_SOURCE_AUTHORITY},
-                "command_ids": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": UI_COMMAND_MAX_COMMANDS,
-                    "uniqueItems": True,
-                    "caseInsensitiveUniqueItems": True,
-                    "items": {
-                        "type": "string",
-                        "minLength": 1,
-                        "maxLength": UI_COMMAND_MAX_ID_CHARS,
-                    },
-                },
-                "acknowledgement": {
-                    "const": UNREGISTER_EXISTING_ACKNOWLEDGEMENT,
-                },
-            },
-            "oneOf": [
-                {
-                    "required": ["commands"],
-                    "forbidden": ["command_ids", "acknowledgement"],
-                },
-                {
-                    "required": ["command_ids", "acknowledgement"],
-                    "forbidden": ["commands", "source_authority"],
-                },
-            ],
-            "allOf": [_ui_command_source_authority_condition()],
-        },
-        constraints=(
-            "available only when live getInfo.isCommandLine is false",
-            "descriptor-backed mode uses a live-derived host platform and sealed definitions only to derive the requested IDs; it proves neither ownership nor a matching live definition",
-            "existing-ID mode requires an exact irreversibility acknowledgement because getCommands exposes no definitions or ownership",
-            "all command IDs must be present immediately before dispatch and absent after dispatch",
-            "neither standalone mode carries inverse registration cleanup; reversible cleanup is bound to a previously successful register transaction",
-        ),
-    ),
-    "ui.captureScreen": OperationSpec(
-        "ui.captureScreen",
-        "ak.wwise.ui.captureScreen",
-        "ui",
-        "Capture the whole Wwise UI or one named view through a stable five-version request.",
-        (),
-        ("view_name", "view_channel", "rect"),
-        argument_contract=_object_contract(
-            (),
-            {
-                "view_name": {"type": "string", "minLength": 1},
-                "view_channel": {"type": "integer", "minimum": 1, "maximum": 4},
-                "rect": _object_contract(
-                    ("x", "y", "width", "height"),
-                    {
-                        "x": {"type": "integer", "minimum": 0},
-                        "y": {"type": "integer", "minimum": 0},
-                        "width": {"type": "integer", "minimum": 1},
-                        "height": {"type": "integer", "minimum": 1},
-                    },
-                ),
-            },
-            optional=("view_name", "view_channel", "rect"),
-        ),
-        constraints=(
-            "view_channel maps to viewSyncGroup in 2021.1 and viewSelectionChannel in 2022.1-2025.1",
-            "rect is always a complete x/y/width/height object even though 2021.1 reflection did not mark its members required",
-            "the returned image must have a declared image content type and valid bounded base64",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=("The requested outcome is a Wwise UI or named-view image.",),
-            avoid_when=("A generic UI command is being used to approximate the same screenshot outcome.",),
-            preferred_over=(
-                ("ui.commands.execute", "the requested business result is a screenshot"),
-            ),
-        ),
-    ),
+    **operation_lua.operation_specs(OperationSpec),
+    **operation_debug.operation_specs(OperationSpec),
+    **operation_ui_command_workflow.operation_specs(OperationSpec),
+    **operation_ui_capture.operation_specs(OperationSpec),
     **operation_transfer.operation_specs(OperationSpec),
     **operation_soundbank_inclusions.operation_specs(OperationSpec),
     **operation_soundbank_generation.operation_specs(OperationSpec),
@@ -2255,44 +1593,6 @@ def _enforce_versioned_public_call_boundaries(
         )
 
 
-def _observe_active_source_plugin_binding(sound_id, source_id, *, read, rows=None, platform=None, include_active=False):
-    """Bind a Source plugin's actual class and direct parent, without caller tokens."""
-    if rows is None:
-        fields = ["id", "name", "type", "path", "classId", "parent", *(["activeSource"] if include_active else [])]
-        batch = _bounded_multi_identity_read([sound_id, source_id], fields=fields, read=read,
-            context="Active Source plugin identity binding", **({"platform": platform} if platform is not None else {}))
-        if not batch["exact"]:
-            raise OperationContractError("INVALID_READBACK", "Sound and source must resolve as one exact identity batch.")
-        rows = batch["result"]["return"]
-    by_id = {_identity_key(row["id"]): row for row in rows}
-    sound, source = by_id[_identity_key(sound_id)], by_id[_identity_key(source_id)]
-    if sound.get("type") != "Sound" or source.get("type") not in {"AudioFileSource", "Source", "SourcePlugin"}:
-        raise OperationContractError("INVALID_SOURCE_TARGET", "Active source selection requires a Sound and a file or Source-plugin child.")
-    if source["type"] == "AudioFileSource":
-        return None, rows  # Preserve the existing file-source contract and verifier.
-    from .business_declarations import normalize_live_object_identity
-    try:
-        normalize_live_object_identity(sound)
-        normalize_live_object_identity(source)
-    except ValueError as exc:
-        raise OperationContractError("INVALID_READBACK", "Sound and Source plugin require complete live identities.") from exc
-    if not _same_identity(_parent_value(source.get("parent")), sound_id):
-        raise OperationContractError("INVALID_SOURCE_TARGET", "The Source plugin must remain a direct child of the selected Sound.")
-    if source.get("path", "").rsplit("\\", 1)[0].casefold() != sound.get("path", "").casefold():
-        raise OperationContractError("INVALID_SOURCE_TARGET", "The Source plugin hierarchy must match its actual Sound parent.")
-    catalog = _read_object_type_catalog(read)
-    sound_type = _resolve_object_type("Sound", catalog=catalog)
-    if type(sound.get("classId")) is not int or sound["classId"] != sound_type.class_id:
-        raise OperationContractError("INVALID_OBJECT_TYPE", "The Sound class must match its exact live semantic type.")
-    source_class = source.get("classId")
-    matches = [row for row in catalog if row.class_id == source_class]
-    if type(source_class) is not int or not 0 < source_class <= 0xFFFFFFFF or len(matches) != 1 or matches[0].type.casefold() != "source":
-        raise OperationContractError("PLUGIN_TYPE_UNAVAILABLE", "The actual Source plugin class requires one live Source-category row.")
-    return {"sound": {key: sound[key] for key in ("id", "name", "type", "path", "classId")},
-        "source": {**{key: source[key] for key in ("id", "name", "type", "path", "classId")}, "parent": sound_id},
-        "source_type": matches[0].as_dict(), "sound_type": sound_type.as_dict()}, rows
-
-
 def _public_call_verification_plan(
     *,
     api: str,
@@ -2303,56 +1603,11 @@ def _public_call_verification_plan(
 ) -> dict[str, Any]:
     common = {"uri": api, "version": version}
     if api in CLI_PROJECT_FILE_URIS:
-        return {"kind": "console-project-process", **common, "base_result_strategy": strategy}
-    if api == "ak.wwise.core.sound.setActiveSource":
-        sound_id = args.get("sound")
-        source_id = args.get("source")
-        if not _valid_object_id(sound_id) or not _valid_object_id(source_id):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "The closed active-source route requires exact Sound and source GUIDs.",
-            )
-        platform = args.get("platform")
-        if platform is not None and (
-            not isinstance(platform, str) or not platform.strip()
-        ):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "The closed active-source route requires one exact platform name.",
-            )
-        return {
-            "kind": "project-setting-state",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "object_id": sound_id,
-            "expected_active_source_id": source_id,
-            **({"platform": platform} if platform is not None else {}),
-        }
-    if api == "ak.wwise.core.gameParameter.setRange":
-        object_id = args.get("object")
-        minimum = args.get("min")
-        maximum = args.get("max")
-        if (
-            not _valid_object_id(object_id)
-            or isinstance(minimum, bool)
-            or not isinstance(minimum, (int, float))
-            or isinstance(maximum, bool)
-            or not isinstance(maximum, (int, float))
-        ):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "The closed Game Parameter range route requires one exact GUID and numeric bounds.",
-            )
-        return {
-            "kind": "project-setting-state",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "object_id": object_id,
-            "expected_minimum": float(minimum),
-            "expected_maximum": float(maximum),
-        }
+        return operation_project_files.process_plan(common, strategy)
+    if api == operation_project_setting.ACTIVE_SOURCE_URI:
+        return operation_project_setting.active_source_plan(common, args, strategy)
+    if api == operation_project_setting.RANGE_URI:
+        return operation_project_setting.range_plan(common, args, strategy)
     if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
         from .remote_transition import remote_target
         return {
@@ -2490,17 +1745,6 @@ def _require_compound_ordinary_creation(prepared: PreparedOperation) -> None:
             parent=prepared.resolved_roles.get("parent", {}).get("row"), max_observations=MAX_OBSERVATIONS)
     except ValueError as exc:
         raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED", str(exc)) from exc
-
-
-def _compound_project_platform(context: Any, platform: Any) -> bool:
-    """Require one actual non-null project platform, not just GUID syntax."""
-    if (not isinstance(context, Mapping) or not _compound_platform_guid(platform)
-            or platform.lower() == "{00000000-0000-0000-0000-000000000000}"):
-        return False
-    rows = context.get("platforms")
-    matches = [row for row in rows if isinstance(row, Mapping)
-               and _compound_platform_guid(row.get("id")) and _same_identity(row["id"], platform)] if isinstance(rows, list) else []
-    return len(matches) == 1
 
 
 def _compound_field_outcome_scope(
@@ -2838,10 +2082,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
                 "Conversion setter verification is result_schema_checked with business_state_verified=false. "
                 "Actual replacement, platform-to-codec GUID association and other-platform preservation "
                 "remain unverified; prior codec properties may reset. No codec GUID or automatic configuration follows.")
-        if api == "ak.wwise.core.sound.setActiveSource":
-            from .project_setting_business_contracts import active_source_linkage_disclosure
-            call_metadata["source_linkage"] = active_source_linkage_disclosure()
-            warnings.append("Active-source selection uses existing source linkage and may affect other linked platforms; this operation does not unlink or establish platform isolation.")
+        if api == operation_project_setting.ACTIVE_SOURCE_URI:
+            operation_project_setting.disclose_linkage(
+                call_metadata=call_metadata, warnings=warnings,
+            )
         if api == "ak.wwise.core.object.pasteProperties" and "inclusion" in call_args and "exclusion" in call_args:
             call_metadata["paste_selection"] = {
                 "verification_strength": "result_schema_only", "business_state_verified": False,
@@ -2924,41 +2168,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             except SoundBankContractError as exc:
                 raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
             warnings.append("Capture save verifies only a nonempty created or content-changed destination and bounded output-directory file preservation. Native capture format and capture-data completeness remain unverified.")
-        if api == "ak.wwise.core.sound.setActiveSource":
-            source_guard, source_rows = _observe_active_source_plugin_binding(call_args["sound"], call_args["source"], read=read)
-            if source_guard is not None:
-                from .project_setting_business_contracts import active_source_native_limitations
-                for limitation in active_source_native_limitations(request.version):
-                    if (source_guard["source"]["classId"] == limitation["source_class_id"]
-                            and ("platform" not in call_args or request.version == "2022.1")):
-                        host = read(GET_INFO_URI, {}, {})
-                        native_version = host.get("version")
-                        build = (".".join(str(native_version.get(key)) for key in ("year", "major", "minor", "build"))
-                                 if isinstance(native_version, Mapping) else None)
-                        if host.get("isCommandLine") is True and build == limitation["observed_native_build"]:
-                            if "platform" in call_args:
-                                context = read(GET_PROJECT_INFO_URI, {}, {})
-                                current = context.get("currentPlatformId")
-                                if not _compound_project_platform(context, current):
-                                    raise OperationContractError("INVALID_READBACK",
-                                        "Current project platform requires one exact catalog identity.")
-                                platform = next(row for row in context["platforms"]
-                                    if isinstance(row, Mapping) and _same_identity(row.get("id"), current))
-                                name = platform.get("name")
-                                if not isinstance(name, str) or not name.strip():
-                                    raise OperationContractError("INVALID_READBACK",
-                                        "Current project platform requires its observed name.")
-                                if call_args["platform"] != name:
-                                    continue
-                            raise OperationContractError(
-                                "VERSION_BEHAVIOR_BOUNDARY",
-                                "This Console build rejected Tone source selection in its current "
-                                "platform view. This request made no change.",
-                                details={"api": api, "version": request.version, **limitation},
-                            )
-                metadata["active_source_plugin_binding"] = source_guard
-                roles.update({role: ResolvedObject(identity=ObjectIdentity(id=source_guard[role]["id"]),
-                    object=source_guard[role]["id"], resolution="live-exact-id", row=source_guard[role]) for role in ("sound", "source")})
+        if api == operation_project_setting.ACTIVE_SOURCE_URI:
+            operation_project_setting.prepare_source(
+                api=api, call_args=call_args, read=read, request=request, metadata=metadata, roles=roles,
+            )
         if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
             from .remote_transition import remote_connection_snapshot
             try:
@@ -2994,150 +2207,29 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             verification = {"kind": "history-scoped-effect" if history["source_receipt"] is not None else "history-result-schema-only", "uri": api, "version": request.version,
                 "history_binding": dict(history)}
         if arguments.get("provider_profile_binding") is not None:
-            from .source_control_profiles import check_profile
-            try:
-                check_profile(arguments["provider_profile_binding"])
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", str(exc)) from exc
-            metadata["provider_profile_binding"] = dict(arguments["provider_profile_binding"])
-            verification = {"kind": "source-control-provider-protected", "uri": api, "version": request.version}
+            verification = operation_source_control.prepare_provider(
+                api=api, request=request, arguments=arguments, metadata=metadata,
+            )
         if arguments.get("source_control_binding") is not None:
-            from .source_control_object_files import observe_object_file_binding
-            try:
-                observed = observe_object_file_binding(api, arguments["source_control_binding"], read=read)
-                if observed != arguments["source_control_binding"]:
-                    raise ValueError("The selected object identity or file accessor changed before Preview")
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_OBJECT_FILE_BINDING_CHANGED", str(exc)) from exc
-            metadata["source_control_binding"] = observed
-            from .source_control_object_files import observe_bound_file_state
-            try:
-                metadata["source_control_file_state"] = observe_bound_file_state(api, observed)
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_OBJECT_FILE_BINDING_CHANGED", str(exc)) from exc
-        if api in CLI_PROJECT_FILE_URIS:
-            try:
-                effect = prepare_cli_project_effect(api, call_args, execution_contract['io_audit'], request.version)
-                if effect is not None:
-                    metadata['cli_project_effect'] = effect
-                    optional_none = effect.get('model_before', {}).get('optional_none_state_materialization')
-                    if optional_none is not None:
-                        from .console_media_ids import none_state_notice
-                        preview = replace(preview, envelope=replace(preview.envelope, metadata={
-                            **dict(preview.envelope.metadata), 'optional_none_state_materialization': none_state_notice(optional_none)}))
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api in PROJECT_CREATE_URIS:
-            try:
-                verification = prepare_console_project_creation(call_args, execution_contract['io_audit'], request.version, uri=api)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api == 'ak.wwise.console.project.open':
-            try:
-                verification = prepare_console_project_open(call_args, execution_contract['io_audit'], request.version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api == TONE_URI:
-            try:
-                verification = prepare_tone_verification(call_args, execution_contract['io_audit'], request.version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+            operation_source_control.prepare_files(
+                api=api, arguments=arguments, metadata=metadata, read=read,
+            )
+        if api in operation_project_files.PREPARED_URIS:
+            preview, verification = operation_project_files.prepare(
+                api, call_args, execution_contract, request.version, preview, verification, metadata,
+            )
+        if api == operation_tone.TONE_URI:
+            verification = operation_tone.prepare(
+                call_args=call_args, execution_contract=execution_contract, request=request,
+            )
         if api in MODEL_OPERATIONS:
-            verification = {"kind": "authoring-model-state", "uri": api, "version": request.version,
-                "binding": dict(arguments["model_binding"]), "native_args": dict(call_args)}
-            if api == 'ak.wwise.ui.model.setState':
-                query = state_query_from_assignments(call_args)
-                try:
-                    metadata['model_state_before'] = canonical_state_result(read(MODEL_READ_URI, query, {}), query)
-                except ValueError as exc:
-                    raise OperationContractError('INVALID_MODEL_STATE_OBSERVATION', str(exc)) from exc
+            verification = operation_authoring_model.prepare(
+                api=api, request=request, arguments=arguments, call_args=call_args, metadata=metadata, read=read,
+            )
         if api in LAYOUT_MUTATION_URIS:
-            try:
-                validate_layout = layout_live_binding_validator(read=read)
-                validate_layout(arguments['layout_binding'])
-            except ValueError as exc:
-                raise OperationContractError('STALE_LAYOUT_IDENTITY', str(exc)) from exc
-            current = read('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-            if not isinstance(current.get('name'), str):
-                raise OperationContractError('INVALID_READBACK', 'Current layout name was omitted; cannot prepare layout switching')
-            metadata['layout_original_current'] = dict(current)
-            verification = {'kind': 'authoring-layout-state', 'uri': api, 'version': request.version,
-                'expected_name': call_args.get('name', arguments['layout_binding']['layout_name'])}
-            if api == LAYOUT_RESET_URI:
-                try:
-                    metadata['layout_reset_catalog'] = reset_selection_observation(
-                        arguments['layout_binding'], read=read, validate=validate_layout)
-                except ValueError as exc:
-                    raise OperationContractError('STALE_LAYOUT_RESET_SELECTION', str(exc)) from exc
-                verification.update(kind='authoring-layout-reset-observation',
-                    selected_names=list(dict.fromkeys(call_args.get('layouts', []))),
-                    reset_scope=arguments['layout_binding']['reset_request']['scope'],
-                    effect_boundary='Native defaults and omission/empty selection scope are not certified; #188 remains open')
-                preview = SemanticPreview(envelope=SemanticEnvelope(uri=api, args=call_args, options=call_options,
-                    metadata={**dict(preview.envelope.metadata), 'reset_selection_scope': verification['reset_scope'],
-                        'effect_boundary': verification['effect_boundary']}), source_note_family='authoring-layout-reset',
-                    version=request.version, requires_destructive_gate=True, raw_dispatch_allowed=False)
-            elif api == LAYOUT_SET_URI:
-                try:
-                    metadata['layout_target_absence'] = require_layout_absence(call_args['name'], read=read)
-                except ValueError as exc:
-                    raise OperationContractError('LAYOUT_REGISTRATION_COLLISION', str(exc)) from exc
-                try:
-                    metadata['layout_blueprint_view_catalog'] = blueprint_view_catalog(arguments['layout_binding'], read=read)
-                except ValueError as exc:
-                    raise OperationContractError('INVALID_LAYOUT_BLUEPRINT_VIEW_TYPE', str(exc)) from exc
-                verification['expected_layout'] = dict(call_args['layout'])
-            elif api == LAYOUT_REMOVE_URI:
-                try:
-                    metadata['layout_factory_names'] = dict(require_temporary_layout(call_args['name'], read=read))
-                except ValueError as exc:
-                    raise OperationContractError('FACTORY_LAYOUT_REMOVAL_FORBIDDEN', str(exc)) from exc
-            elif api == LAYOUT_GET_OR_CREATE_URI:
-                binding = arguments['layout_binding']
-                try:
-                    if current['name'] != binding['layout_name']:
-                        raise ValueError('View creation requires its discovered layout to be current; switch and inspect again')
-                    observed = view_creation_observation(binding, read=read)
-                except ValueError as exc:
-                    raise OperationContractError('INVALID_LAYOUT_VIEW_SCOPE', str(exc)) from exc
-                metadata['layout_view_prestate'] = observed
-                verification.update(expected_name=binding['layout_name'], view_type=call_args['name'],
-                    coordinates={field: call_args[field] for field in ('posX', 'posY') if field in call_args},
-                    existing_view_ids=[row['viewID'] for row in observed['instances'] if row['viewName'] == call_args['name']])
-            elif api == LAYOUT_SPLITTER_URI:
-                binding = arguments['layout_binding']
-                try:
-                    if current['name'] != binding['layout_name']:
-                        raise ValueError('Splitter movement requires its discovered layout to be current')
-                    observed = splitter_state_observation(binding, read=read)
-                except ValueError as exc:
-                    raise OperationContractError('INVALID_LAYOUT_SPLITTER_SCOPE', str(exc)) from exc
-                metadata['layout_splitter_prestate'] = observed
-                verification.update(splitter_id=call_args['id'], axis=observed['axis'], parent_id=observed['parent_id'],
-                    rectangle_before=observed['rectangle'], pixel_delta=call_args['delta'],
-                    preserved_view_identities=layout_view_identities(observed['instances']))
-            elif api in {LAYOUT_CLOSE_URI, LAYOUT_UNDOCK_URI, LAYOUT_DOCK_URI}:
-                binding = arguments['layout_binding']
-                if current['name'] != binding['layout_name']:
-                    raise OperationContractError('INVALID_LAYOUT_VIEW_SCOPE', 'Changing a view requires its discovered layout to be current')
-                try:
-                    observed_view = validate_layout_view_binding(binding, read=read)
-                except ValueError as exc:
-                    raise OperationContractError('STALE_LAYOUT_IDENTITY', str(exc)) from exc
-                verification.update(expected_name=binding['layout_name'], view_id=call_args['viewID'])
-                if api == LAYOUT_DOCK_URI:
-                    try:
-                        dock_state = dock_state_observation(binding, read=read)
-                    except ValueError as exc:
-                        raise OperationContractError('INVALID_LAYOUT_DOCK_TARGET', str(exc)) from exc
-                    metadata['layout_dock_prestate'] = dock_state
-                    verification.update(view_type=observed_view['viewName'], target_id=call_args['targetID'],
-                        target_kind=dock_state['target']['kind'], dock_side=call_args['side'],
-                        target_previous_ids=layout_subtree_ids(dock_state['target']['observation']),
-                        preserved_view_identities=layout_view_identities(dock_state['instances']))
-                if api == LAYOUT_UNDOCK_URI:
-                    verification.update(view_type=observed_view['viewName'],
-                        coordinates={field: call_args[field] for field in ('posX', 'posY') if field in call_args})
+            preview, verification = operation_authoring_layout.prepare(
+                api=api, request=request, arguments=arguments, call_args=call_args, call_options=call_options, preview=preview, metadata=metadata, read=read,
+            )
         cleanup = build_transaction_cleanup_spec(
             api,
             call_args,
@@ -3263,13 +2355,13 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         "lua.executeCoreFile",
         "lua.executeCoreInline",
     }:
-        preview, workflow_state, verification, cleanup = _prepare_lua_execution(
+        preview, workflow_state, verification, cleanup = operation_lua.prepare(
             request,
             arguments=arguments,
         )
         metadata.update(workflow_state)
     elif request.operation in {"debug.setAsserts", "debug.setAutomationMode"}:
-        preview, workflow_state, verification, cleanup = _prepare_debug_mode_change(
+        preview, workflow_state, verification, cleanup = operation_debug.prepare_mode_change(
             request,
             arguments=arguments,
         )
@@ -3279,7 +2371,7 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         "debug.testAssert",
         "debug.testCrash",
     }:
-        preview, workflow_state, verification, cleanup = _prepare_debug_host_control(
+        preview, workflow_state, verification, cleanup = operation_debug.prepare_host_control(
             request,
             arguments=arguments,
         )
@@ -3333,16 +2425,12 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         roles.update(workflow_roles)
         metadata.update(workflow_state)
     elif request.operation in UI_COMMAND_OPERATIONS:
-        preview, workflow_state, verification, cleanup = (
-            _prepare_ui_command_operation(
-                request,
-                arguments=arguments,
-                read=read,
-            )
+        preview, workflow_state, verification, cleanup = operation_ui_command_workflow.prepare(
+            request, arguments=arguments, read=read,
         )
         metadata.update(workflow_state)
     elif request.operation == "ui.captureScreen":
-        preview, verification, cleanup = _prepare_ui_capture_screen(
+        preview, verification, cleanup = operation_ui_capture.prepare(
             request,
             arguments=arguments,
         )
@@ -3450,469 +2538,6 @@ def prepare_object_set_batch_check(
     return operation_object_set.prepare_batch_check(
         request, read_call=read_call, prepare_operation=prepare_operation,
     )
-
-
-def _prepare_ui_command_operation(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-    read: ReadCall,
-) -> tuple[SemanticPreview, dict[str, Any], dict[str, Any], dict[str, Any]]:
-    host_platform: str | None = None
-    live_host_info: dict[str, Any] | None = None
-    if request.operation == "ui.commands.register" or (
-        request.operation == "ui.commands.unregister"
-        and "commands" in arguments
-    ):
-        live_host_info = dict(read(GET_INFO_URI, {}, {}))
-        host_platform = _ui_command_host_platform(live_host_info)
-    plan = _build_ui_command_operation_plan(
-        request,
-        arguments=arguments,
-        host_platform=host_platform,
-    )
-    dispatch = plan["dispatch"]
-    preview = SemanticPreview(
-        envelope=SemanticEnvelope(
-            uri=str(dispatch["uri"]),
-            args=dict(dispatch["arguments"]),
-            options=dict(dispatch["options"]),
-            metadata={
-                "authoring_host_required": True,
-                "host_platform_source": (
-                    "live ak.wwise.core.getInfo.platform"
-                    if host_platform is not None
-                    else None
-                ),
-                "model_authored_code": False,
-                "ui_command_plan_sha256": plan["plan_sha256"],
-            },
-        ),
-        source_note_family="authoring-ui-command",
-        version=request.version,
-        requires_destructive_gate=True,
-        raw_dispatch_allowed=False,
-    )
-    state: dict[str, Any] = {"ui_command_plan": plan}
-    if live_host_info is not None:
-        state["ui_command_live_host"] = {
-            "isCommandLine": live_host_info.get("isCommandLine"),
-            "platform": live_host_info.get("platform"),
-            "mapped_host_platform": host_platform,
-        }
-    verification = {
-        "kind": "ui-command-plan",
-        "plan": plan,
-        "version": request.version,
-        "business_state_verified": request.operation
-        in {"ui.commands.register", "ui.commands.unregister"},
-    }
-    return preview, state, verification, dict(plan["cleanup"])
-
-
-def _build_ui_command_operation_plan(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-    host_platform: str | None = None,
-) -> dict[str, Any]:
-    try:
-        if request.operation == "ui.commands.execute":
-            optional: dict[str, Any] = {}
-            for field_name in ("objects", "platforms", "value", "files"):
-                if field_name in arguments:
-                    optional[field_name] = arguments[field_name]
-            plan = build_ui_command_execute_plan(
-                version=request.version,
-                command=arguments.get("command"),
-                **optional,
-            )
-        elif request.operation == "ui.commands.register":
-            if host_platform is None:
-                raise OperationContractError(
-                    "HOST_PLATFORM_UNAVAILABLE",
-                    "ui.commands.register requires a platform derived from live getInfo.",
-                )
-            plan = build_ui_commands_register_plan(
-                version=request.version,
-                host_platform=host_platform,
-                commands=arguments.get("commands"),
-                source_authority=arguments.get("source_authority"),
-            )
-        elif request.operation == "ui.commands.unregister":
-            if "commands" in arguments:
-                if host_platform is None:
-                    raise OperationContractError(
-                        "HOST_PLATFORM_UNAVAILABLE",
-                        "Descriptor-backed ui.commands.unregister requires a platform derived from live getInfo.",
-                    )
-                plan = build_ui_commands_unregister_descriptors_plan(
-                    version=request.version,
-                    host_platform=host_platform,
-                    commands=arguments.get("commands"),
-                    source_authority=arguments.get("source_authority"),
-                )
-            else:
-                plan = build_ui_commands_unregister_existing_plan(
-                    version=request.version,
-                    command_ids=arguments.get("command_ids"),
-                    acknowledgement=arguments.get("acknowledgement"),
-                )
-        else:  # pragma: no cover - the public operation registry is closed.
-            raise OperationContractError(
-                "UNKNOWN_OPERATION",
-                f"Unknown UI-command operation {request.operation!r}.",
-            )
-    except UiCommandContractError as exc:
-        raise OperationContractError(
-            exc.error_code,
-            str(exc),
-            details=exc.details,
-        ) from exc
-    return validate_ui_command_plan(plan)
-
-
-def _ui_command_host_platform(live_info: Mapping[str, Any]) -> str:
-    if live_info.get("isCommandLine") is not False:
-        raise OperationContractError(
-            "AUTHORING_HOST_REQUIRED",
-            "Wwise Authoring UI commands require a live Authoring host, not WwiseConsole.",
-            details={
-                "is_command_line": live_info.get("isCommandLine"),
-                "required_host": "wwise-authoring",
-            },
-        )
-    platform = live_info.get("platform")
-    if not isinstance(platform, str):
-        raise OperationContractError(
-            "HOST_PLATFORM_UNAVAILABLE",
-            "Wwise Authoring getInfo did not return a usable platform.",
-            details={"platform": platform, "supported": ["x64", "win32", "macosx"]},
-        )
-    normalized = platform.strip().casefold()
-    mapped = {
-        "x64": "windows",
-        "win32": "windows",
-        "macosx": "macos",
-    }.get(normalized)
-    if mapped is None:
-        raise OperationContractError(
-            "HOST_PLATFORM_UNAVAILABLE",
-            "Wwise Authoring reported a platform that the closed command-registration adapter does not support.",
-            details={
-                "platform": platform,
-                "supported": ["x64", "win32", "macosx"],
-            },
-        )
-    return mapped
-
-
-def _prepare_lua_execution(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-) -> tuple[SemanticPreview, dict[str, Any], dict[str, Any], dict[str, Any]]:
-    try:
-        if request.operation in {"lua.executeCliFile", "lua.executeCoreFile"}:
-            source_proof = seal_isolated_lua_file(
-                arguments.get("script_file"),
-                io_root=arguments.get("io_root"),
-                source_authority=arguments.get("source_authority"),
-            )
-            reserved = (
-                CLI_LUA_RESERVED_FIELDS
-                if request.operation == "lua.executeCliFile"
-                else CORE_LUA_RESERVED_FIELDS
-            )
-            wa_args = normalize_lua_wa_args(
-                arguments.get("wa_args"),
-                reserved_fields=reserved,
-            )
-            dispatch_args: dict[str, Any] = dict(wa_args)
-            dispatch_args[
-                "lua-script"
-                if request.operation == "lua.executeCliFile"
-                else "luaScript"
-            ] = source_proof["file"]["path"]
-            if "watchdog_seconds" in arguments:
-                watchdog = arguments.get("watchdog_seconds")
-                if (
-                    request.operation != "lua.executeCliFile"
-                    or request.version not in {"2024.1", "2025.1"}
-                    or isinstance(watchdog, bool)
-                    or not isinstance(watchdog, int)
-                    or watchdog < 0
-                ):
-                    raise DebugLuaContractError(
-                        "UNAVAILABLE_IN_VERSION",
-                        "watchdog_seconds is accepted only as a non-negative integer in Wwise 2024.1-2025.1.",
-                        details={"version": request.version},
-                    )
-                dispatch_args["watchdog-timeout"] = watchdog
-        else:
-            source_proof = seal_inline_lua_source(
-                arguments.get("lua_code"),
-                io_root=arguments.get("io_root"),
-                source_authority=arguments.get("source_authority"),
-            )
-            wa_args = normalize_lua_wa_args(
-                arguments.get("wa_args"),
-                reserved_fields=CORE_LUA_RESERVED_FIELDS,
-            )
-            dispatch_args = {**wa_args, "luaString": arguments["lua_code"]}
-    except DebugLuaContractError as exc:
-        raise OperationContractError(
-            exc.error_code,
-            str(exc),
-            details=exc.details,
-        ) from exc
-
-    uri = (
-        CLI_EXECUTE_LUA_URI
-        if request.operation == "lua.executeCliFile"
-        else CORE_EXECUTE_LUA_URI
-    )
-    try:
-        io_audit = validate_isolated_io(
-            version=request.version,
-            uri=uri,
-            args=dispatch_args,
-            options={},
-            io_root=source_proof["io_root"],
-        ).as_dict()
-    except IOPolicyError as exc:
-        raise OperationContractError(
-            exc.error_code,
-            str(exc),
-            details={"io_policy": exc.as_dict()},
-        ) from exc
-    preview = _closed_operation_preview(
-        uri=uri,
-        args=dispatch_args,
-        options={},
-        version=request.version,
-        family="explicit-user-code",
-        metadata={
-            "explicit_user_lua": True,
-            "source_authority": LUA_SOURCE_AUTHORITY,
-            "source_kind": source_proof["kind"],
-            "source_sha256": (
-                source_proof["file"]["sha256"]
-                if source_proof["kind"] == "file"
-                else source_proof["sha256"]
-            ),
-            "io_audit": io_audit,
-            "automatic_retry": False,
-        },
-    )
-    state = {
-        "lua_source_proof": source_proof,
-        "lua_wa_args": wa_args,
-        "lua_io_audit": io_audit,
-        "implicit_side_effect_confinement": "not_proven",
-    }
-    verification = {
-        "kind": "result-schema",
-        "uri": uri,
-        "version": request.version,
-        "strategy": "explicit-user-lua-result-schema",
-        "business_state_verified": False,
-    }
-    cleanup = {
-        "kind": "none",
-        "automatic": False,
-        "automatic_retry": False,
-        "side_effects_reversible": False,
-        "note": (
-            "Lua may mutate project, runtime, UI, or filesystem state. The "
-            "gateway seals source provenance but cannot infer or roll back its effects."
-        ),
-    }
-    return preview, state, verification, cleanup
-
-
-def _prepare_debug_mode_change(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-) -> tuple[SemanticPreview, dict[str, Any], dict[str, Any], dict[str, Any]]:
-    enable = arguments.get("enable")
-    if not isinstance(enable, bool):
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            f"{request.operation} enable must be a JSON boolean.",
-        )
-    uri = (
-        DEBUG_ENABLE_ASSERTS_URI
-        if request.operation == "debug.setAsserts"
-        else DEBUG_ENABLE_AUTOMATION_MODE_URI
-    )
-    preview = _closed_operation_preview(
-        uri=uri,
-        args={"enable": enable},
-        options={},
-        version=request.version,
-        family="debug-runtime",
-        metadata={
-            "process_wide_mode_change": True,
-            "state_readback_available": False,
-            "automatic_retry": False,
-        },
-    )
-    state = {
-        "debug_mode_request": {
-            "uri": uri,
-            "enable": enable,
-            "pre_state": "unavailable",
-        }
-    }
-    verification = {
-        "kind": "result-schema",
-        "uri": uri,
-        "version": request.version,
-        "strategy": "debug-mode-result-schema-only",
-        "business_state_verified": False,
-    }
-    cleanup = {
-        "kind": "manual-only",
-        "automatic": False,
-        "automatic_retry": False,
-        "inverse_call_promised": False,
-        "note": (
-            "The endpoint exposes no state getter. enableAsserts is ref-counted, "
-            "so an inverse call is not treated as verified rollback."
-        ),
-    }
-    return preview, state, verification, cleanup
-
-
-def _prepare_debug_host_control(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-) -> tuple[SemanticPreview, dict[str, Any], dict[str, Any], dict[str, Any]]:
-    contract = {
-        "debug.restartWaapiServers": {
-            "uri": DEBUG_RESTART_WAAPI_SERVERS_URI,
-            "acknowledge": "restart_waapi_servers",
-            "expected_disconnect": True,
-            "process_expectation": "wwise_process_remains_running_waapi_servers_restart",
-        },
-        "debug.testAssert": {
-            "uri": DEBUG_TEST_ASSERT_URI,
-            "acknowledge": "trigger_debug_assert",
-            "expected_disconnect": False,
-            "process_expectation": "assert_handler_or_dialog_is_host_build_dependent",
-        },
-        "debug.testCrash": {
-            "uri": DEBUG_TEST_CRASH_URI,
-            "acknowledge": "crash_wwise_process",
-            "expected_disconnect": True,
-            "process_expectation": "wwise_process_termination",
-        },
-    }[request.operation]
-    if arguments:
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            f"{request.operation} accepts no caller-authored native fields.",
-        )
-    preview = _closed_operation_preview(
-        uri=str(contract["uri"]),
-        args={},
-        options={},
-        version=request.version,
-        family="dangerous-host-control",
-        metadata={
-            "dangerous_host_control": True,
-            "acknowledgement": contract["acknowledge"],
-            "expected_disconnect": contract["expected_disconnect"],
-            "process_expectation": contract["process_expectation"],
-            "automatic_retry": False,
-        },
-    )
-    state = {
-        "host_control": {
-            "operation": request.operation,
-            **contract,
-            "process_observation": "not_performed_by_gateway",
-        }
-    }
-    verification = {
-        "kind": "host-control-terminal",
-        "uri": contract["uri"],
-        "version": request.version,
-        "expected_disconnect": contract["expected_disconnect"],
-        "process_expectation": contract["process_expectation"],
-        "generic_verify_allowed": False,
-        "business_state_verified": False,
-    }
-    cleanup = {
-        "kind": "none",
-        "automatic": False,
-        "automatic_retry": False,
-        "reconnect": False,
-        "process_cleanup": False,
-    }
-    return preview, state, verification, cleanup
-
-
-def _prepare_ui_capture_screen(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-) -> tuple[SemanticPreview, dict[str, Any], dict[str, Any]]:
-    dispatch_args: dict[str, Any] = {}
-    if "view_name" in arguments:
-        dispatch_args["viewName"] = _non_empty_string(
-            arguments.get("view_name"),
-            field="view_name",
-        )
-    if "view_channel" in arguments:
-        channel = arguments.get("view_channel")
-        if isinstance(channel, bool) or not isinstance(channel, int) or not 1 <= channel <= 4:
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "ui.captureScreen view_channel must be an integer from 1 through 4.",
-            )
-        dispatch_args[
-            "viewSyncGroup"
-            if request.version == "2021.1"
-            else "viewSelectionChannel"
-        ] = channel
-    if "rect" in arguments:
-        rect = arguments.get("rect")
-        if not isinstance(rect, Mapping):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "ui.captureScreen rect must be a JSON object.",
-            )
-        dispatch_args["rect"] = dict(rect)
-    preview = _closed_operation_preview(
-        uri="ak.wwise.ui.captureScreen",
-        args=dispatch_args,
-        options={},
-        version=request.version,
-        family="ui",
-        metadata={
-            "stable_request_adapter": True,
-            "view_channel_wire_field": (
-                "viewSyncGroup"
-                if request.version == "2021.1"
-                else "viewSelectionChannel"
-            ),
-        },
-    )
-    verification = {
-        "kind": "ui-capture-screen-result",
-        "version": request.version,
-        "max_base64_chars": 1024 * 1024,
-    }
-    cleanup = {
-        "kind": "none",
-        "automatic": False,
-        "automatic_retry": False,
-    }
-    return preview, verification, cleanup
 
 
 def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall, history_resolver=None, copy_proof_context=None) -> Mapping[str, Any]:
@@ -4195,83 +2820,23 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 raise OperationContractError("STALE_REMOTE_CONNECTION", "Remote connection changed after Preview; inspect and preview again.",
                     details={"expected": before, "actual": current, "remote_mutation_dispatched": False})
         if arguments.get("provider_profile_binding") is not None:
-            from .source_control_profiles import check_profile
-            try:
-                check_profile(arguments["provider_profile_binding"])
-            except ValueError as exc:
-                raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", str(exc)) from exc
-            if arguments["provider_profile_binding"] != prepared.get("pre_state", {}).get("provider_profile_binding"):
-                raise OperationContractError("SOURCE_CONTROL_PROFILE_PROOF_REQUIRED", "Provider profile recipe changed after Preview")
-        if api in CLI_PROJECT_FILE_URIS:
-            try:
-                validate_cli_project_effect(prepared.get('pre_state', {}).get('cli_project_effect'),
-                    api, call_args, execution_contract['io_audit'], version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api in PROJECT_CREATE_URIS:
-            try:
-                validate_console_project_creation(prepared.get('verification_plan', {}), call_args, execution_contract['io_audit'], version, uri=api)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api == 'ak.wwise.console.project.open':
-            try:
-                validate_console_project_open(prepared.get('verification_plan', {}), call_args, execution_contract['io_audit'], version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api == TONE_URI:
-            plan = prepared.get('verification_plan', {})
-            try:
-                validate_tone_binding(plan, call_args, execution_contract['io_audit'], version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
+            operation_source_control.guard_provider(
+                arguments=arguments, prepared=prepared,
+            )
+        if api in operation_project_files.PREPARED_URIS:
+            operation_project_files.guard(api, call_args, execution_contract, version, prepared)
+        if api == operation_tone.TONE_URI:
+            operation_tone.guard(
+                prepared=prepared, call_args=call_args, execution_contract=execution_contract, version=version,
+            )
         if api in LAYOUT_MUTATION_URIS:
-            def layout_guard_read(uri: str, args: Mapping[str, Any], options: Mapping[str, Any]) -> Mapping[str, Any]:
-                result = read_call(uri, args, options)
-                readbacks.append({'uri': uri, 'args': dict(args), 'options': dict(options), 'result': dict(result)})
-                return result
-            try:
-                validate_layout = layout_live_binding_validator(read=layout_guard_read)
-                validate_layout(arguments['layout_binding'])
-                current = layout_guard_read('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-                validate_layout_read_result('current', current)
-                pre_state = prepared.get('pre_state')
-                if not isinstance(pre_state, Mapping) or current != pre_state.get('layout_original_current'):
-                    raise ValueError('Current layout changed since preview; inspect and preview again')
-                if api == LAYOUT_RESET_URI:
-                    catalog = reset_selection_observation(arguments['layout_binding'],
-                        read=layout_guard_read, validate=validate_layout)
-                    if catalog != pre_state.get('layout_reset_catalog'):
-                        raise ValueError('Live layout catalog changed after reset Preview')
-                elif api == LAYOUT_SET_URI:
-                    absence = require_layout_absence(call_args['name'], read=read_call)
-                    readbacks.append(absence)
-                    if blueprint_view_catalog(arguments['layout_binding'], read=layout_guard_read) != pre_state.get('layout_blueprint_view_catalog'):
-                        raise ValueError('Nested blueprint live view catalog changed after preview')
-                elif api == LAYOUT_REMOVE_URI:
-                    require_temporary_layout(call_args['name'], read=layout_guard_read)
-                elif api == LAYOUT_GET_OR_CREATE_URI:
-                    if current.get('name') != arguments['layout_binding']['layout_name']:
-                        raise ValueError('The layout for view creation is no longer current')
-                    if view_creation_observation(arguments['layout_binding'], read=layout_guard_read) != pre_state.get('layout_view_prestate'):
-                        raise ValueError('View catalog or instances changed after preview; inspect and preview again')
-                elif api == LAYOUT_SPLITTER_URI:
-                    if current.get('name') != arguments['layout_binding']['layout_name']:
-                        raise ValueError('The layout for splitter movement is no longer current')
-                    if splitter_state_observation(arguments['layout_binding'], read=layout_guard_read) != pre_state.get('layout_splitter_prestate'):
-                        raise ValueError('Splitter identity, axis or rectangle changed after preview')
-                elif api in {LAYOUT_CLOSE_URI, LAYOUT_UNDOCK_URI, LAYOUT_DOCK_URI}:
-                    if current.get('name') != arguments['layout_binding']['layout_name']:
-                        raise ValueError('The layout for the view mutation is no longer current')
-                    validate_layout_view_binding(arguments['layout_binding'], read=layout_guard_read)
-                    if api == LAYOUT_DOCK_URI and dock_state_observation(arguments['layout_binding'], read=layout_guard_read) != pre_state.get('layout_dock_prestate'):
-                        raise ValueError('Dock target, view or rectangles changed after preview')
-            except ValueError as exc:
-                raise OperationContractError('STALE_LAYOUT_IDENTITY', str(exc)) from exc
+            operation_authoring_layout.guard(
+                api=api, arguments=arguments, prepared=prepared, call_args=call_args, read_call=read_call, readbacks=readbacks,
+            )
         if api == 'ak.wwise.ui.model.setState':
-            query = state_query_from_assignments(call_args)
-            observed = canonical_state_result(read_call(MODEL_READ_URI, query, {}), query)
-            if canonical_sha256(observed) != canonical_sha256(prepared.get('pre_state', {}).get('model_state_before')):
-                raise OperationContractError('STALE_MODEL_STATE', 'Widget state changed after Preview; inspect and preview again')
+            operation_authoring_model.guard(
+                prepared=prepared, call_args=call_args, read_call=read_call,
+            )
         expected = {"uri": api, "args": dict(call_args), "options": dict(call_options)}
         actual = {
             "uri": dispatch_payload.get("uri"),
@@ -4304,27 +2869,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             assertions.append({"name": "owned history expectation scoped prestate unchanged", "passed": unchanged,
                 "evidence": history_observation})
         if arguments.get("source_control_binding") is not None:
-            from .source_control_object_files import observe_object_file_binding
-            def object_file_read(uri: str, args: Mapping[str, Any], options: Mapping[str, Any]) -> Mapping[str, Any]:
-                result = read_call(uri, args, options)
-                readbacks.append({"role": "source-control-object-files", "uri": uri,
-                                  "args": dict(args), "options": dict(options), "result": dict(result)})
-                return result
-            try:
-                observed = observe_object_file_binding(api, arguments["source_control_binding"], read=object_file_read)
-            except ValueError as exc:
-                observed = {"error": str(exc)}
-            from .source_control_object_files import observe_bound_file_state
-            try:
-                file_state = observe_bound_file_state(api, arguments["source_control_binding"])
-            except ValueError as exc:
-                file_state = {"error": str(exc)}
-            binding_unchanged = (observed == prepared.get("pre_state", {}).get("source_control_binding") == arguments["source_control_binding"]
-                                 and file_state == prepared.get("pre_state", {}).get("source_control_file_state"))
+            binding_unchanged = operation_source_control.guard_files(
+                api=api, arguments=arguments, prepared=prepared, read_call=read_call, readbacks=readbacks, assertions=assertions,
+            )
             passed = passed and binding_unchanged
-            assertions.append({"name": "source-control object identities and exact file accessors unchanged",
-                "passed": binding_unchanged, "evidence": {"expected": arguments["source_control_binding"], "actual": observed,
-                    "expected_file_state": prepared.get("pre_state", {}).get("source_control_file_state"), "actual_file_state": file_state}})
         role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
         for role, snapshot_value in roles.items():
             if not isinstance(snapshot_value, Mapping):
@@ -4344,7 +2892,7 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
         if role_snapshots:
             role_batch = _bounded_multi_identity_read(
                 [object_id for _, object_id, _ in role_snapshots],
-                fields=(*IDENTITY_RETURN_FIELDS, "classId", "parent") if prepared.get("pre_state", {}).get("active_source_plugin_binding") is not None else IDENTITY_RETURN_FIELDS,
+                fields=operation_project_setting.role_fields(prepared),
                 read=read_call,
                 context="Prepared waapi.call business role validation",
             )
@@ -4399,22 +2947,11 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 )
         source_guard = prepared.get("pre_state", {}).get("active_source_plugin_binding")
         if source_guard is not None:
-            current, failure = None, None
-            def source_binding_read(uri, args, options):
-                result = read_call(uri, args, options)
-                readbacks.append({"role": "source-plugin-binding", "uri": uri,
-                    "args": dict(args), "options": dict(options), "result": result})
-                return result
-            if role_batch["exact"]:
-                try:
-                    current, _ = _observe_active_source_plugin_binding(call_args["sound"], call_args["source"],
-                        read=source_binding_read, rows=role_batch["result"]["return"])
-                except OperationContractError as exc:
-                    failure = exc.as_dict()
-            unchanged = current == source_guard
+            unchanged = operation_project_setting.guard_source(
+                source_guard=source_guard, role_batch=role_batch, read_call=read_call,
+                readbacks=readbacks, call_args=call_args, assertions=assertions,
+            )
             passed = passed and unchanged
-            assertions.append({"name": "Source plugin class and direct parent binding are unchanged", "passed": unchanged,
-                "evidence": {"expected": source_guard, "actual": current, "failure": failure}})
         return {
             "contract": ROLE_VALIDATION_CONTRACT,
             "operation": operation,
@@ -4424,113 +2961,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             "readbacks": [_json_mapping(item) for item in readbacks] if api in LAYOUT_MUTATION_URIS or arguments.get("source_control_binding") is not None or arguments.get("history_binding") is not None or source_guard is not None else [],
         }
     if operation in UI_COMMAND_OPERATIONS:
-        request_payload = prepared.get("request")
-        dispatch_payload = prepared.get("dispatch")
-        pre_state = prepared.get("pre_state")
-        if (
-            not isinstance(request_payload, Mapping)
-            or not isinstance(dispatch_payload, Mapping)
-            or not isinstance(pre_state, Mapping)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"{operation} preview lacks request, dispatch, or UI-command plan evidence.",
-            )
-        stored_plan = pre_state.get("ui_command_plan")
-        if not isinstance(stored_plan, Mapping):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"{operation} preview lacks its sealed UI-command plan.",
-            )
-        replay_request = parse_operation_request(request_payload)
-        host_platform: str | None = None
-        if operation == "ui.commands.register" or (
-            operation == "ui.commands.unregister"
-            and "commands" in replay_request.arguments
-        ):
-            host_result = read_call(GET_INFO_URI, {}, {})
-            if not isinstance(host_result, Mapping):
-                raise OperationContractError(
-                    "INVALID_READBACK",
-                    "ui.commands.register getInfo execution guard must return an object.",
-                )
-            host_platform = _ui_command_host_platform(host_result)
-            readbacks.append(
-                {
-                    "role": "authoring-host",
-                    "uri": GET_INFO_URI,
-                    "args": {},
-                    "options": {},
-                    "result": dict(host_result),
-                }
-            )
-        replayed_plan = _build_ui_command_operation_plan(
-            replay_request,
-            arguments=replay_request.arguments,
-            host_platform=host_platform,
+        operation_ui_command_workflow.guard(
+            operation, prepared, parse_request=parse_operation_request,
+            read_call=read_call, assertions=assertions, readbacks=readbacks,
         )
-        stored_valid = validate_ui_command_plan(stored_plan)
-        expected_dispatch = {
-            "uri": replayed_plan["dispatch"]["uri"],
-            "args": dict(replayed_plan["dispatch"]["arguments"]),
-            "options": dict(replayed_plan["dispatch"]["options"]),
-        }
-        assertions.extend(
-            [
-                {
-                    "name": f"{operation} plan still matches the immutable closed request",
-                    "passed": replayed_plan == stored_valid,
-                    "evidence": {
-                        "expected_plan_sha256": replayed_plan["plan_sha256"],
-                        "actual_plan_sha256": stored_valid["plan_sha256"],
-                    },
-                },
-                {
-                    "name": f"{operation} dispatch still matches its sealed UI-command plan",
-                    "passed": dict(dispatch_payload) == expected_dispatch,
-                    "evidence": {
-                        "expected": expected_dispatch,
-                        "actual": dict(dispatch_payload),
-                    },
-                },
-            ]
-        )
-        inventory = read_call(UI_COMMAND_GET_COMMANDS_URI, {}, {})
-        if not isinstance(inventory, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "ui.commands.getCommands execution guard must return an object.",
-            )
-        readbacks.append(
-            {
-                "role": "ui-command-inventory",
-                "uri": UI_COMMAND_GET_COMMANDS_URI,
-                "args": {},
-                "options": {},
-                "result": dict(inventory),
-            }
-        )
-        try:
-            runtime_evidence = validate_ui_command_runtime_preconditions(
-                stored_valid,
-                inventory,
-            )
-        except UiCommandContractError as exc:
-            assertions.append(
-                {
-                    "name": f"{operation} live inventory and file proofs still satisfy the sealed preconditions",
-                    "passed": False,
-                    "evidence": exc.as_dict(),
-                }
-            )
-        else:
-            assertions.append(
-                {
-                    "name": f"{operation} live inventory and file proofs still satisfy the sealed preconditions",
-                    "passed": True,
-                    "evidence": runtime_evidence,
-                }
-            )
         ok = bool(assertions) and all(
             item.get("passed") is True for item in assertions
         )
@@ -4543,79 +2977,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             "readbacks": [_json_mapping(item) for item in readbacks],
         }
     if operation in REPLAY_GUARD_OPERATIONS:
-        request_payload = prepared.get("request")
-        dispatch_payload = prepared.get("dispatch")
-        pre_state = prepared.get("pre_state")
-        if (
-            not isinstance(request_payload, Mapping)
-            or not isinstance(dispatch_payload, Mapping)
-            or not isinstance(pre_state, Mapping)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"{operation} preview lacks request, dispatch, or pre-state evidence.",
-            )
-        replay_request = parse_operation_request(request_payload)
-
-        def reject_read(
-            uri: str,
-            args: Mapping[str, Any],
-            options: Mapping[str, Any],
-        ) -> Mapping[str, Any]:
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                f"{operation} unexpectedly requested a live read during immutable replay.",
-                details={"uri": uri, "args": dict(args), "options": dict(options)},
-            )
-
-        replayed = prepare_operation(replay_request, read_call=reject_read).as_dict()
-        expected_dispatch = replayed.get("dispatch")
-        expected_pre_state = replayed.get("pre_state")
-        dispatch_matches = (
-            isinstance(expected_dispatch, Mapping)
-            and dict(dispatch_payload) == dict(expected_dispatch)
-        )
-        pre_state_matches = (
-            isinstance(expected_pre_state, Mapping)
-            and dict(pre_state) == dict(expected_pre_state)
-        )
-        assertions.extend(
-            [
-                {
-                    "name": f"{operation} dispatch still matches the immutable closed request",
-                    "passed": dispatch_matches,
-                    "evidence": {
-                        "expected_uri": (
-                            expected_dispatch.get("uri")
-                            if isinstance(expected_dispatch, Mapping)
-                            else None
-                        ),
-                        "actual_uri": dispatch_payload.get("uri"),
-                        "expected_sha256": (
-                            hashlib.sha256(canonical_json_bytes(expected_dispatch)).hexdigest()
-                            if isinstance(expected_dispatch, Mapping)
-                            else None
-                        ),
-                        "actual_sha256": hashlib.sha256(
-                            canonical_json_bytes(dispatch_payload)
-                        ).hexdigest(),
-                    },
-                },
-                {
-                    "name": f"{operation} sealed source/mode/host-control evidence is unchanged",
-                    "passed": pre_state_matches,
-                    "evidence": {
-                        "expected_sha256": (
-                            hashlib.sha256(canonical_json_bytes(expected_pre_state)).hexdigest()
-                            if isinstance(expected_pre_state, Mapping)
-                            else None
-                        ),
-                        "actual_sha256": hashlib.sha256(
-                            canonical_json_bytes(pre_state)
-                        ).hexdigest(),
-                    },
-                },
-            ]
+        operation_replay_guard.guard(
+            operation, prepared, parse_request=parse_operation_request,
+            prepare=prepare_operation, assertions=assertions,
         )
     pre_state = prepared.get("pre_state")
     role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
@@ -4939,111 +3303,13 @@ def verify_prepared_operation(
 
     kind = plan.get("kind")
     if kind == "source-control-provider-protected":
-        success_status = "result_schema_checked"
-        verification_strength = "protected_result_schema_only"
-        business_state_verified = False
-        protected = execution_result.get("result")
-        check("protected provider result was validated before publication",
-              isinstance(protected, Mapping) and protected.get("protected_native_result") is True
-              and protected.get("native_result_schema_valid") is True,
-              {"provider_identity_verified": False, "provider_effects_verified": False, "native_text_disclosed": False})
+        success_status, verification_strength, business_state_verified = operation_source_control.verify_provider(
+            execution_result=execution_result, check=check,
+        )
     elif kind == "ui-command-plan":
-        raw_ui_plan = plan.get("plan")
-        version = plan.get("version")
-        if not isinstance(raw_ui_plan, Mapping) or not isinstance(version, str):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "UI-command verification lacks its sealed plan or version.",
-            )
-        try:
-            ui_plan = validate_ui_command_plan(raw_ui_plan)
-        except UiCommandContractError as exc:
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "UI-command verification plan failed its immutable seal.",
-                details=exc.as_dict(),
-            ) from exc
-        try:
-            result_evidence = validate_empty_ui_command_result(
-                ui_plan,
-                execution_result.get("result"),
-            )
-        except UiCommandContractError as exc:
-            check(
-                "UI-command result matches the closed empty-result contract",
-                False,
-                exc.as_dict(),
-            )
-        else:
-            check(
-                "UI-command result matches the closed empty-result contract",
-                True,
-                result_evidence,
-            )
-        try:
-            reflected = validate_semantic_result(
-                str(ui_plan["dispatch"]["uri"]),
-                execution_result.get("result"),
-                version=version,
-                authoring_ui_profile=True,
-            )
-        except SemanticValidationError as exc:
-            check(
-                "UI-command result matches the Authoring-profile reflected schema",
-                False,
-                exc.as_dict(),
-            )
-        else:
-            check(
-                "UI-command result matches the Authoring-profile reflected schema",
-                True,
-                reflected.as_dict(),
-            )
-        ui_operation = ui_plan.get("operation")
-        if ui_operation == "execute":
-            success_status = "result_schema_checked"
-            verification_strength = "result_schema_only"
-            business_state_verified = False
-        elif ui_operation in {"register", "unregister"}:
-            inventory = read_call(UI_COMMAND_GET_COMMANDS_URI, {}, {})
-            if not isinstance(inventory, Mapping):
-                raise OperationContractError(
-                    "INVALID_READBACK",
-                    "ui.commands.getCommands postcondition readback must return an object.",
-                )
-            readbacks.append(
-                {
-                    "uri": UI_COMMAND_GET_COMMANDS_URI,
-                    "args": {},
-                    "options": {},
-                    "result": dict(inventory),
-                }
-            )
-            try:
-                inventory_evidence = verify_ui_command_inventory_postcondition(
-                    raw_ui_plan,
-                    inventory,
-                )
-            except UiCommandContractError as exc:
-                check(
-                    f"UI-command {ui_operation} inventory postcondition holds",
-                    False,
-                    exc.as_dict(),
-                )
-            else:
-                check(
-                    f"UI-command {ui_operation} inventory postcondition holds",
-                    True,
-                    inventory_evidence,
-                )
-            verification_strength = "operation_specific_readback"
-            business_state_verified = True
-        else:
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "UI-command verification plan names an unsupported operation.",
-                details={"operation": ui_operation},
-            )
+        success_status, verification_strength, business_state_verified = operation_ui_command_workflow.verify(
+            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
+        )
     elif kind == "undo-group-result-schemas":
         version = plan.get("version")
         execution_plan = plan.get("execution_plan")
@@ -5239,79 +3505,21 @@ def verify_prepared_operation(
                 observed["changed"] and observed["nonempty"], observed)
             business_state_verified = all(item.get("passed") is True for item in assertions)
     elif kind == 'tone-wav-artifact':
-        check_result_schema(TONE_URI, plan['version'])
-        business_state_verified = False
-        verification_strength = 'tone_file_creation'
-        try:
-            observed = verify_tone_output_file(plan)
-        except SoundBankContractError as exc:
-            check('Requested owned Tone output file was created or rewritten', False,
-                {'code': exc.error_code, 'message': str(exc), **exc.details})
-        else:
-            readbacks.append(observed)
-            check('Requested owned Tone output file was created or rewritten', True, observed)
-            business_state_verified = all(item.get('passed') is True for item in assertions)
+        success_status, verification_strength, business_state_verified = operation_tone.verify(
+            plan, check_result_schema=check_result_schema, check=check, assertions=assertions, readbacks=readbacks,
+        )
     elif kind == 'console-project-open':
-        check_result_schema(plan['uri'], plan['version'])
-        readbacks.append({'kind': 'console-open-project-identity', 'project': dict(plan['project']),
-            'file_proof': dict(plan['file_proof'])})
-        # The Gateway must additionally observe the live path/GUID/name transition.
-        business_state_verified = False
-        success_status = 'result_schema_checked'
-        verification_strength = 'saved_project_input_identity'
+        success_status, verification_strength, business_state_verified = operation_project_files.verify_open(
+            plan, check_result_schema=check_result_schema, readbacks=readbacks,
+        )
     elif kind in {'console-project-create', 'authoring-project-create'}:
-        business_state_verified = False
-        check_result_schema(plan['uri'], plan['version'])
-        try:
-            observed = inspect_created_project(plan)
-        except SoundBankContractError as exc:
-            if exc.error_code not in {'MISSING_ARTIFACT', 'MISSING_PATH', 'INVALID_PATH_KIND', 'INVALID_PROJECT_ARTIFACT', 'SYMLINK_NOT_ALLOWED'}:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-            check('Requested saved project artifact is present and valid', False,
-                {'code': exc.error_code, 'message': str(exc), **exc.details})
-        else:
-            readbacks.append(observed)
-            if plan['uri'] == AUTHORING_CREATE_URI:
-                check('Saved project name matches its requested project-file name',
-                    observed['project']['name'] == Path(plan['path']).stem, observed['project'])
-            check('Requested project platforms were saved', observed['platforms_match'], observed['platforms'])
-            check('Requested project languages were saved', observed['languages_match'], observed['languages'])
-            check('Requested default language was saved', observed['default_language_matches'], observed['default_language'])
-            business_state_verified = not observed['unresolved']
-            success_status = 'verified' if business_state_verified else 'result_schema_checked'
-        verification_strength = 'saved_project_artifact'
+        success_status, verification_strength, business_state_verified = operation_project_files.verify_creation(
+            plan, check_result_schema=check_result_schema, check=check, readbacks=readbacks,
+        )
     elif kind == "console-project-process":
-        uri, version = plan['uri'], plan['version']
-        check_result_schema(uri, version)
-        try:
-            observed = observe_cli_project_outcome(uri, version, execution_result.get('result'))
-        except ValueError as exc:
-            # A missing/unknown result is uncertainty, not proof of a failed
-            # project effect. The durable execution remains non-retryable.
-            raise OperationContractError('UNRECOGNIZED_CLI_PROCESS_OUTCOME', str(exc)) from exc
-        readbacks.append(observed)
-        check('Console command did not report errors', not observed.get('reported_errors', False), observed)
-        business_state_verified = False
-        success_status = 'result_schema_checked'
-        verification_strength = 'documented_cli_process_outcome'
-        effect = pre_state.get('cli_project_effect')
-        if effect is not None and not observed.get('reported_errors', False):
-            try:
-                effect_result = inspect_cli_project_effect(effect)
-            except SoundBankContractError as exc:
-                if exc.error_code not in {'MISSING_ARTIFACT', 'MISSING_PATH', 'INVALID_PATH_KIND', 'INVALID_PROJECT_ARTIFACT', 'SYMLINK_NOT_ALLOWED'}:
-                    raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-                check('Requested Console project/file effect is independently observable', False,
-                    {'code': exc.error_code, 'message': str(exc), **exc.details})
-            else:
-                readbacks.extend(effect_result['observations'])
-                for assertion in effect_result['checks']:
-                    check(assertion['name'], assertion['passed'], assertion.get('evidence', {}))
-                business_state_verified = not effect_result['unresolved']
-                success_status = 'verified' if business_state_verified else 'result_schema_checked'
-                verification_strength = 'independent_console_project_file_artifact'
-
-
+        success_status, verification_strength, business_state_verified = operation_project_files.verify_process(
+            plan, pre_state=pre_state, execution_result=execution_result, check_result_schema=check_result_schema, check=check, readbacks=readbacks,
+        )
     elif kind == "soundengine-state-effect":
         check_result_schema(plan["uri"], plan["version"])
         roles = validate_prepared_roles(prepared, read_call=read_call)
@@ -5386,353 +3594,22 @@ def verify_prepared_operation(
                 validation.as_dict(),
             )
     elif kind == "authoring-model-state":
-        uri, version = plan['uri'], plan['version']
-        try:
-            validation = validate_semantic_result(uri, execution_result.get('result'), version=version, authoring_ui_profile=True)
-        except SemanticValidationError as exc:
-            check('Authoring operation returned its exact reflected result', False, exc.as_dict())
-        else:
-            check('Authoring operation returned its exact reflected result', True, validation.as_dict())
-        business_state_verified = False
-        success_status = 'result_schema_checked'
-        verification_strength = 'native_result_only_observable_effect_unfinished'
-        if uri in {MODEL_READ_URI, 'ak.wwise.ui.model.setState'}:
-            native = plan['native_args']
-            query = native if uri == MODEL_READ_URI else state_query_from_assignments(native)
-            observed_raw = execution_result.get('result') if uri == MODEL_READ_URI else read_call(MODEL_READ_URI, query, {})
-            observed = canonical_state_result(observed_raw, query)
-            readbacks.append({'uri': MODEL_READ_URI, 'args': query, 'options': {}, 'result': observed_raw})
-            if uri != MODEL_READ_URI:
-                expected = {row['widgetID']: {item['attribute']: item['value'] for item in row['state']} for row in native['state']}
-                check('Independently read widget state matches the selected assignments', canonical_sha256(observed) == canonical_sha256(expected), {'expected': expected, 'observed': observed})
-            business_state_verified = True
-            success_status = 'verified'
-            verification_strength = 'independent_widget_state_observation'
-        if uri == 'ak.wwise.ui.model.createHandle':
-            value = execution_result.get('result', {}).get('handleID')
-            import re
-            valid_id = isinstance(value, str) and bool(re.fullmatch(r'\{[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\}', value))
-            check('Frontend creation returned an owned native identity', valid_id, {'handleID': value})
-            if valid_id:
-                widgets = select_registered_template(plan['binding']['resources']['template'], plan['binding']['plan'].get('template_key'))[0]['widgets']
-                query = {'handleID': value, 'state': [{'widgetID': row['key'], 'state': []} for row in widgets]}
-                observed_raw = read_call(MODEL_READ_URI, query, {})
-                canonical_state_result(observed_raw, query)
-                readbacks.append({'uri': MODEL_READ_URI, 'args': query, 'options': {}, 'result': observed_raw})
-        if uri == 'ak.wwise.ui.model.registerWafm':
-            check('Authoring accepted the owned template registration', execution_result.get('result', {}).get('success') is True, execution_result.get('result'))
-        if uri == 'ak.wwise.ui.window.create':
-            import re
-            value = execution_result.get('result', {}).get('windowID')
-            check('Window creation returned an owned native identity', isinstance(value, str) and bool(re.fullmatch(r'\{[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}\}', value)), {'windowID': value})
+        success_status, verification_strength, business_state_verified = operation_authoring_model.verify(
+            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
+        )
     elif kind == 'authoring-layout-reset-observation':
-        try:
-            validation = validate_semantic_result(str(plan['uri']), execution_result.get('result'),
-                version=str(plan['version']), authoring_ui_profile=True)
-        except SemanticValidationError as exc:
-            check('Layout reset returned its exact Authoring result contract', False, exc.as_dict())
-        else:
-            check('Layout reset returned its exact Authoring result contract', True, validation.as_dict())
-        for subject, read_uri, read_args in [
-                ('names', 'ak.wwise.ui.layout.getLayoutNames', {}),
-                ('current', 'ak.wwise.ui.layout.getCurrentLayoutName', {}),
-                *[('contents', 'ak.wwise.ui.layout.getLayout', {'name': name}) for name in plan['selected_names']]]:
-            observed = read_call(read_uri, read_args, {})
-            readbacks.append({'uri': read_uri, 'args': read_args, 'options': {}, 'result': observed})
-            try:
-                validate_layout_read_result(subject, observed)
-                complete = (isinstance(observed.get('layouts'), list) if subject == 'names' else
-                    isinstance(observed.get('name'), str) if subject == 'current' else
-                    isinstance(observed.get('Layout'), Mapping))
-                check('Post-reset ' + subject + ' observation is present', complete, {'uri': read_uri, 'args': read_args, 'result': observed})
-            except ValueError as exc:
-                check('Post-reset ' + subject + ' observation is valid', False, {'error': str(exc), 'result': observed})
-        success_status = 'result_schema_checked'
-        verification_strength = 'result_schema_only'
-        business_state_verified = False
+        success_status, verification_strength, business_state_verified = operation_authoring_layout.verify_reset(
+            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
+        )
     elif kind == "authoring-layout-state":
-        uri, version = plan.get('uri'), plan.get('version')
-        if uri not in LAYOUT_MUTATION_URIS or not isinstance(version, str):
-            raise OperationContractError('INVALID_PREVIEW', 'Layout verifier lacks its exact versioned operation')
-        try:
-            validation = validate_semantic_result(uri, execution_result.get('result'), version=version, authoring_ui_profile=True)
-        except SemanticValidationError as exc:
-            check('Layout mutation returned its exact result contract', False, exc.as_dict())
-        else:
-            check('Layout mutation returned its exact result contract', True, validation.as_dict())
-        if uri == LAYOUT_SET_URI:
-            registered = read_call('ak.wwise.ui.layout.getLayout', {'name': plan['expected_name']}, {})
-            validate_layout_read_result('contents', registered)
-            readbacks.append({'uri': 'ak.wwise.ui.layout.getLayout', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': registered})
-            expected_layout = plan.get('expected_layout')
-            check('Registered layout retains its declared name', isinstance(expected_layout, Mapping)
-                and registered.get('Layout', {}).get('Name') == expected_layout.get('Layout', {}).get('Name'),
-                {'expected_name': expected_layout.get('Layout', {}).get('Name') if isinstance(expected_layout, Mapping) else None,
-                 'actual_name': registered.get('Layout', {}).get('Name')})
-            if isinstance(expected_layout, Mapping) and set(expected_layout.get('Layout', {})) - {'Name'}:
-                check('Registered layout retains every declared nested field and child order',
-                    declared_layout_matches(expected_layout, registered),
-                    {'mismatches': declared_layout_mismatches(expected_layout, registered),
-                     'expected_layout_sha256': canonical_sha256(expected_layout),
-                     'observed_layout_sha256': canonical_sha256(registered),
-                     'comparison': 'all declared fields and exact child order; native default fields may be additional'})
-        elif uri == LAYOUT_REMOVE_URI:
-            try:
-                absent = require_layout_absence(plan['expected_name'], read=read_call)
-            except ValueError as exc:
-                check('Temporary layout is absent after unregister', False, {'reason': str(exc)})
-            else:
-                readbacks.append(absent)
-                check('Temporary layout is absent after unregister', True, absent)
-        elif uri == LAYOUT_SPLITTER_URI:
-            current = read_call('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-            validate_layout_read_result('current', current)
-            readbacks.append({'uri': 'ak.wwise.ui.layout.getCurrentLayoutName', 'args': {}, 'options': {}, 'result': current})
-            scoped = current.get('name') == plan['expected_name']
-            check('Splitter movement remains in the reviewed current layout', scoped, current)
-            if scoped:
-                instances_raw = read_call('ak.wwise.ui.layout.getViewInstances', {'name': plan['expected_name']}, {})
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getViewInstances', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': instances_raw})
-                view_identities = layout_view_identities(canonical_view_instances(instances_raw))
-                check('Splitter movement preserves every existing view identity and type',
-                    view_identities == plan['preserved_view_identities'],
-                    {'before': plan['preserved_view_identities'], 'after': view_identities})
-                layout = read_call('ak.wwise.ui.layout.getLayout', {'name': plan['expected_name']}, {})
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getLayout', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': layout})
-                try:
-                    observed = splitter_element_context(layout, plan['splitter_id'])
-                    same_axis = observed['axis'] == plan['axis'] and observed['parent_id'] == plan['parent_id']
-                    check('The exact splitter retains its reviewed parent and axis', same_axis, observed)
-                    raw = read_call('ak.wwise.ui.layout.getElementRectangle', {'id': plan['splitter_id']}, {})
-                    readbacks.append({'uri': 'ak.wwise.ui.layout.getElementRectangle', 'args': {'id': plan['splitter_id']}, 'options': {}, 'result': raw})
-                    rectangle = require_layout_rectangle(raw)
-                    before = require_layout_rectangle(plan['rectangle_before'])
-                    movement_edges = ('left', 'right') if plan['axis'] == 'x' else ('top', 'bottom')
-                    expected = {edge: value + (plan['pixel_delta'] if edge in movement_edges else 0)
-                                for edge, value in before.items()}
-                    check('Splitter moves by the exact signed pixel displacement without resizing or perpendicular drift',
-                        same_axis and rectangle == expected,
-                        {'axis': plan['axis'], 'pixel_delta': plan['pixel_delta'], 'before': before,
-                         'expected': expected, 'actual': rectangle, 'automatic_replay': False})
-                except ValueError as exc:
-                    check('Exact splitter displacement is independently observed', False, {'reason': str(exc)})
-        elif uri == LAYOUT_DOCK_URI:
-            current = read_call('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-            validate_layout_read_result('current', current)
-            observed = read_call('ak.wwise.ui.layout.getViewInstances', {'name': plan['expected_name']}, {})
-            instances = canonical_view_instances(observed)
-            readbacks.extend([
-                {'uri': 'ak.wwise.ui.layout.getCurrentLayoutName', 'args': {}, 'options': {}, 'result': current},
-                {'uri': 'ak.wwise.ui.layout.getViewInstances', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': observed}])
-            matches = [row for row in instances if _same_identity(row['viewID'], plan['view_id'])]
-            scoped = current.get('name') == plan['expected_name']
-            docked = len(matches) == 1 and matches[0]['viewName'] == plan['view_type'] and matches[0].get('viewIsDocked') is True
-            check('Docked view remains in the reviewed current layout', scoped, current)
-            view_identities = layout_view_identities(instances)
-            check('Docking preserves every existing view identity and type',
-                view_identities == plan['preserved_view_identities'],
-                {'before': plan['preserved_view_identities'], 'after': view_identities})
-            check('The exact discovered view is independently observed docked', docked, {'view_id': plan['view_id'], 'actual': matches})
-            if scoped and docked:
-                layout = read_call('ak.wwise.ui.layout.getLayout', {'name': plan['expected_name']}, {})
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getLayout', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': layout})
-                try:
-                    target = layout_element_observation(layout, plan['target_id'])
-                    if target['kind'] != plan['target_kind']:
-                        raise ValueError('The exact dock target changed its kind')
-                    topology = docking_topology_proof(layout, view_id=plan['view_id'], target_id=plan['target_id'],
-                        side=plan['dock_side'], previous_target_ids=plan['target_previous_ids'])
-                    rectangles = {}
-                    for role, identity in (('view', plan['view_id']), ('target', plan['target_id']), ('peer', topology['peer_id'])):
-                        raw = read_call('ak.wwise.ui.layout.getElementRectangle', {'id': identity}, {})
-                        readbacks.append({'uri': 'ak.wwise.ui.layout.getElementRectangle', 'args': {'id': identity}, 'options': {}, 'result': raw})
-                        rectangles[role] = require_layout_rectangle(raw)
-                    side_matches = docking_side_matches(rectangles['view'], rectangles['peer'], plan['dock_side'])
-                    if topology['relationship'] == 'container_boundary':
-                        view_rect, target_rect = rectangles['view'], rectangles['target']
-                        side_matches = side_matches and (target_rect['left'] <= view_rect['left'] < view_rect['right'] <= target_rect['right']
-                            and target_rect['top'] <= view_rect['top'] < view_rect['bottom'] <= target_rect['bottom'])
-                    check('Docking matches the exact requested target and side', side_matches,
-                        {'target_id': plan['target_id'], 'side': plan['dock_side'], 'rectangles': rectangles, 'topology': topology,
-                         'unresolved_boundary': None if side_matches else 'requested side not proven; overlapping container topology requires native characterization'})
-                except ValueError as exc:
-                    check('Docking matches the exact requested target and side', False, {'reason': str(exc)})
-        elif uri == LAYOUT_UNDOCK_URI:
-            observed = read_call('ak.wwise.ui.layout.getViewInstances', {'name': plan['expected_name']}, {})
-            instances = canonical_view_instances(observed)
-            readbacks.append({'uri': 'ak.wwise.ui.layout.getViewInstances', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': observed})
-            matches = [row for row in instances if _same_identity(row['viewID'], plan['view_id'])]
-            floating = len(matches) == 1 and matches[0]['viewName'] == plan['view_type'] and matches[0].get('viewIsDocked') is False
-            check('The discovered view is independently observed floating', floating, {'view_id': plan['view_id'], 'actual': matches})
-            if floating and plan.get('coordinates'):
-                current = read_call('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-                validate_layout_read_result('current', current)
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getCurrentLayoutName', 'args': {}, 'options': {}, 'result': current})
-                in_scope = current.get('name') == plan['expected_name']
-                check('Floating placement remains in the reviewed current layout', in_scope, current)
-                if in_scope:
-                    rectangle = read_call('ak.wwise.ui.layout.getElementRectangle', {'id': plan['view_id']}, {})
-                    validate_layout_read_result('rectangle', rectangle)
-                    readbacks.append({'uri': 'ak.wwise.ui.layout.getElementRectangle', 'args': {'id': plan['view_id']}, 'options': {}, 'result': rectangle})
-                    for native, edge in (('posX', 'left'), ('posY', 'top')):
-                        if native in plan['coordinates']:
-                            check('Floating view ' + edge + ' matches its declared position', rectangle.get(edge) == plan['coordinates'][native],
-                                {'expected': plan['coordinates'][native], 'actual': rectangle.get(edge)})
-        elif uri == LAYOUT_CLOSE_URI:
-            observed, pending = {}, True
-            for poll in range(16):
-                observed = read_call('ak.wwise.ui.layout.getViewInstances', {'name': plan['expected_name']}, {})
-                instances = canonical_view_instances(observed)
-                pending = any(_same_identity(row['viewID'], plan['view_id']) for row in instances)
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getViewInstances', 'poll': poll + 1,
-                    'result_sha256': canonical_sha256(observed), 'view_present': pending})
-                if not pending:
-                    break
-                if poll < 15:
-                    time.sleep(0.2)
-            readbacks.append({'uri': 'ak.wwise.ui.layout.getViewInstances', 'args': {'name': plan['expected_name']},
-                'options': {}, 'result': observed})
-            check('Closed view disappears from independently read layout instances', not pending,
-                {'view_id': plan['view_id'], 'pending_async_close': pending, 'polls': poll + 1})
-        elif uri == LAYOUT_GET_OR_CREATE_URI:
-            result = execution_result.get('result')
-            view_id = result.get('id') if isinstance(result, Mapping) else None
-            valid_id = isinstance(view_id, str) and _PLUGIN_GUID.fullmatch(view_id) is not None
-            check('View result includes its exact native GUID', valid_id, {'id': view_id})
-            if valid_id:
-                current = read_call('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-                validate_layout_read_result('current', current)
-                current_scope_matches = current.get('name') == plan['expected_name']
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getCurrentLayoutName', 'args': {}, 'options': {}, 'result': current})
-                check('Created or reused view remains in the reviewed current layout', current_scope_matches,
-                    {'expected': plan['expected_name'], 'actual': current.get('name')})
-                observed = read_call('ak.wwise.ui.layout.getViewInstances', {'name': plan['expected_name']}, {})
-                instances = canonical_view_instances(observed)
-                readbacks.append({'uri': 'ak.wwise.ui.layout.getViewInstances', 'args': {'name': plan['expected_name']}, 'options': {}, 'result': observed})
-                matches = [row for row in instances if _same_identity(row['viewID'], view_id)]
-                check('Returned view exists with the requested live type', len(matches) == 1 and matches[0]['viewName'] == plan['view_type'],
-                    {'expected_type': plan['view_type'], 'id': view_id, 'actual': matches})
-                existing = plan.get('existing_view_ids', [])
-                if existing:
-                    check('Existing view is reused', any(_same_identity(item, view_id) for item in existing),
-                        {'existing_ids': existing, 'returned_id': view_id})
-                elif plan.get('coordinates') and current_scope_matches:
-                    rectangle = read_call('ak.wwise.ui.layout.getElementRectangle', {'id': view_id}, {})
-                    validate_layout_read_result('rectangle', rectangle)
-                    readbacks.append({'uri': 'ak.wwise.ui.layout.getElementRectangle', 'args': {'id': view_id}, 'options': {}, 'result': rectangle})
-                    for native, edge in (('posX', 'left'), ('posY', 'top')):
-                        if native in plan['coordinates']:
-                            check('New view initial ' + edge + ' matches its declared coordinate', rectangle.get(edge) == plan['coordinates'][native],
-                                {'expected': plan['coordinates'][native], 'actual': rectangle.get(edge), 'rectangle': rectangle})
-        else:
-            current = read_call('ak.wwise.ui.layout.getCurrentLayoutName', {}, {})
-            validate_layout_read_result('current', current)
-            readbacks.append({'uri': 'ak.wwise.ui.layout.getCurrentLayoutName', 'args': {}, 'options': {}, 'result': current})
-            check('Current layout matches the requested business layout', current.get('name') == plan.get('expected_name'),
-                {'expected': plan.get('expected_name'), 'actual': current.get('name')})
+        operation_authoring_layout.verify(
+            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
+        )
     elif kind == "project-setting-state":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        object_id = plan.get("object_id")
-        if (
-            uri
-            not in {
-                "ak.wwise.core.sound.setActiveSource",
-                "ak.wwise.core.gameParameter.setRange",
-            }
-            or not isinstance(version, str)
-            or not _valid_object_id(object_id)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Project-setting verification lacks its exact URI, version, or object GUID.",
-            )
-        check_result_schema(str(uri), version)
-        if uri == "ak.wwise.core.sound.setActiveSource":
-            expected_source = plan.get("expected_active_source_id")
-            platform = plan.get("platform")
-            if not _valid_object_id(expected_source) or (
-                platform is not None and not isinstance(platform, str)
-            ):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    "Active-source verification lacks its exact source or platform.",
-                )
-            source_guard = prepared.get("pre_state", {}).get("active_source_plugin_binding")
-            if source_guard is not None:
-                def source_read(uri, args, options):
-                    result = read_call(uri, args, options)
-                    readbacks.append({"uri": uri, "args": dict(args), "options": dict(options), "result": result})
-                    return result
-                try:
-                    current, source_rows = _observe_active_source_plugin_binding(object_id, expected_source,
-                        read=source_read, platform=platform, include_active=True)
-                    rows = [row for row in source_rows if _same_identity(row.get("id"), object_id)]
-                except OperationContractError as exc:
-                    current, rows = None, []
-                    check("Source plugin binding remains valid", False, exc.as_dict())
-                check("Source plugin class and direct parent match the immutable Preview", current == source_guard,
-                    {"expected": source_guard, "actual": current})
-            else:
-                rows = read_object(
-                    object_id=object_id,
-                    fields=("id", "name", "type", "path", "activeSource"),
-                    platform=platform,
-                )
-            check(
-                "active-source target resolves exactly once",
-                len(rows) == 1,
-                rows,
-            )
-            if len(rows) == 1:
-                actual_source = _reference_identity(
-                    _field_value(rows[0], "activeSource")
-                )
-                check(
-                    "Sound active source matches the requested source",
-                    _same_identity(actual_source, expected_source),
-                    {
-                        "expected": expected_source,
-                        "actual": actual_source,
-                        "platform": platform,
-                    },
-                )
-        else:
-            expected_minimum = plan.get("expected_minimum")
-            expected_maximum = plan.get("expected_maximum")
-            if not isinstance(expected_minimum, (int, float)) or not isinstance(
-                expected_maximum, (int, float)
-            ):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    "Game Parameter range verification lacks its exact numeric bounds.",
-                )
-            rows = read_object(
-                object_id=object_id,
-                fields=("id", "name", "type", "path", "@Min", "@Max"),
-            )
-            check(
-                "Game Parameter target resolves exactly once",
-                len(rows) == 1,
-                rows,
-            )
-            if len(rows) == 1:
-                actual_minimum = _field_value(rows[0], "@Min")
-                actual_maximum = _field_value(rows[0], "@Max")
-                check(
-                    "Game Parameter minimum matches exactly",
-                    isinstance(actual_minimum, (int, float))
-                    and not isinstance(actual_minimum, bool)
-                    and float(actual_minimum) == float(expected_minimum),
-                    {"expected": expected_minimum, "actual": actual_minimum},
-                )
-                check(
-                    "Game Parameter maximum matches exactly",
-                    isinstance(actual_maximum, (int, float))
-                    and not isinstance(actual_maximum, bool)
-                    and float(actual_maximum) == float(expected_maximum),
-                    {"expected": expected_maximum, "actual": actual_maximum},
-                )
+        operation_project_setting.verify(
+            plan, prepared=prepared, read_call=read_call, readbacks=readbacks,
+            read_object=read_object, check_result_schema=check_result_schema, check=check,
+        )
     elif kind == "remote-connection-state":
         uri = plan.get("uri")
         version = plan.get("version")
@@ -6094,57 +3971,8 @@ def verify_prepared_operation(
         if terminal is not None:
             return terminal
     elif kind == "ui-capture-screen-result":
-        success_status = "result_schema_checked"
-        verification_strength = "result_schema_only"
-        business_state_verified = False
-        version = plan.get("version")
-        max_chars = plan.get("max_base64_chars")
-        if (
-            not isinstance(version, str)
-            or isinstance(max_chars, bool)
-            or not isinstance(max_chars, int)
-            or max_chars < 1
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "UI capture verification plan is malformed.",
-            )
-        check_result_schema("ak.wwise.ui.captureScreen", version)
-        payload = _execution_payload(execution_result)
-        content_type = payload.get("contentType")
-        encoded = payload.get("contentBase64")
-        check(
-            "screen capture reports an image content type",
-            isinstance(content_type, str) and content_type.startswith("image/"),
-            {"content_type": content_type},
-        )
-        encoded_is_bounded = (
-            isinstance(encoded, str)
-            and bool(encoded)
-            and len(encoded) <= max_chars
-        )
-        check(
-            "screen capture base64 is present and bounded",
-            encoded_is_bounded,
-            {
-                "encoded_length": len(encoded) if isinstance(encoded, str) else None,
-                "limit": max_chars,
-            },
-        )
-        decoded_length: int | None = None
-        valid_base64 = False
-        if encoded_is_bounded:
-            try:
-                decoded = base64.b64decode(encoded, validate=True)
-            except (binascii.Error, ValueError):
-                pass
-            else:
-                decoded_length = len(decoded)
-                valid_base64 = decoded_length > 0
-        check(
-            "screen capture content is valid non-empty base64",
-            valid_base64,
-            {"decoded_length": decoded_length},
+        success_status, verification_strength, business_state_verified = operation_ui_capture.verify(
+            plan, execution_result=execution_result, check_result_schema=check_result_schema, check=check,
         )
     elif kind == "object-linked-state":
         operation_platform_link.verify(
@@ -6207,10 +4035,7 @@ def verify_prepared_operation(
             "Blend assignment result and bounded observations were checked; complete effect remains unverified for the disclosed scope. Do not replay automatically.",
             outcome.verification_strength, False, plan["verification_scope"])
     if kind == 'authoring-layout-reset-observation':
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions, outcome.readbacks,
-            ('Native result schema checked and bounded post-reset state observed. Layout defaults, selection effects and unrelated-state preservation remain unverified under #188; do not replay automatically.'
-             if outcome.ok else 'Reset result or required post-reset observations failed validation. Default-state effects remain unverified; do not replay automatically.'),
-            outcome.verification_strength, outcome.business_state_verified)
+        return operation_authoring_layout.reset_outcome(outcome)
     if kind in {"history-scoped-effect", "history-result-schema-only"}:
         message = ("Only the native result schema was checked. No effect expectation was selected; native history-entry identity, effects and preservation remain unobserved."
                    if kind == "history-result-schema-only" and outcome.ok else
@@ -6219,20 +4044,7 @@ def verify_prepared_operation(
         return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
             outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified)
     if kind == 'console-project-process':
-        if outcome.business_state_verified:
-            if any(row.get('verification_scope') == 'saved_project_file_only' for row in outcome.readbacks):
-                message = 'The saved project file confirms the requested platform name and base, project identity, and existing platforms and languages.'
-            else:
-                message = 'The requested Console command effects passed independent verification.'
-        elif outcome.ok:
-            message = 'The documented Console command outcome passed; file and project effects remain unverified.'
-        elif any(row.get('kind') == 'cli-process-outcome' and row.get('reported_errors') is True
-                 for row in outcome.readbacks):
-            message = 'The Console command reported errors; partial effects are possible and execution must not be retried.'
-        else:
-            message = 'The Console command failed verification; inspect the retained checks and do not retry execution.'
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified)
+        return operation_project_files.process_outcome(outcome)
     if kind == "profiler-capture-artifact":
         message = ("The exact authorized capture destination was created or content-changed and is nonempty. "
             if outcome.business_state_verified else
@@ -6241,20 +4053,9 @@ def verify_prepared_operation(
             message + "Native capture format validity, capture-data completeness, and unrelated file preservation remain unverified.",
             outcome.verification_strength, outcome.business_state_verified, plan["verification_scope"])
     if kind == 'tone-wav-artifact':
-        message = ('The requested Tone output file creation could not be verified; do not retry execution.'
-            if outcome.status == 'verification_failed' else
-            'The exact owned Tone output file was created or rewritten. File contents and audio quality were not checked.')
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            plan['verification_scope'])
+        return operation_tone.artifact_outcome(outcome, plan)
     if kind == "authoring-project-create":
-        message = ("The saved project artifact does not match the requested creation; do not replay the executed call."
-            if outcome.status == "verification_failed" else
-            "The saved project artifact matches the requested observable creation fields."
-            if outcome.business_state_verified else
-            "The saved project was observed; explicit-empty collection effects remain unresolved. Do not replay the executed call.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified)
+        return operation_project_files.authoring_creation_outcome(outcome)
     if kind == "transport-action-state":
         message = ("Requested transport states matched one bounded observation. Continuing playback, causality and an atomic all-transport snapshot are unverified."
             if outcome.business_state_verified else
@@ -6331,7 +4132,7 @@ def _validate_nested_request_shape(
             operation,
             dict(arguments),
         )
-        _build_ui_command_operation_plan(request, arguments=arguments)
+        operation_ui_command_workflow.build_plan(request, arguments=arguments)
         return
     if operation == "ui.commands.unregister":
         owned_mode = "commands" in arguments
@@ -6356,7 +4157,7 @@ def _validate_nested_request_shape(
                 operation,
                 dict(arguments),
             )
-            _build_ui_command_operation_plan(request, arguments=arguments)
+            operation_ui_command_workflow.build_plan(request, arguments=arguments)
             return
         if set(arguments) - {"commands", "source_authority"}:
             raise OperationContractError(
