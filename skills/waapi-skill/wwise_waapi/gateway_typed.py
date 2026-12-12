@@ -39,7 +39,10 @@ def _require_typed_route(api: str) -> None:
     from .edit_history_contracts import HISTORY_VERSIONS
 
     if api in HISTORY_VERSIONS:
-        raise GatewayInputError("Standalone history uses its closed Core business Draft with explicit latest_project_history scope")
+        raise GatewayInputError(
+            "Standalone history uses its closed Core business Draft "
+            "with explicit latest_project_history scope"
+        )
     if api in LAYOUT_READ_URIS:
         raise GatewayInputError("Layout reads use the closed layout-read continuation")
 
@@ -232,16 +235,12 @@ def preflight_typed_zero_input(
         raise GatewayInputError("Typed request schema digest is stale")
     if contract.fields:
         raise GatewayInputError("typed-zero-call is available only for zero-input schemas")
-    execution = {
-        "effect": contract.effect,
-        "route": contract.route,
-    }
     if contract.route == "fixed_command":
         raise GatewayInputError(
             "This zero-input API retains its packaged fixed command: "
             + ", ".join(contract.gateway_commands)
         )
-    requires_preview = execution.get("effect") != "read"
+    requires_preview = contract.effect != "read"
     if not requires_preview and (args.apply or args.design):
         raise GatewayInputError("typed-zero-call --apply is reserved for changes, as is --design")
     if requires_preview and not (args.apply or args.design):
