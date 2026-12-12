@@ -26,6 +26,7 @@ from tests.semantic.support.codex_filesystem_security import (
 )
 
 import wwise_waapi.dispatcher as dispatcher_module
+from wwise_waapi import gateway_config, gateway_contracts, gateway_transport
 from wwise_waapi.operation_registry import OPERATION_SPECS
 from wwise_waapi.builders.query import (  # pyright: ignore[reportMissingImports]
     MAX_ADVANCED_RETURN_EXPRESSION_BYTES,
@@ -1334,7 +1335,7 @@ def test_config_show_returns_defaults_offline_without_connecting(
     skill_root = tmp_path / "skill"
     skill_root.mkdir()
     external_path = tmp_path / "user-config" / "config.json"
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", skill_root)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", skill_root)
     called = False
 
     def client_factory(url: str) -> FakeClient:
@@ -1477,7 +1478,7 @@ def test_config_legacy_read_normalizes_policy_alias_and_never_rewrites_legacy(
     }
     legacy_text = json.dumps(legacy_payload, indent=2, sort_keys=True) + "\n"
     legacy_path.write_text(legacy_text, encoding="utf-8")
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", skill_root)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", skill_root)
     env = {"WAAPI_SKILL_CONFIG_PATH": str(external_path)}
 
     show_code, shown = waapi_gateway.execute_gateway(["config-show"], env=env)
@@ -1576,7 +1577,7 @@ def test_config_set_validation_fails_before_connect_or_write(
     skill_root = tmp_path / "skill"
     skill_root.mkdir()
     external_path = tmp_path / "external" / "config.json"
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", skill_root)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", skill_root)
     called = False
 
     def client_factory(url: str) -> FakeClient:
@@ -1643,7 +1644,7 @@ def test_config_reset_recovers_invalid_external_config_without_reading_legacy(
     external_path.parent.mkdir(parents=True)
     invalid_text = '{"waapi_host":"127.0.0.1","unknown":true}\n'
     external_path.write_text(invalid_text, encoding="utf-8")
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", skill_root)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", skill_root)
     env = {"WAAPI_SKILL_CONFIG_PATH": str(external_path)}
     called = False
 
@@ -1791,7 +1792,7 @@ def test_evidence_directory_inside_skill_checkout_is_rejected_before_connecting(
     skill_root.mkdir()
     env = gateway_env(tmp_path)
     env["WWISE_EVIDENCE_DIR"] = str(skill_root / "evidence")
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", skill_root)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", skill_root)
     called = False
 
     def client_factory(url: str) -> FakeClient:
@@ -1985,7 +1986,7 @@ def test_transaction_state_directory_inside_skill_checkout_is_rejected_without_w
     skill_root = tmp_path / "skill"
     skill_root.mkdir()
     state_dir = skill_root / "state"
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", skill_root)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", skill_root)
 
     exit_code, payload = waapi_gateway.execute_gateway(
         ["--state-dir", str(state_dir), "transaction-show", "tx-missing"],
@@ -6241,7 +6242,7 @@ def test_waapi_shutdown_stabilizer_does_not_hide_unrelated_invalid_state() -> No
             raise InvalidStateError("unrelated pending future failure")
 
     client = SimpleNamespace(_decoupler=BrokenDecoupler())
-    waapi_gateway._stabilize_waapi_client_shutdown(client)
+    gateway_transport._stabilize_waapi_client_shutdown(client)
 
     with pytest.raises(InvalidStateError, match="unrelated pending future failure"):
         client._decoupler.unblock_caller()
@@ -6264,7 +6265,7 @@ def test_waapi_shutdown_stabilizer_handles_completion_racing_with_unblock() -> N
             raise InvalidStateError("future completed between check and unblock")
 
     client = SimpleNamespace(_decoupler=RacingDecoupler())
-    waapi_gateway._stabilize_waapi_client_shutdown(client)
+    gateway_transport._stabilize_waapi_client_shutdown(client)
 
     client._decoupler.unblock_caller()
 
@@ -6293,7 +6294,7 @@ def test_transport_connect_timeout_returns_before_late_factory_and_cleans_up() -
     assert caught.value.as_dict()["error_code"] == "TIMEOUT"
     assert caught.value.as_dict()["details"]["phase"] == "transport.connect"
     assert caught.value.as_dict()["details"]["provenance"] == (
-        waapi_gateway.GATEWAY_DEADLINE_PROVENANCE
+        gateway_contracts.GATEWAY_DEADLINE_PROVENANCE
     )
     assert caught.value.as_dict()["details"]["cleanup_pending"] is True
     assert not disconnected.is_set()
@@ -6318,7 +6319,7 @@ def test_wait_topic_no_timeout_keeps_transport_connect_finitely_bounded(
         release_factory.wait(timeout=2)
         return LateClient()
 
-    monkeypatch.setattr(waapi_gateway, "DEFAULT_TIMEOUT", 0.03)
+    monkeypatch.setattr(gateway_transport, "DEFAULT_TIMEOUT", 0.03)
     try:
         exit_code, payload = waapi_gateway.execute_gateway(
             [
@@ -6439,7 +6440,7 @@ def test_transport_timeout_discards_late_result_before_next_request() -> None:
 
 def test_transport_producer_drops_result_completed_after_monotonic_deadline() -> None:
     response: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
-    request = waapi_gateway._TransportRequest(
+    request = gateway_transport._TransportRequest(
         request_id="expired-request",
         phase="WAAPI call expired",
         operation="call",
@@ -6459,7 +6460,7 @@ def test_transport_producer_drops_result_completed_after_monotonic_deadline() ->
 
 def test_transport_producer_preserves_completed_close_result_after_deadline() -> None:
     response: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
-    request = waapi_gateway._TransportRequest(
+    request = gateway_transport._TransportRequest(
         request_id="completed-close",
         phase="transport.close",
         operation="close",
@@ -6489,7 +6490,7 @@ def test_timeout_payload_marks_cleanup_complete_when_late_call_releases_in_grace
     resolve_connection = waapi_gateway.resolve_connection
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transport,
         "TRANSPORT_CLEANUP_GRACE_SECONDS",
         test_cleanup_grace,
     )
@@ -6550,7 +6551,7 @@ def test_timeout_payload_marks_cleanup_complete_when_late_call_releases_in_grace
     assert exit_code == 2
     assert payload["call"]["error_code"] == "TIMEOUT"
     assert payload["call"]["details"]["provenance"] == (
-        waapi_gateway.GATEWAY_DEADLINE_PROVENANCE
+        gateway_contracts.GATEWAY_DEADLINE_PROVENANCE
     )
     assert payload["call"]["details"]["cleanup_pending"] is False
     assert disconnected.is_set()

@@ -7,17 +7,13 @@ import argparse
 import json
 import math
 import os
-import queue
 import re
 import secrets
 from contextlib import nullcontext
 import shlex
 import stat
 import sys
-import threading
 import time
-import uuid
-from concurrent.futures import InvalidStateError
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -29,6 +25,65 @@ GATEWAY_RUNNER_PATH = SKILL_ROOT / "scripts" / "run.py"
 if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
+from wwise_waapi import gateway_config  # noqa: E402
+from wwise_waapi.gateway_config import (  # noqa: E402
+    load_gateway_config,
+    require_runtime_directory_outside_project,
+    resolve_catalog_versions,
+    resolve_operation_schema_version,
+    resolve_transaction_state_directory,
+    resolve_transaction_store,
+    selected_connection_binding,
+)
+from wwise_waapi.gateway_connection import (  # noqa: E402
+    attach_gateway_session_context,
+    attest_draft_live_connection,
+    build_gateway_session_context,
+    detect_live_host,
+    live_dispatcher,
+    require_persisted_connection_binding,
+    resolve_connection,
+)
+from wwise_waapi.gateway_contracts import (  # noqa: E402
+    DEFAULT_METADATA_DISCOVERY_TIMEOUT,
+    DEFAULT_TIMEOUT,
+    DEFAULT_TRANSACTION_TIMEOUT,
+    ENV_EVIDENCE_DIR,
+    GATEWAY_RESULT_CEILING_PROVENANCE,
+    GATEWAY_RESULT_CONTRACT,
+    GET_INFO_URI,
+    GET_PROJECT_INFO_URI,
+    GET_SELECTED_URI,
+    MAX_GATEWAY_RESULT_JSON_BYTES,
+    MAX_METADATA_DISCOVERY_GATEWAY_RESULT_BYTES,
+    MAX_TOPIC_SCHEMA_GATEWAY_RESULT_BYTES,
+    OBJECT_GET_URI,
+    OFFLINE_CATALOG_COMMANDS,
+    OFFLINE_COMMANDS,
+    PROJECT_IDENTITY_FIELDS,
+    SUBSCRIPTION_CLEANUP_AFTER_RETRY,
+    TOPIC_STREAM_DEFAULT_IDLE_SECONDS,
+    TOPIC_STREAM_RECORD_CONTRACT,
+)
+from wwise_waapi.gateway_errors import (  # noqa: E402
+    BusinessFieldInputError,
+    GatewayInputError,
+    GatewayResultShapeError,
+    GatewayTimeoutError,
+    _finalize_subscription_cleanup_after_close,
+    _finalize_timeout_cleanup,
+    attach_cleanup_failure,
+    cleanup_failure_evidence,
+    normalize_gateway_exception,
+    require_mapping,
+)
+from wwise_waapi.gateway_transport import (  # noqa: E402
+    ClientFactory,
+    GatewayConnection,
+    GatewayDeadline,
+    GatewayTransport,
+    default_client_factory,
+)
 from wwise_waapi.recovery import PREWRITE_GUARD_REJECTION, recovery_receipt
 from wwise_waapi.design_preview import design_preview, design_receipt, design_start  # noqa: E402
 from wwise_waapi.draft_authorization import (  # noqa: E402
@@ -110,10 +165,8 @@ from wwise_waapi.metadata_discovery import (  # noqa: E402  # pyright: ignore[re
     metadata_typed_value_type,
 )
 from wwise_waapi.host_paths import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    HostPathError,
     host_path_comparison_key,
     parse_absolute_host_path,
-    localize_waapi_host_path,
 )
 from wwise_waapi.platform_commands import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     GATEWAY_SHELL_TOOL_TIMEOUT_MS,
@@ -226,17 +279,13 @@ from wwise_waapi.authorization import (  # noqa: E402  # pyright: ignore[reportM
 from wwise_waapi.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     ResolvedSkillConfig,
     SkillConfig,
-    load_effective_skill_config,
     resolve_external_config_path,
 )
-from wwise_waapi.session_context import build_session_context  # noqa: E402
 from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     SUBSCRIPTION_CLEANUP_DETAILS_KEY,
     SUBSCRIPTION_CLEANUP_FAILED,
     SUBSCRIPTION_CLEANUP_UNSUBSCRIBED,
     WwiseDispatcher,
-    _normalize_exception as normalize_dispatcher_exception,
-    _safe_exception_attribute as safe_exception_attribute,
     _safe_type_name as safe_type_name,
 )
 from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -593,77 +642,14 @@ from wwise_waapi.versions import (  # noqa: E402  # pyright: ignore[reportMissin
 )
 
 
-DEFAULT_HOST = "127.0.0.1"
-DEFAULT_TIMEOUT = 10.0
-DEFAULT_METADATA_DISCOVERY_TIMEOUT = 30.0
-DEFAULT_TRANSACTION_TIMEOUT = 150.0
-DRAFT_METADATA_DISCOVERY_COMMANDS = frozenset(
-    {"draft-discover-fields", "draft-discover-types"}
-)
-PROJECT_TRANSITION_SETTLE_POLL_SECONDS = 0.1
-TRANSPORT_CLEANUP_GRACE_SECONDS = 0.05
-UNBOUNDED_TOPIC_CLEANUP_TIMEOUT_SECONDS = 1.0
 TOPIC_CLEANUP_RESERVE_MAX_SECONDS = 0.25
 TOPIC_CLEANUP_RESERVE_RATIO = 0.50
-GET_INFO_URI = "ak.wwise.core.getInfo"
-GET_PROJECT_INFO_URI = "ak.wwise.core.getProjectInfo"
-OBJECT_GET_URI = "ak.wwise.core.object.get"
-GET_SELECTED_URI = "ak.wwise.ui.getSelectedObjects"
-ENV_HOST = "WWISE_WAAPI_HOST"
-ENV_PORT = "WWISE_WAAPI_PORT"
-ENV_VERSION = "WWISE_VERSION"
-ENV_EVIDENCE_DIR = "WWISE_EVIDENCE_DIR"
-OFFLINE_CATALOG_COMMANDS = frozenset(
-    {
-        "capabilities",
-        "describe",
-        "operations",
-        "operation-schema",
-        "request-schema",
-        "request-map-container",
-        "request-array-item",
-        "topic-schema",
-        "query-schema",
-        "object-types",
-    }
-)
-OFFLINE_COMMANDS = OFFLINE_CATALOG_COMMANDS | frozenset(
-    {
-        "config-show",
-        "config-set",
-        "draft-start",
-        "draft-start-undo-child",
-        "draft-apply",
-        "draft-add-media",
-        "draft-business-configure",
-        "draft-clear-object-list",
-        "draft-declare-field-change",
-        "draft-declare-import-batch",
-        "draft-declare-object-change",
-        "draft-declare-switch-assignment",
-        "draft-declare-rtpc",
-        "draft-declare-existing",
-        "draft-declare-new",
-        "draft-remove-declaration",
-        "draft-revise-declaration",
-        "draft-inspect",
-        "draft-cancel",
-        "transaction-show",
-        "confirm",
-        "reject",
-    }
-)
-GATEWAY_RESULT_CONTRACT = "waapi-skill.gateway-result/v1"
 AUTHORING_HOST_REQUIRED_URIS = MODEL_OPERATIONS | LAYOUT_MUTATION_URIS | LAYOUT_READ_URIS | AUTHORING_UI_COMMAND_URIS | AUTHORING_UI_OBSERVATION_TOPICS | AUTHORING_CORE_URIS | {"ak.wwise.ui.getSelectedFiles"}
-TOPIC_STREAM_RECORD_CONTRACT = "waapi-skill.topic-stream/v1"
 GATEWAY_CONFIG_CONTRACT = "waapi-skill.config/v2"
-GATEWAY_DEADLINE_PROVENANCE = "waapi-skill.gateway-deadline/v1"
-GATEWAY_RESULT_CEILING_PROVENANCE = "waapi-skill.gateway-live-result-json-ceiling/v1"
 MAX_METADATA_PLATFORM_NAME_CHARS = 256
 ORIGINAL_FILE_REFERENCE_MATCH_CONTRACT = (
     "waapi-skill.original-file-reference-match/v1"
 )
-SUBSCRIPTION_CLEANUP_AFTER_RETRY = "unsubscribed_after_retry"
 NAMED_OPERATION_WIRE_PATH_URIS: Mapping[str, str] = {
     "audio.importTabDelimited": "ak.wwise.core.audio.importTabDelimited",
     "lua.executeCliFile": "ak.wwise.cli.executeLuaScript",
@@ -674,19 +660,14 @@ NAMED_OPERATION_WIRE_PATH_URIS: Mapping[str, str] = {
         "ak.wwise.core.soundbank.processDefinitionFiles"
     ),
 }
-PROJECT_IDENTITY_FIELDS = ("id", "name", "path")
 EXPANDING_QUERY_SELECTS = frozenset({"descendants", "ancestors", "referencesTo", "children"})
-MAX_GATEWAY_RESULT_JSON_BYTES = 1024 * 1024
-MAX_METADATA_DISCOVERY_GATEWAY_RESULT_BYTES = 32 * 1024
 OBJECT_SET_BUSINESS_BATCH_MAX_ROWS = 8
-MAX_TOPIC_SCHEMA_GATEWAY_RESULT_BYTES = 32 * 1024
 TOPIC_STREAM_EVENT_OUTPUT_LIMIT_BYTES = MAX_GATEWAY_RESULT_JSON_BYTES
 TOPIC_STREAM_TOTAL_OUTPUT_LIMIT_BYTES = (
     TOPIC_STREAM_EVENT_OUTPUT_LIMIT_BYTES + MAX_GATEWAY_RESULT_JSON_BYTES
 )
 TOPIC_STREAM_POLL_SECONDS = 0.05
 TOPIC_STREAM_HEALTH_INTERVAL_SECONDS = 5.0
-TOPIC_STREAM_DEFAULT_IDLE_SECONDS = 300.0
 MAX_GATEWAY_JSON_INPUT_BYTES = 256 * 1024
 MAX_GATEWAY_JSON_DEPTH = 32
 MAX_GATEWAY_JSON_NODES = 10_000
@@ -849,209 +830,10 @@ MAX_REFLECTION_INVENTORY_ITEMS = 4096
 MAX_REFLECTION_URI_BYTES = 512
 
 
-class GatewayInputError(ValueError):
-    """Raised for invalid gateway input before a WAAPI call is attempted."""
-
-
-class BusinessFieldInputError(GatewayInputError):
-    """Bounded diagnostics for field discovery, selection and declaration."""
-
-    error_code = "GatewayInputError"
-
-    def __init__(self, message: str, *, details: Mapping[str, Any],
-                 error_code: str = "GatewayInputError") -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.details = dict(details)
-
-    def as_dict(self) -> dict[str, Any]:
-        return {"error_code": self.error_code, "message": str(self), "details": self.details}
-
-
 OBJECT_SET_BATCH_FIELD_SELECTION_RULE = (
     "Use a disclosed fixed business field or copy a selected field handle discovered "
     "for this exact row object. Meanings are discovery inputs, not mutation fields."
 )
-
-
-class GatewayResultShapeError(ValueError):
-    """Raised when a successful response violates one public gateway contract."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        details: Mapping[str, Any],
-        error_code: str = "INVALID_QUERY_RESULT",
-    ) -> None:
-        super().__init__(message)
-        self.details = dict(details)
-        self.error_code = error_code
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "error_code": self.error_code,
-            "message": str(self),
-            "details": dict(self.details),
-        }
-
-
-class AuthoringUiRuntimeManifestStore:
-    """Read-only dispatcher adapter for the explicit Authoring UI profile."""
-
-    def __init__(self, base_store: Any) -> None:
-        self._base_store = base_store
-
-    def load(self, version: str) -> dict[str, Any]:
-        return self._base_store.load_authoring_ui_profile(version)
-
-
-class GatewaySubscriptionCleanupError(RuntimeError):
-    """A transport-owned subscription did not explicitly unsubscribe."""
-
-    error_code = "SUBSCRIPTION_CLEANUP_FAILED"
-
-    def __init__(self, token: int, *, reason: str) -> None:
-        super().__init__("WAAPI subscription cleanup did not explicitly succeed")
-        self.token = token
-        self.reason = reason
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "error_code": self.error_code,
-            "message": str(self),
-            "details": {
-                "subscription_token": self.token,
-                "reason": self.reason,
-            },
-        }
-
-
-class GatewayTimeoutError(TimeoutError):
-    """Structured end-to-end gateway deadline failure."""
-
-    def __init__(
-        self,
-        message: str,
-        *,
-        phase: str,
-        configured_timeout: float,
-        elapsed: float,
-        operation_timeout: float | None = None,
-        cleanup_pending: bool = False,
-        abort_requested: bool = False,
-    ) -> None:
-        super().__init__(message)
-        self.phase = phase
-        self.configured_timeout = configured_timeout
-        self.elapsed = elapsed
-        self.operation_timeout = operation_timeout
-        self.cleanup_pending = cleanup_pending
-        self.abort_requested = abort_requested
-
-    def mark_cleanup_pending(self, *, abort_requested: bool = False) -> None:
-        self.cleanup_pending = True
-        self.abort_requested = self.abort_requested or abort_requested
-
-    def as_dict(self) -> dict[str, Any]:
-        unbounded = math.isinf(self.configured_timeout)
-        details: dict[str, Any] = {
-            "provenance": GATEWAY_DEADLINE_PROVENANCE,
-            "phase": self.phase,
-            "configured_timeout_seconds": (
-                None if unbounded else self.configured_timeout
-            ),
-            "timeout_mode": "unbounded" if unbounded else "finite",
-            "elapsed_seconds": self.elapsed,
-            "deadline_exhausted": (
-                False if unbounded else self.elapsed >= self.configured_timeout
-            ),
-            "cleanup_pending": self.cleanup_pending,
-            "abort_requested": self.abort_requested,
-        }
-        if self.operation_timeout is not None:
-            details["operation_timeout_seconds"] = (
-                None
-                if math.isinf(self.operation_timeout)
-                else self.operation_timeout
-            )
-        return {
-            "error_code": "TIMEOUT",
-            "message": str(self),
-            "details": details,
-        }
-
-
-@dataclass(frozen=True, slots=True)
-class GatewayDeadline:
-    """One monotonic wall-clock budget shared by the complete live command."""
-
-    timeout: float
-    started_at: float
-    expires_at: float
-
-    @classmethod
-    def start(cls, timeout: float) -> "GatewayDeadline":
-        started_at = time.monotonic()
-        return cls(timeout=timeout, started_at=started_at, expires_at=started_at + timeout)
-
-    @property
-    def cleanup_expires_at(self) -> float:
-        if math.isinf(self.expires_at):
-            return time.monotonic() + UNBOUNDED_TOPIC_CLEANUP_TIMEOUT_SECONDS
-        return self.expires_at + TRANSPORT_CLEANUP_GRACE_SECONDS
-
-    def remaining(self, *, cleanup: bool = False) -> float:
-        expires_at = self.cleanup_expires_at if cleanup else self.expires_at
-        return max(0.0, expires_at - time.monotonic())
-
-    def elapsed(self) -> float:
-        return max(0.0, time.monotonic() - self.started_at)
-
-    def timeout_error(
-        self,
-        phase: str,
-        *,
-        operation_timeout: float | None = None,
-        cleanup_pending: bool = False,
-        abort_requested: bool = False,
-    ) -> GatewayTimeoutError:
-        elapsed = self.elapsed()
-        return GatewayTimeoutError(
-            f"Gateway timed out after {elapsed:.3f}s during {phase}",
-            phase=phase,
-            configured_timeout=self.timeout,
-            elapsed=elapsed,
-            operation_timeout=operation_timeout,
-            cleanup_pending=cleanup_pending,
-            abort_requested=abort_requested,
-        )
-
-    def require_remaining(self, phase: str) -> float:
-        remaining = self.remaining()
-        if remaining <= 0:
-            raise self.timeout_error(phase)
-        return remaining
-
-
-def _blocking_timeout(seconds: float) -> float | None:
-    """Translate an internal unbounded deadline into Python's blocking API."""
-
-    return None if math.isinf(seconds) else max(0.0, seconds)
-
-
-@dataclass(frozen=True, slots=True)
-class GatewayConnection:
-    host: str
-    port: int
-    version_hint: str | None
-    evidence_dir: Path | None
-    timeout: float
-    deadline: GatewayDeadline
-
-    @property
-    def url(self) -> str:
-        return f"ws://{self.host}:{self.port}/waapi"
 
 
 def _add_business_draft_binding_arguments(
@@ -1102,406 +884,6 @@ def _add_business_declaration_arguments(
         "--event-action",
         choices=("Play", "Stop", "Pause", "Resume", "Break", "Seek"),
     )
-
-ClientFactory = Callable[[str], Any]
-
-
-@dataclass(frozen=True, slots=True)
-class _TransportRequest:
-    request_id: str
-    phase: str
-    operation: str
-    args: tuple[Any, ...]
-    kwargs: Mapping[str, Any]
-    response: queue.Queue[tuple[bool, Any]]
-    expires_at: float
-    cancelled: threading.Event
-
-
-@dataclass(frozen=True, slots=True)
-class _TransportSubscription:
-    """Opaque reference to an EventHandler owned by the transport thread."""
-
-    token: int
-
-
-class GatewayTransport:
-    """Own one WAAPI client and all of its operations on one caller thread.
-
-    ``waapi-client`` stores an asyncio event loop on the client and mutates global
-    txaio loop state. Creating or using clients from the dispatcher's short-lived
-    timeout threads can therefore close a loop still referenced by another client.
-    This transport serializes every synchronous client operation through one owner
-    thread. Every request shares the gateway's monotonic deadline; an expired
-    caller abandons its own response queue, so a late result can never satisfy a
-    later request. The owner remains daemonized only for the unavoidable case of
-    an injected third-party callable that neither returns nor exposes cancellation.
-    """
-
-    def __init__(
-        self,
-        url: str,
-        client_factory: ClientFactory,
-        *,
-        deadline: GatewayDeadline | None = None,
-    ) -> None:
-        self.url = url
-        self.client_factory = client_factory
-        self.deadline = deadline or GatewayDeadline.start(DEFAULT_TIMEOUT)
-        self._requests: queue.Queue[_TransportRequest] = queue.Queue()
-        self._ready: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
-        self._closed = threading.Event()
-        self._abandoned = threading.Event()
-        self._client: Any = None
-        self._last_timeout: GatewayTimeoutError | None = None
-        self._protected_provider_mode = False
-        self._thread = threading.Thread(
-            target=self._run,
-            name=f"waapi-gateway-owner:{uuid.uuid4().hex[:8]}",
-            daemon=True,
-        )
-        self._thread.start()
-        ready_timeout = self.deadline.remaining()
-        if math.isinf(ready_timeout):
-            # No-timeout applies only to the established Topic wait. A stuck
-            # client constructor must not turn connection setup into an
-            # unbounded phase.
-            ready_timeout = DEFAULT_TIMEOUT
-        if ready_timeout <= 0:
-            self._abandoned.set()
-            self._closed.set()
-            self._requests.put(self._close_request())
-            error = self.deadline.timeout_error("transport.connect", cleanup_pending=True)
-            self._last_timeout = error
-            raise error
-        try:
-            ok, payload = self._ready.get(timeout=_blocking_timeout(ready_timeout))
-        except queue.Empty as exc:
-            self._abandoned.set()
-            self._closed.set()
-            self._requests.put(self._close_request())
-            abort_requested = self._abort_pending_client()
-            error = self.deadline.timeout_error(
-                "transport.connect",
-                cleanup_pending=self._thread.is_alive(),
-                abort_requested=abort_requested,
-            )
-            self._last_timeout = error
-            raise error from exc
-        if not ok:
-            raise payload
-
-    def call(
-        self,
-        uri: str,
-        args: Mapping[str, Any] | None = None,
-        options: Mapping[str, Any] | None = None,
-    ) -> Any:
-        return self._request("call", uri, args, options=options, phase=f"WAAPI call {uri}")
-
-    def call_with_timeout(
-        self,
-        uri: str,
-        args: Mapping[str, Any] | None = None,
-        options: Mapping[str, Any] | None = None,
-        timeout: float | None = None,
-        *,
-        phase: str | None = None,
-    ) -> Any:
-        """Call without the dispatcher's extra helper thread.
-
-        ``WwiseDispatcher`` feature-detects this method. The request gets the
-        smaller of its local timeout and the end-to-end gateway deadline.
-        """
-
-        operation_timeout = self.deadline.remaining() if timeout is None else max(0.0, float(timeout))
-        return self._request(
-            "call",
-            uri,
-            args,
-            options=options,
-            phase=phase or f"WAAPI call {uri}",
-            timeout=operation_timeout,
-        )
-
-    def subscribe(self, uri: str, callback: Any, options: Mapping[str, Any] | None = None) -> Any:
-        setup_timeout = (
-            DEFAULT_TIMEOUT if math.isinf(self.deadline.timeout) else None
-        )
-        return self._request(
-            "subscribe",
-            uri,
-            callback,
-            options=options,
-            phase=f"WAAPI subscribe {uri}",
-            timeout=setup_timeout,
-        )
-
-    def unsubscribe(self, subscription: Any) -> Any:
-        return self._request("unsubscribe", subscription, phase="WAAPI unsubscribe", cleanup=True)
-
-    def protect_provider_transport(self) -> None:
-        """Keep provider/cleanup exceptions confidential for this connection."""
-        self._protected_provider_mode = True
-
-    def _protected_failure(self, exc: BaseException) -> BaseException:
-        if not self._protected_provider_mode:
-            return exc
-        if isinstance(exc, KeyboardInterrupt):
-            return KeyboardInterrupt()
-        message = "Protected provider transport failed; native exception text is withheld"
-        return TimeoutError(message) if isinstance(exc, TimeoutError) else RuntimeError(message)
-
-    def close(self) -> None:
-        if self._closed.is_set():
-            return
-        self._closed.set()
-        request = self._close_request()
-        self._requests.put(request)
-        try:
-            ok, payload = request.response.get(
-                timeout=_blocking_timeout(self.deadline.remaining(cleanup=True))
-            )
-        except queue.Empty as exc:
-            abort_requested = self._abort_pending_client()
-            error = self._last_timeout or self.deadline.timeout_error(
-                "transport.close",
-                cleanup_pending=True,
-                abort_requested=abort_requested,
-            )
-            error.mark_cleanup_pending(abort_requested=abort_requested)
-            self._last_timeout = error
-            raise error from exc
-        self._thread.join(
-            timeout=_blocking_timeout(self.deadline.remaining(cleanup=True))
-        )
-        if self._thread.is_alive():
-            abort_requested = self._abort_pending_client()
-            error = self._last_timeout or self.deadline.timeout_error(
-                "transport.close",
-                cleanup_pending=True,
-                abort_requested=abort_requested,
-            )
-            error.mark_cleanup_pending(abort_requested=abort_requested)
-            self._last_timeout = error
-            raise error
-        if self._last_timeout is not None:
-            self._last_timeout.cleanup_pending = False
-        if not ok:
-            raise payload
-
-    def _request(
-        self,
-        operation: str,
-        *args: Any,
-        phase: str,
-        timeout: float | None = None,
-        cleanup: bool = False,
-        **kwargs: Any,
-    ) -> Any:
-        if self._closed.is_set():
-            raise RuntimeError("WAAPI gateway transport is closed")
-        now = time.monotonic()
-        global_expires_at = self.deadline.cleanup_expires_at if cleanup else self.deadline.expires_at
-        local_expires_at = global_expires_at if timeout is None else now + timeout
-        expires_at = min(global_expires_at, local_expires_at)
-        operation_timeout = max(0.0, expires_at - now)
-        if operation_timeout <= 0:
-            error = self.deadline.timeout_error(
-                phase,
-                operation_timeout=operation_timeout,
-                cleanup_pending=self._thread.is_alive(),
-            )
-            self._last_timeout = error
-            raise error
-        response: queue.Queue[tuple[bool, Any]] = queue.Queue(maxsize=1)
-        request = _TransportRequest(
-            request_id=uuid.uuid4().hex,
-            phase=phase,
-            operation=operation,
-            args=args,
-            kwargs=kwargs,
-            response=response,
-            expires_at=expires_at,
-            cancelled=threading.Event(),
-        )
-        self._requests.put(request)
-        try:
-            ok, payload = response.get(
-                timeout=_blocking_timeout(
-                    max(0.0, expires_at - time.monotonic())
-                )
-            )
-        except queue.Empty as exc:
-            request.cancelled.set()
-            abort_requested = self._abort_pending_client()
-            error = self.deadline.timeout_error(
-                phase,
-                operation_timeout=operation_timeout,
-                cleanup_pending=self._thread.is_alive(),
-                abort_requested=abort_requested,
-            )
-            self._last_timeout = error
-            raise error from exc
-        if ok:
-            return payload
-        raise payload
-
-    def _close_request(self) -> _TransportRequest:
-        return _TransportRequest(
-            request_id=uuid.uuid4().hex,
-            phase="transport.close",
-            operation="close",
-            args=(),
-            kwargs={},
-            response=queue.Queue(maxsize=1),
-            expires_at=self.deadline.cleanup_expires_at,
-            cancelled=threading.Event(),
-        )
-
-    def _abort_pending_client(self) -> bool:
-        """Best-effort, non-blocking cancellation for the packaged waapi-client.
-
-        waapi-client 0.8.x has no public RPC cancellation API. Stopping its
-        private event loop closes the WAMP transport and releases the owner call;
-        no arbitrary injected method is invoked because that could itself block.
-        """
-
-        client = self._client
-        loop = getattr(client, "_loop", None)
-        call_soon_threadsafe = getattr(loop, "call_soon_threadsafe", None)
-        stop = getattr(loop, "stop", None)
-        if not callable(call_soon_threadsafe) or not callable(stop):
-            return False
-        try:
-            call_soon_threadsafe(stop)
-        except BaseException:  # noqa: BLE001 - abort must never mask the timeout
-            return False
-        return True
-
-    @staticmethod
-    def _deliver(request: _TransportRequest, payload: tuple[bool, Any]) -> None:
-        # ``Queue.get(timeout=...)`` is permitted to return an item that was
-        # published after its timeout when the waiting thread was not scheduled
-        # promptly.  Enforce the request's monotonic deadline on the producer
-        # side as well, so an overloaded host cannot turn a late WAAPI result
-        # into an apparent in-budget success.
-        if request.cancelled.is_set() or (
-            request.operation != "close"
-            and time.monotonic() >= request.expires_at
-        ):
-            request.cancelled.set()
-            return
-        try:
-            request.response.put_nowait(payload)
-        except queue.Full:
-            return
-
-    def _run(self) -> None:
-        try:
-            client = self.client_factory(self.url)
-        except BaseException as exc:  # noqa: BLE001 - re-raised on the creating thread
-            if not self._abandoned.is_set():
-                self._ready.put((False, exc))
-            return
-        self._client = client
-        subscriptions: dict[int, Any] = {}
-        next_subscription_token = 1
-        if self._abandoned.is_set():
-            _close_transport_client(client, subscriptions)
-            return
-        self._ready.put((True, None))
-        while True:
-            request = self._requests.get()
-            if request.operation != "close" and (
-                request.cancelled.is_set() or time.monotonic() >= request.expires_at
-            ):
-                continue
-            try:
-                if request.operation == "close":
-                    outcome = _close_transport_client(client, subscriptions)
-                    if not outcome[0]:
-                        outcome = (False, self._protected_failure(outcome[1]))
-                    self._deliver(request, outcome)
-                    return
-                if request.operation == "call":
-                    uri, args = request.args
-                    options = request.kwargs.get("options")
-                    if args is None and options is None:
-                        result = client.call(uri)
-                    elif options is None:
-                        result = client.call(uri, args)
-                    elif args is None:
-                        result = client.call(uri, options=options)
-                    else:
-                        result = client.call(uri, args, options=options)
-                elif request.operation == "subscribe":
-                    uri, callback = request.args
-                    options = request.kwargs.get("options")
-                    result = client.subscribe(uri, callback) if options is None else client.subscribe(uri, callback, options)
-                    if result is not None:
-                        token = next_subscription_token
-                        next_subscription_token += 1
-                        subscriptions[token] = result
-                        result = _TransportSubscription(token)
-                elif request.operation == "unsubscribe":
-                    (subscription,) = request.args
-                    if not isinstance(subscription, _TransportSubscription):
-                        raise TypeError("GatewayTransport.unsubscribe requires an opaque transport subscription")
-                    handler = subscriptions.get(subscription.token)
-                    if handler is None:
-                        result = False
-                    else:
-                        result = _unsubscribe_event_handler(client, handler) is True
-                        if result:
-                            subscriptions.pop(subscription.token, None)
-                else:
-                    method = getattr(client, request.operation)
-                    result = method(*request.args, **dict(request.kwargs))
-                self._deliver(request, (True, result))
-            except BaseException as exc:  # noqa: BLE001 - transferred to the requesting thread
-                self._deliver(request, (False, self._protected_failure(exc)))
-
-
-def _close_transport_client(client: Any, subscriptions: dict[int, Any]) -> tuple[bool, Any]:
-    """Clean one owner-thread client and preserve the first cleanup failure."""
-
-    cleanup_error: BaseException | None = None
-    for token, handler in tuple(subscriptions.items()):
-        try:
-            succeeded = _unsubscribe_event_handler(client, handler) is True
-        except BaseException as exc:  # noqa: BLE001 - transferred to the closing thread
-            if cleanup_error is None:
-                cleanup_error = exc
-        else:
-            if not succeeded and cleanup_error is None:
-                cleanup_error = GatewaySubscriptionCleanupError(
-                    token,
-                    reason="unsubscribe_returned_false",
-                )
-            if succeeded:
-                subscriptions.pop(token, None)
-    try:
-        disconnect = getattr(client, "disconnect", None)
-        result = disconnect() if callable(disconnect) else None
-    except BaseException as exc:  # noqa: BLE001 - transferred to the closing thread
-        if cleanup_error is None:
-            cleanup_error = exc
-        result = None
-    return cleanup_error is None, result if cleanup_error is None else cleanup_error
-
-
-def _unsubscribe_event_handler(client: Any, handler: Any) -> Any:
-    """Unsubscribe one raw handler while executing on the transport owner thread."""
-
-    unsubscribe = getattr(handler, "unsubscribe", None)
-    if callable(unsubscribe):
-        return unsubscribe()
-    client_unsubscribe = getattr(client, "unsubscribe", None)
-    if callable(client_unsubscribe):
-        return client_unsubscribe(handler)
-    raise RuntimeError("WAAPI subscription handler cannot be unsubscribed")
-
 
 class _ExactOptionArgumentParser(argparse.ArgumentParser):
     """Require complete public option names for every nested Gateway command."""
@@ -3830,42 +3212,11 @@ def _execute_gateway_unconstrained(
                 args,
                 env=source_env,
             )
-            while True:
-                version_detection_timeout = connection.deadline.require_remaining(
-                    "version_detection.getInfo"
-                )
-                if math.isinf(version_detection_timeout):
-                    version_detection_timeout = DEFAULT_TIMEOUT
-                try:
-                    live_info = transport.call_with_timeout(
-                        GET_INFO_URI,
-                        timeout=version_detection_timeout,
-                        phase="version_detection.getInfo",
-                    )
-                    break
-                except Exception as exc:
-                    if not (
-                        wait_for_project_transition
-                        and _is_transient_project_transition_lock(exc)
-                    ):
-                        raise
-                    connection.deadline.require_remaining(
-                        "wait for Authoring project transition"
-                    )
-                    time.sleep(PROJECT_TRANSITION_SETTLE_POLL_SECONDS)
-            detected_version = version_key_from_get_info(require_mapping(live_info, "getInfo response"))
+            live_info, detected_version, runtime_is_command_line = detect_live_host(
+                connection, transport, wait_for_project_transition=wait_for_project_transition,
+            )
             runtime_detected_version = detected_version
-            observed_host = live_info.get("isCommandLine")
-            runtime_is_command_line = observed_host if isinstance(observed_host, bool) else None
-            if connection.version_hint and connection.version_hint != detected_version:
-                raise GatewayInputError(
-                    f"Connected Wwise is {detected_version}, but the requested version is {connection.version_hint}"
-                )
-            dispatcher = WwiseDispatcher(client=transport)
-            if live_info.get("isCommandLine") is False:
-                dispatcher.manifest_store = AuthoringUiRuntimeManifestStore(
-                    dispatcher.manifest_store
-                )
+            dispatcher = live_dispatcher(connection, transport, detected_version, runtime_is_command_line)
             command_routing_started = True
             payload = dispatch_command(
                 args,
@@ -4562,104 +3913,6 @@ def bounded_gateway_label(value: Any, maximum_bytes: int) -> str | None:
         return value if len(value.encode("utf-8")) <= maximum_bytes else None
     except UnicodeEncodeError:
         return None
-
-
-def cleanup_failure_evidence(exc: BaseException) -> dict[str, Any]:
-    """Attach cleanup failure evidence without replacing the primary failure."""
-
-    normalized = normalize_gateway_exception(exc)
-    evidence: dict[str, Any] = {
-        "error_code": normalized["error_code"],
-        "message": normalized["message"],
-    }
-    details = normalized.get("details")
-    if isinstance(details, dict):
-        evidence["details"] = details
-    return evidence
-
-
-def normalize_gateway_exception(exc: BaseException) -> dict[str, Any]:
-    """Normalize one gateway exception without trusting its string or metadata hooks."""
-
-    if isinstance(exc, BusinessDeclarationError):
-        return {
-            "error_code": exc.error_code,
-            "message": exc.error_code,
-            "details": {"repair": dict(exc.repair)},
-        }
-    if isinstance(exc, SemanticValidationError):
-        error_code = safe_type_name(exc, "Exception")
-    elif isinstance(exc, TimeoutError):
-        error_code = "TIMEOUT"
-    else:
-        has_error_code, candidate = safe_exception_attribute(exc, "error_code")
-        error_code = (
-            candidate
-            if has_error_code and isinstance(candidate, str) and candidate
-            else None
-        )
-        if error_code is None:
-            error_code = safe_type_name(exc, "Exception")
-    try:
-        return normalize_dispatcher_exception(exc, error_code=error_code)
-    except BaseException:  # noqa: BLE001 - the public CLI must fail closed on hostile exceptions
-        return {
-            "error_code": "ERROR_NORMALIZATION_FAILED",
-            "message": "The underlying error could not be normalized safely",
-        }
-
-
-def attach_cleanup_failure(payload: dict[str, Any], exc: BaseException) -> dict[str, Any]:
-    """Preserve one completed business result and append bounded close evidence."""
-
-    result = dict(payload)
-    current_details = result.get("details")
-    details = current_details.copy() if type(current_details) is dict else {}
-    details["cleanup_failure"] = cleanup_failure_evidence(exc)
-    result["details"] = details
-    return result
-
-
-def _finalize_timeout_cleanup(value: Any) -> None:
-    """Mark copied timeout evidence complete after transport.close succeeds."""
-
-    if isinstance(value, dict):
-        details = value.get("details")
-        if (
-            value.get("error_code") == "TIMEOUT"
-            and isinstance(details, dict)
-            and details.get("provenance") == GATEWAY_DEADLINE_PROVENANCE
-        ):
-            details["cleanup_pending"] = False
-        for item in value.values():
-            _finalize_timeout_cleanup(item)
-    elif isinstance(value, list):
-        for item in value:
-            _finalize_timeout_cleanup(item)
-
-
-def _finalize_subscription_cleanup_after_close(value: Any) -> None:
-    """Record that transport close explicitly cleaned a previously retained token."""
-
-    if isinstance(value, dict):
-        if value.get("cleanup") == SUBSCRIPTION_CLEANUP_FAILED:
-            value["cleanup"] = SUBSCRIPTION_CLEANUP_AFTER_RETRY
-        details = value.get("details")
-        cleanup = (
-            details.get(SUBSCRIPTION_CLEANUP_DETAILS_KEY)
-            if isinstance(details, dict)
-            else None
-        )
-        if (
-            isinstance(cleanup, dict)
-            and cleanup.get("status") == SUBSCRIPTION_CLEANUP_FAILED
-        ):
-            cleanup["status"] = SUBSCRIPTION_CLEANUP_AFTER_RETRY
-        for item in value.values():
-            _finalize_subscription_cleanup_after_close(item)
-    elif isinstance(value, list):
-        for item in value:
-            _finalize_subscription_cleanup_after_close(item)
 
 
 def query_object_required_payload(*, common: Mapping[str, Any] | None = None) -> dict[str, Any]:
@@ -10094,10 +9347,10 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
         changes = parse_config_set_changes(args)
         if args.reset:
             try:
-                external_path = resolve_external_config_path(env, skill_root=SKILL_ROOT)
+                external_path = resolve_external_config_path(env, skill_root=gateway_config.SKILL_ROOT)
             except ValueError as exc:
                 raise GatewayInputError(f"Public WAAPI Skill config path is invalid: {exc}") from exc
-            config = SkillConfig(SKILL_ROOT)
+            config = SkillConfig(gateway_config.SKILL_ROOT)
             resolution = ResolvedSkillConfig(
                 config=config,
                 source="reset_defaults",
@@ -10892,67 +10145,6 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
     raise GatewayInputError(f"unsupported offline command: {args.command}")
 
 
-def load_gateway_config(env: Mapping[str, str]) -> ResolvedSkillConfig:
-    """Resolve the one public external-first config source used by the gateway."""
-
-    try:
-        return load_effective_skill_config(SKILL_ROOT, env=env)
-    except (OSError, RecursionError, ValueError) as exc:
-        raise GatewayInputError(f"Public WAAPI Skill config is invalid: {exc}") from exc
-
-
-def attach_gateway_session_context(
-    payload: Mapping[str, Any],
-    *,
-    args: argparse.Namespace,
-    env: Mapping[str, str],
-) -> dict[str, Any]:
-    """Attach bounded onboarding facts without opening another WAAPI connection."""
-
-    agent_result = payload.get("agent_result")
-    next_command = payload.get("next_command")
-    result = {
-        key: value
-        for key, value in payload.items()
-        if key not in {"agent_result", "next_command"}
-    }
-    result["session_context"] = build_gateway_session_context(
-        args=args,
-        env=env,
-        payload=payload,
-    )
-    if "next_command" in payload:
-        # Keep the exact executable continuation as the final actionable
-        # top-level field.  This makes the packaged absolute launcher path
-        # salient after all evidence and onboarding context.
-        result["next_command"] = next_command
-    if "agent_result" in payload:
-        # Machine-readable callers rely on this projection remaining the final
-        # insertion-ordered field so it can be emitted verbatim and then stop.
-        result["agent_result"] = agent_result
-    return result
-
-
-def build_gateway_session_context(
-    *,
-    args: argparse.Namespace,
-    env: Mapping[str, str],
-    payload: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Read the selected configuration and project the Gateway result."""
-
-    try:
-        config = load_gateway_config(env).config.as_dict()
-    except GatewayInputError:
-        config = None
-    return build_session_context(
-        payload,
-        config=config,
-        catalog_result=args.command in OFFLINE_CATALOG_COMMANDS and payload.get("ok") is True,
-        catalog_override=args.version,
-    )
-
-
 def require_project_modification_policy(
     *,
     env: Mapping[str, str],
@@ -11113,27 +10305,6 @@ def _verify_is_executed_project_transition(
     return mode != PROJECT_GUARD_INVARIANT
 
 
-def _is_transient_project_transition_lock(exc: BaseException) -> bool:
-    """Accept only Wwise's explicit project transition lock reasons."""
-
-    normalized = normalize_gateway_exception(exc)
-    if normalized.get("waapi_error_uri") != "ak.wwise.locked":
-        return False
-    metadata = normalized.get("waapi_error_details")
-    details = metadata.get("details") if isinstance(metadata, Mapping) else None
-    reasons = details.get("reasons") if isinstance(details, Mapping) else None
-    allowed = {
-        "Closing project in progress",
-        "Opening project in progress",
-        "Loading project in progress",
-    }
-    return (
-        isinstance(reasons, list)
-        and bool(reasons)
-        and all(isinstance(reason, str) and reason in allowed for reason in reasons)
-    )
-
-
 def require_transaction_confirmation_policy(
     *,
     store: TransactionStore,
@@ -11164,7 +10335,7 @@ def require_current_preview_authority(
     """Never issue new authority from historical or incomplete Preview evidence."""
 
     decision = PreviewAuthorization.for_artifact(artifact, policy_authorized=policy_authorized)
-    if artifact.get("runtime_guard") != build_runtime_guard(SKILL_ROOT, artifact["request"]["version"]):
+    if artifact.get("runtime_guard") != build_runtime_guard(gateway_config.SKILL_ROOT, artifact["request"]["version"]):
         raise GatewayInputError("Packaged runtime changed. Recreate the Preview.")
     return decision
 
@@ -11327,228 +10498,6 @@ def config_result_payload(
             }
         )
     return payload
-
-
-def resolve_operation_schema_version(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> str | None:
-    """Return only an explicitly configured request version for a schema envelope.
-
-    Catalog browsing retains its historical 2022.1 default, but a mutation
-    request must never acquire a version merely because no version was
-    configured.  A missing value therefore produces a non-ready envelope and
-    leaves the caller to select a supported version explicitly.
-    """
-
-    config = load_gateway_config(env).config
-    version = args.version or config.wwise_version
-    if version is None:
-        return None
-    if version not in SUPPORTED_WWISE_VERSION_KEYS:
-        raise GatewayInputError(
-            f"Unsupported Wwise version {version!r}; supported versions: "
-            f"{', '.join(SUPPORTED_WWISE_VERSION_KEYS)}"
-        )
-    return str(version)
-
-
-def resolve_catalog_versions(args: argparse.Namespace, *, env: Mapping[str, str]) -> tuple[str, ...]:
-    if bool(getattr(args, "all_versions", False)):
-        return tuple(SUPPORTED_WWISE_VERSION_KEYS)
-    config = load_gateway_config(env).config
-    version = args.version or config.wwise_version or "2022.1"
-    if version not in SUPPORTED_WWISE_VERSION_KEYS:
-        raise GatewayInputError(
-            f"Unsupported Wwise version {version!r}; supported versions: {', '.join(SUPPORTED_WWISE_VERSION_KEYS)}"
-        )
-    return (str(version),)
-
-
-def selected_connection_binding(env: Mapping[str, str], *, resolution: ResolvedSkillConfig | None = None) -> dict[str, Any]:
-    resolution = resolution if resolution is not None else load_gateway_config(env)
-    config = resolution.config
-    if config.waapi_port is None or config.wwise_version is None:
-        raise GatewayInputError(
-            "Configure waapi_port and wwise_version with config-set before starting operations."
-        )
-    return {
-        "config_path": str(resolution.external_path),
-        "waapi_host": config.waapi_host,
-        "waapi_port": config.waapi_port,
-        "wwise_version": config.wwise_version,
-    }
-
-
-def require_persisted_connection_binding(
-    args: argparse.Namespace, *, env: Mapping[str, str]
-) -> None:
-    if getattr(args, "draft_id", None) is not None:
-        record = OperationDraftStore(
-            resolve_transaction_state_directory(args, env=env)
-        ).inspect(args.draft_id, task_authority=args.task_authority)
-        if record.intent is None or args.command == "preview-from-draft":
-            record.require_standard_intent()
-        binding = record.connection_binding
-        if binding is None:
-            raise GatewayInputError(
-                "This Draft predates durable connection binding; recreate it using the selected configuration."
-            )
-        if binding.get("configuration") != selected_connection_binding(env):
-            raise GatewayInputError(
-                "Selected connection configuration changed after Draft creation; recreate the Draft."
-            )
-        if getattr(args, "request_change", False):
-            record.require_reviewed_design(
-                args.expected_revision, load_gateway_config(env).config.project_modification_policy
-            )
-        if args.command == "preview-from-draft":
-            record.require_reviewed_change_policy(load_gateway_config(env).config.project_modification_policy)
-    if getattr(args, "transaction_id", None) is not None:
-        artifact = resolve_transaction_store(args, env=env).load_preview(
-            args.transaction_id
-        ).artifact
-        binding = artifact.get("connection_configuration")
-        if binding is None:
-            raise GatewayInputError(
-                "This transaction predates durable connection binding; recreate its Preview using the selected configuration."
-            )
-        if binding != selected_connection_binding(env):
-            raise GatewayInputError(
-                "Selected connection configuration changed after Preview creation; recreate the Preview."
-            )
-
-
-def attest_draft_live_connection(
-    args: argparse.Namespace, *, env: Mapping[str, str],
-    live_info: Mapping[str, Any], project: Mapping[str, Any] | None,
-    configuration: Mapping[str, Any] | None = None,
-) -> Any:
-    if getattr(args, "draft_id", None) is None:
-        return None
-    store = OperationDraftStore(
-        resolve_transaction_state_directory(args, env=env)
-    )
-    record = store.inspect(args.draft_id, task_authority=args.task_authority)
-    live = {
-        "version": dict(require_mapping(live_info.get("version"), "getInfo version")),
-        "project_id": project.get("id") if project is not None else None,
-    }
-    if record.operation in CONSOLE_PROJECT_LOAD_URIS:
-        live["console_runtime"] = {key: live_info.get(key)
-            for key in ("isCommandLine", "sessionId", "processId", "processPath")}
-    return store.attest_connection(
-        args.draft_id, task_authority=args.task_authority,
-        configuration=configuration if configuration is not None else selected_connection_binding(env),
-        live=live,
-    )
-
-
-def resolve_connection(args: argparse.Namespace, *, env: Mapping[str, str]) -> GatewayConnection:
-    config = load_gateway_config(env).config
-    selected_connection_binding(env)
-    host = config.waapi_host or DEFAULT_HOST
-    try:
-        host = SkillConfig(SKILL_ROOT, waapi_host=str(host)).as_dict()["waapi_host"]
-    except ValueError as exc:
-        raise GatewayInputError(str(exc)) from exc
-    raw_port: int | str | None = config.waapi_port
-    if raw_port is None:
-        raise GatewayInputError(
-            "WAAPI port is required in the selected config; "
-            "use config-show/config-set to inspect or change saved values"
-        )
-    try:
-        port = int(raw_port)
-    except (TypeError, ValueError) as exc:
-        raise GatewayInputError(f"WAAPI port must be an integer, got {raw_port!r}") from exc
-    if not 1 <= port <= 65535:
-        raise GatewayInputError(f"WAAPI port must be between 1 and 65535, got {port}")
-    version_hint = config.wwise_version
-    if version_hint is not None and version_hint not in SUPPORTED_WWISE_VERSION_KEYS:
-        raise GatewayInputError(
-            f"Unsupported Wwise version {version_hint!r}; supported versions: "
-            f"{', '.join(SUPPORTED_WWISE_VERSION_KEYS)}"
-        )
-    evidence_text = args.evidence_dir or env.get(ENV_EVIDENCE_DIR)
-    evidence_dir = (
-        resolve_external_runtime_directory(
-            evidence_text,
-            label="--evidence-dir" if args.evidence_dir else f"${ENV_EVIDENCE_DIR}",
-        )
-        if evidence_text
-        else None
-    )
-    no_topic_timeout = bool(
-        args.command == "wait-topic" and getattr(args, "no_timeout", False)
-    )
-    continuous_topic_timeout = bool(
-        args.command == "stream-topic" and args.timeout is None
-    )
-    raw_timeout = (
-        math.inf
-        if no_topic_timeout or continuous_topic_timeout
-        else (
-            args.timeout
-            if args.timeout is not None
-            else (
-                DEFAULT_TRANSACTION_TIMEOUT
-                if args.command
-                in {
-                    "preview-from-draft",
-                    "execute",
-                    "verify",
-                }
-                or (
-                    args.command == "typed-zero-call"
-                    and bool(getattr(args, "typed_zero_requires_preview", False))
-                )
-                or (
-                    args.command == "typed-call"
-                    and bool(getattr(args, "typed_requires_preview", False))
-                )
-                or args.command == "typed-operation"
-                else float(args.typed_zero_read_timeout)
-                if (
-                    args.command == "typed-zero-call"
-                    and getattr(args, "typed_zero_read_timeout", None) is not None
-                )
-                else float(args.typed_read_timeout)
-                if (
-                    args.command == "typed-call"
-                    and getattr(args, "typed_read_timeout", None) is not None
-                )
-                else DEFAULT_METADATA_DISCOVERY_TIMEOUT
-                if (
-                    args.command == "metadata"
-                    and args.operation == "discover"
-                )
-                or args.command in DRAFT_METADATA_DISCOVERY_COMMANDS
-                else DEFAULT_TIMEOUT
-            )
-        )
-    )
-    if (
-        raw_timeout <= 0
-        or (
-            not math.isfinite(raw_timeout)
-            and not (
-                (no_topic_timeout or continuous_topic_timeout)
-                and raw_timeout == math.inf
-            )
-        )
-    ):
-        raise GatewayInputError("timeout must be finite and greater than zero")
-    timeout = float(raw_timeout)
-    return GatewayConnection(
-        host=host,
-        port=port,
-        version_hint=str(version_hint) if version_hint else None,
-        evidence_dir=evidence_dir,
-        timeout=timeout,
-        deadline=GatewayDeadline.start(timeout),
-    )
 
 
 def resolve_profiler_voice_path(
@@ -17375,7 +16324,7 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
         read_call=transaction_read_call(dispatcher, connection=connection, version=detected_version), project_guard=guard,
         copy_proof_context={**context, "proof_decision": parent.composition.get("source_copy_proof_decision"),
             "request_digest": materialized.request_digest},
-        skill_root=SKILL_ROOT, ttl_seconds=DEFAULT_PREVIEW_TTL_SECONDS).as_dict()['prepared_operation']
+        skill_root=gateway_config.SKILL_ROOT, ttl_seconds=DEFAULT_PREVIEW_TTL_SECONDS).as_dict()['prepared_operation']
     require(observed['pre_state'].get(KEY, {}).get('status') == 'baseline_save_pending'
         and canonical_sha256(observed) == parent.check['prepared_digest'], 'Checked dirty baseline state changed; check the parent Draft again')
     if args.decline_save:
@@ -17761,7 +16710,7 @@ def dispatch_operation_draft_check(
         history_resolver=gateway_history_resolver(TransactionStore(state_dir), project_guard),
         copy_proof_context=source_copy_preview_context(request=canonical_request.as_dict(), configuration=configuration,
             project_guard=project_guard, state_dir=state_dir, draft=materialized.record, request_digest=materialized.request_digest),
-        skill_root=SKILL_ROOT,
+        skill_root=gateway_config.SKILL_ROOT,
         ttl_seconds=DEFAULT_PREVIEW_TTL_SECONDS,
     ).as_dict()
     if business_operation in soundengine_control_business_operations():
@@ -21764,7 +20713,7 @@ def create_transaction_preview(
         history_resolver=gateway_history_resolver(store, project_guard),
         copy_proof_context=source_copy_preview_context(request=canonical_request, configuration=configuration,
             project_guard=project_guard, state_dir=state_dir, draft=preview_draft, request_digest=request_digest),
-        skill_root=SKILL_ROOT,
+        skill_root=gateway_config.SKILL_ROOT,
         ttl_seconds=args.ttl,
     ).as_dict()
     if canonical_request.get("arguments", {}).get("api") in soundengine_control_business_operations():
@@ -22358,7 +21307,7 @@ def _dispatch_transaction_command_with_execution_lease(
             guard_validation = validate_transaction_guards(
                 artifact,
                 current_project_guard=current_guard,
-                skill_root=SKILL_ROOT,
+                skill_root=gateway_config.SKILL_ROOT,
             )
         except TransactionGuardError as exc:
             repreview = store.require_repreview(
@@ -23458,7 +22407,7 @@ def _dispatch_transaction_command_with_execution_lease(
                     endpoint=common["endpoint"],
                     version=detected_version,
                     live_info=live_info,
-                    skill_root=SKILL_ROOT,
+                    skill_root=gateway_config.SKILL_ROOT,
                 )
             else:
                 project, project_call = current_project(
@@ -23480,7 +22429,7 @@ def _dispatch_transaction_command_with_execution_lease(
                 guard_validation = validate_transaction_guards(
                     artifact,
                     current_project_guard=current_guard,
-                    skill_root=SKILL_ROOT,
+                    skill_root=gateway_config.SKILL_ROOT,
                     check_expiry=False,
                     project_phase=PROJECT_GUARD_PHASE_POST_VERIFICATION,
                 )
@@ -26360,43 +25309,6 @@ def _structured_contains_object_not_found(value: Any) -> bool:
     return isinstance(message, str) and "object not found" in message.casefold()
 
 
-def _stabilize_waapi_client_shutdown(client: Any) -> Any:
-    """Suppress only waapi-client's duplicate completion during disconnect."""
-
-    decoupler = getattr(client, "_decoupler", None)
-    original = getattr(decoupler, "unblock_caller", None)
-    marker = "_waapi_skill_shutdown_stabilized"
-    if not callable(original) or bool(getattr(decoupler, marker, False)):
-        return client
-
-    def safe_unblock_caller() -> Any:
-        future = getattr(decoupler, "_future", None)
-        done = getattr(future, "done", None)
-        if callable(done) and done():
-            return None
-        try:
-            return original()
-        except InvalidStateError:
-            current = getattr(decoupler, "_future", None)
-            current_done = getattr(current, "done", None)
-            if current is future and callable(current_done) and current_done():
-                return None
-            raise
-
-    setattr(decoupler, "unblock_caller", safe_unblock_caller)
-    setattr(decoupler, marker, True)
-    return client
-
-
-def default_client_factory(url: str) -> Any:
-    from waapi import WaapiClient  # type: ignore[import-not-found]  # noqa: PLC0415
-
-    # Structured dispatcher errors are more reliable than waapi-client's default
-    # behavior of logging failures to stderr and returning ``None`` as success data.
-    client = WaapiClient(url=url, allow_exception=True)
-    return _stabilize_waapi_client_shutdown(client)
-
-
 def selected_ui_boundary(result: Mapping[str, Any], *, live_info: Mapping[str, Any]) -> bool:
     if result.get("error_code") == "API_NOT_FOUND":
         return True
@@ -27503,41 +26415,6 @@ def require_status_info(
     return info
 
 
-def resolve_transaction_store(args: argparse.Namespace, *, env: Mapping[str, str]) -> TransactionStore:
-    return TransactionStore(resolve_transaction_state_directory(args, env=env))
-
-
-def resolve_transaction_state_directory(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> Path:
-    if args.state_dir is not None:
-        configured = args.state_dir
-        label = "--state-dir"
-    elif STATE_DIRECTORY_ENV in env:
-        configured = env[STATE_DIRECTORY_ENV]
-        label = f"${STATE_DIRECTORY_ENV}"
-    else:
-        xdg_state_home = env.get("XDG_STATE_HOME")
-        home = env.get("HOME")
-        if xdg_state_home:
-            configured = str(Path(xdg_state_home) / "waapi-skill")
-            label = "$XDG_STATE_HOME/waapi-skill"
-        elif home:
-            configured = str(Path(home) / ".local" / "state" / "waapi-skill")
-            label = "$HOME/.local/state/waapi-skill"
-        else:
-            raise GatewayInputError(
-                "Transaction state directory could not be resolved because neither "
-                f"${STATE_DIRECTORY_ENV}, $XDG_STATE_HOME, nor $HOME is available."
-            )
-    return resolve_external_runtime_directory(
-        str(configured),
-        label=label,
-    )
-
-
 def prepare_read_only_metadata_cache_state_directory(
     args: argparse.Namespace,
     *,
@@ -27571,60 +26448,6 @@ def prepare_read_only_metadata_cache_state_directory(
     ):
         return None
     return state_dir
-
-
-def resolve_external_runtime_directory(value: str, *, label: str) -> Path:
-    """Resolve one explicit runtime directory without ambient-home expansion."""
-
-    if not isinstance(value, str) or not value.strip():
-        raise GatewayInputError(f"{label} must be a non-empty absolute path")
-    path = Path(value)
-    if not path.is_absolute():
-        raise GatewayInputError(f"{label} must be an absolute path")
-    resolved = path.resolve(strict=False)
-    skill_root = SKILL_ROOT.resolve(strict=False)
-    try:
-        resolved.relative_to(skill_root)
-    except ValueError:
-        return resolved
-    raise GatewayInputError(f"{label} must be outside the Skill checkout: {resolved}")
-
-
-def require_runtime_directory_outside_project(
-    runtime_dir: Path,
-    *,
-    project: Mapping[str, Any],
-) -> None:
-    """Reject runtime state inside the live project across native/Wine paths."""
-
-    project_value: str | None = None
-    for key in ("filePath", "projectPath", "path"):
-        value = project.get(key)
-        if isinstance(value, str) and value:
-            project_value = value
-            break
-    if project_value is None:
-        raise GatewayInputError(
-            "The live project does not expose an absolute filesystem path; "
-            "transaction state containment cannot be proven."
-        )
-    try:
-        localized_project = localize_waapi_host_path(project_value)
-    except HostPathError as exc:
-        raise GatewayInputError(
-            "The live project filesystem path cannot be localized safely: "
-            f"{project_value}: {exc}"
-        ) from exc
-    project_root = Path(localized_project).resolve(strict=False).parent
-    resolved_runtime = runtime_dir.resolve(strict=False)
-    try:
-        resolved_runtime.relative_to(project_root)
-    except ValueError:
-        return
-    raise GatewayInputError(
-        "Transaction state directory must be outside the live Wwise project: "
-        f"{resolved_runtime}"
-    )
 
 
 def transaction_next_command(
@@ -33372,7 +32195,7 @@ def transaction_verification_summary(
     if isinstance(plan.get("source_copy_saved_proof"), Mapping):
         summary["source_copy_saved_proof"] = dict(plan["source_copy_saved_proof"])
     if isinstance(plan.get("reference_observation"), Mapping):
-        from wwise_waapi.operation_registry import _stored_reference_clear_observation
+        from wwise_waapi.operation_field_values import _stored_reference_clear_observation
         if plan["reference_observation"] == _stored_reference_clear_observation(plan.get("field")):
             summary["reference_observation"] = {key: plan["reference_observation"][key]
                 for key in ("contract", "value_source", "outcome")}
@@ -34698,12 +33521,6 @@ def normalize_reflection_inventory_result(
             "extra_sample": extra[:20],
         },
     }
-
-
-def require_mapping(value: Any, label: str) -> Mapping[str, Any]:
-    if not isinstance(value, Mapping):
-        raise GatewayInputError(f"{label} must be a JSON object")
-    return value
 
 
 def main(argv: Sequence[str] | None = None) -> int:

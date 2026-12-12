@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from wwise_waapi.gateway_connection import detect_live_host, live_dispatcher
 from wwise_waapi.transactions import TransactionStore, resolve_state_directory
 
 
@@ -95,26 +95,10 @@ def bind_canonical_preview_fixture(gateway: Any) -> Callable[..., tuple[int, dic
                 factory,
                 deadline=connection.deadline,
             )
-            timeout = connection.deadline.require_remaining("version_detection.getInfo")
-            if math.isinf(timeout):
-                timeout = gateway.DEFAULT_TIMEOUT
-            live_info = transport.call_with_timeout(
-                gateway.GET_INFO_URI,
-                timeout=timeout,
-                phase="version_detection.getInfo",
+            live_info, detected_version, is_command_line = detect_live_host(
+                connection, transport, wait_for_project_transition=False,
             )
-            detected_version = gateway.version_key_from_get_info(
-                gateway.require_mapping(live_info, "getInfo response")
-            )
-            if connection.version_hint and connection.version_hint != detected_version:
-                raise gateway.GatewayInputError(
-                    f"Connected Wwise is {detected_version}, but the requested version is {connection.version_hint}"
-                )
-            dispatcher = gateway.WwiseDispatcher(client=transport)
-            if live_info.get("isCommandLine") is False:
-                dispatcher.manifest_store = gateway.AuthoringUiRuntimeManifestStore(
-                    dispatcher.manifest_store
-                )
+            dispatcher = live_dispatcher(connection, transport, detected_version, is_command_line)
             common = {
                 "contract": gateway.GATEWAY_RESULT_CONTRACT,
                 "command": namespace.command,

@@ -19,6 +19,7 @@ import pytest  # pyright: ignore[reportMissingImports]
 from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
+from wwise_waapi import gateway_config, gateway_connection
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -7897,7 +7898,7 @@ def test_generate_soundbank_verify_rejects_runtime_drift_without_project_probe(
         changed_runtime.read_text(encoding="utf-8") + "\n# runtime drift\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(waapi_gateway, "SKILL_ROOT", copied_skill)
+    monkeypatch.setattr(gateway_config, "SKILL_ROOT", copied_skill)
     verify_client = FakeClient({"ak.wwise.core.getInfo": [live_info()]})
 
     verify_exit, payload = execute(
@@ -8153,7 +8154,7 @@ def test_project_transition_verify_waits_through_transient_authoring_lock(
         version=version,
     )
     assert execute_exit == 0, execute_payload
-    monkeypatch.setattr(waapi_gateway.time, "sleep", lambda _seconds: None)
+    monkeypatch.setattr(gateway_connection.time, "sleep", lambda _seconds: None)
     locked = WaapiRequestFailed(
         "ak.wwise.locked",
         {
