@@ -27,7 +27,7 @@ from tests.destructive.support.sandbox_fixture import (  # pyright: ignore[repor
     prepare_sample_project_sandbox,
     shutdown_sandboxed_wwise,
 )
-from tests.support.active_gate_failures import fail_if_active_runtime_failure  # pyright: ignore[reportMissingImports]
+from tests.support.active_gate_failures import fail_if_active_runtime_failure, skip_or_fail_strict_real
 from tests.support.runtime_evidence_paths import (  # pyright: ignore[reportMissingImports]
     localize_runtime_evidence_path,
 )
@@ -35,13 +35,15 @@ from wwise_waapi.subscriptions import SubscriptionManager, SubscriptionTimeout  
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
+VERSION = "2022.1"
 PLAN_PATH = (
     REPO_ROOT
-    / "skills"
-    / "waapi-skill"
+    / "tests"
+    / "destructive"
+    / "support"
     / "resources"
     / "capabilities"
-    / "2022.1"
+    / VERSION
     / "task-6-object-topic-live-plan.json"
 )
 EVIDENCE_ROOT = REPO_ROOT / ".waapi-skill-state" / "evidence" / "wwise-waapi-live-sandbox-coverage"
@@ -49,8 +51,12 @@ EVIDENCE_ROOT = REPO_ROOT / ".waapi-skill-state" / "evidence" / "wwise-waapi-liv
 
 @pytest.mark.live
 def test_live_object_reads_and_deterministic_topics_against_sandbox() -> None:
+    """Task 6 records five reads and Topic deferrals. Task 91 owns active object events."""
     env = dict(os.environ)
+    if env.get("WWISE_VERSION") != VERSION:
+        skip_or_fail_strict_real(f"WWISE_VERSION={VERSION} is required for the Task 6 diagnostic")
     plan = _plan()
+    assert plan["metadata"]["version"] == VERSION
     sandbox = None
     lifecycle = None
     client = None
@@ -367,7 +373,10 @@ def _write_blocker_evidence(exc: BaseException) -> None:
         "test": "tests/live/test_object_topics_sandbox.py::test_live_object_reads_and_deterministic_topics_against_sandbox",
         "error_type": type(exc).__name__,
         "error": _redact_local_paths(str(exc)),
-        "command": "WWISE_LIVE=1 WWISE_SAMPLE_PROJECT_PATH=$WWISE_SAMPLE_PROJECT_PATH python -m pytest tests/live/test_object_topics_sandbox.py -q",
+        "command": (
+            f"ci/test.sh --version {VERSION} --mode live -- "
+            "tests/live/test_object_topics_sandbox.py::test_live_object_reads_and_deterministic_topics_against_sandbox -q"
+        ),
         "sandbox_required": True,
         "source_project_mutation_allowed": False,
         "recorded_at_unix": int(time.time()),

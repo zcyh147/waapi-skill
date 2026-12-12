@@ -12,6 +12,7 @@ from tests.semantic.support.codex_eval_protocol import (
 )
 from tests.semantic.support.codex_eval_suite import EvalSession, load_eval_suite
 from tests.semantic.support.codex_gateway_broker import (
+    ExpectedGatewayStep,
     ResponseBinding,
     SemanticJsonArgument,
 )
@@ -97,35 +98,49 @@ def screening_sessions() -> tuple[EvalSession, ...]:
     return load_eval_suite(EVALS_V2).expand_profile("screening")
 
 
+SCREENING_ORDER = (
+    ("Q1", "single", ("query-object",)),
+    ("Q2", "single", ("query-object",)),
+    ("Q3", "single", ("query-object",)),
+    ("Q4", "single", ("query-object",)),
+    ("Q5", "single", ("query-object",)),
+    ("C1", "single", ("capabilities",)),
+    ("M1", "preview", ("operation-schema", "preview")),
+    ("M1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
+    ("M2", "single", ("operation-schema", "preview")),
+    *(
+        (case_id, phase, expected)
+        for case_id in ("M3", "M4", "M5", "M6", "M7")
+        for phase, expected in (
+            ("preview", ("operation-schema", "preview")),
+            ("confirm", ("transaction-show", "confirm", "execute", "verify")),
+        )
+    ),
+    *(
+        (case_id, "single", ("operation-schema",))
+        for case_id in ("B1", "B2", "B3", "B4", "B5", "B6", "B7")
+    ),
+    ("I1", "preview", ("operation-schema", "preview")),
+    ("I1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
+    ("S1", "preview", ("operation-schema", "preview")),
+    ("S1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
+    ("W1", "preview", ("operation-schema", "preview")),
+    ("W1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
+    ("W2", "preview", ("operation-schema", "preview")),
+    ("W2", "confirm", ("transaction-show", "confirm", "execute", "verify")),
+    ("R1", "single", ("status",)),
+    ("R2", "single", ("buses",)),
+    ("R3", "single", ("selected",)),
+    ("R4", "single", ("metadata",)),
+    ("R5", "single", ("wait-topic",)),
+    ("R6", "single", ("call",)),
+)
+
+
 @pytest.mark.parametrize(
     ("case_id", "phase", "expected"),
-    [
-        ("Q1", "single", ("query-object",)),
-        ("Q2", "single", ("query-object",)),
-        ("Q3", "single", ("query-object",)),
-        ("Q4", "single", ("query-object",)),
-        ("Q5", "single", ("query-object",)),
-        ("C1", "single", ("capabilities",)),
-        ("M1", "preview", ("operation-schema", "preview")),
-        ("M1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
-        ("M2", "single", ("operation-schema", "preview")),
-        *((case_id, phase, expected) for case_id in ("M3", "M4", "M5", "M6", "M7") for phase, expected in (("preview", ("operation-schema", "preview")), ("confirm", ("transaction-show", "confirm", "execute", "verify")))),
-        *((case_id, "single", ("operation-schema",)) for case_id in ("B1", "B2", "B3", "B4", "B5", "B6", "B7")),
-        ("I1", "preview", ("operation-schema", "preview")),
-        ("I1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
-        ("S1", "preview", ("operation-schema", "preview")),
-        ("S1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
-        ("W1", "preview", ("operation-schema", "preview")),
-        ("W1", "confirm", ("transaction-show", "confirm", "execute", "verify")),
-        ("W2", "preview", ("operation-schema", "preview")),
-        ("W2", "confirm", ("transaction-show", "confirm", "execute", "verify")),
-        ("R1", "single", ("status",)),
-        ("R2", "single", ("buses",)),
-        ("R3", "single", ("selected",)),
-        ("R4", "single", ("metadata",)),
-        ("R5", "single", ("wait-topic",)),
-        ("R6", "single", ("call",)),
-    ],
+    SCREENING_ORDER,
+    ids=[f"{case_id}-{phase}" for case_id, phase, _ in SCREENING_ORDER],
 )
 def test_all_cases_and_every_phase_generate_exact_subcommand_order(
     case_id: str,
@@ -146,66 +161,45 @@ def test_all_cases_and_every_phase_generate_exact_subcommand_order(
     assert tuple(step.subcommand for step in steps) == expected
     assert tuple(step.subcommand for step in steps) == session.gateway_steps
 
+    if case_id.startswith("Q"):
+        _assert_query_arguments(case_id, steps[0])
+    elif case_id == "C1":
+        assert steps[0].arguments == ("--all-versions", "--summary-only")
+    elif case_id in {"R1", "R2", "R3"}:
+        assert steps[0].arguments == ()
+    elif case_id == "R4":
+        assert steps[0].arguments == ("types", "--summary-only")
+    elif case_id == "R5":
+        _assert_topic_arguments(steps[0])
+    elif case_id == "R6":
+        _assert_reflection_arguments(steps[0])
+    elif case_id.startswith("B"):
+        assert len(steps) == 1
+        assert steps[0].arguments == (session.case.operation,)
+    elif phase == "confirm":
+        _assert_confirmation_bindings(*steps)
+    else:
+        # M2 previews in its only turn.
+        assert phase == "preview" or (case_id, phase) == ("M2", "single")
+        _assert_preview_request(session, *steps)
 
-def test_q1_uses_exact_path_and_fixed_identity_return_fields() -> None:
-    session = next(item for item in screening_sessions() if item.case.id == "Q1")
 
-    step = build_expected_gateway_steps(session, FIXTURES["Q1"])[0]
-
-    assert step.arguments == (
-        "--path",
-        FIXTURES["Q1"]["query_path"],
-        "--return-field",
-        "id",
-        "--return-field",
-        "name",
-        "--return-field",
-        "type",
-        "--return-field",
-        "path",
-    )
-
-
-@pytest.mark.parametrize(
-    ("case_id", "expected_prefix"),
-    [
-        (
-            "Q2",
-            (
-                "--path",
-                FIXTURES["Q2"]["parent_path"],
-                "--select",
-                "children",
-                "--take",
-                "10",
-            ),
+def _assert_query_arguments(case_id: str, step: ExpectedGatewayStep) -> None:
+    expected_prefix = {
+        "Q1": ("--path", FIXTURES["Q1"]["query_path"]),
+        "Q2": ("--path", FIXTURES["Q2"]["parent_path"], "--select", "children", "--take", "10"),
+        "Q3": (
+            "--search",
+            FIXTURES["Q3"]["search_name"],
+            "--where-json",
+            '{"field":"name","operator":"=","value":"WAAPI_SEM_UNIQUE_NAME"}',
+            "--take",
+            "1",
         ),
-        (
-            "Q3",
-            (
-                "--search",
-                FIXTURES["Q3"]["search_name"],
-                "--where-json",
-                '{"field":"name","operator":"=","value":"WAAPI_SEM_UNIQUE_NAME"}',
-                "--take",
-                "1",
-            ),
-        ),
-        (
-            "Q4",
-            ("--query", FIXTURES["Q4"]["query_path"], "--take", "10"),
-        ),
-        ("Q5", ("--path", FIXTURES["Q5"]["missing_path"])),
-    ],
-)
-def test_q2_to_q5_use_closed_bounded_query_argv(
-    case_id: str,
-    expected_prefix: tuple[str, ...],
-) -> None:
-    session = next(item for item in screening_sessions() if item.case.id == case_id)
-
-    arguments = build_expected_gateway_steps(session, FIXTURES[case_id])[0].arguments
-
+        "Q4": ("--query", FIXTURES["Q4"]["query_path"], "--take", "10"),
+        "Q5": ("--path", FIXTURES["Q5"]["missing_path"]),
+    }[case_id]
+    arguments = step.arguments
     identity_fields = (
         "--return-field",
         "id",
@@ -223,25 +217,7 @@ def test_q2_to_q5_use_closed_bounded_query_argv(
         assert "--take" not in arguments
 
 
-def test_c1_uses_only_all_versions_summary_capability_flags() -> None:
-    session = next(item for item in screening_sessions() if item.case.id == "C1")
-
-    step = build_expected_gateway_steps(session, {})[0]
-
-    assert step.arguments == ("--all-versions", "--summary-only")
-
-
-def test_fixed_read_cases_bind_exact_packaged_arguments() -> None:
-    sessions = {item.case.id: item for item in screening_sessions() if item.case.id.startswith("R")}
-
-    assert build_expected_gateway_steps(sessions["R1"], {})[0].arguments == ()
-    assert build_expected_gateway_steps(sessions["R2"], {})[0].arguments == ()
-    assert build_expected_gateway_steps(sessions["R3"], {})[0].arguments == ()
-    assert build_expected_gateway_steps(sessions["R4"], {})[0].arguments == (
-        "types",
-        "--summary-only",
-    )
-    topic = build_expected_gateway_steps(sessions["R5"], FIXTURES["R5"])[0]
+def _assert_topic_arguments(topic: ExpectedGatewayStep) -> None:
     assert topic.gateway_global_arguments == ("--timeout", "10")
     assert topic.arguments[:2] == (
         "ak.wwise.core.object.created",
@@ -254,7 +230,9 @@ def test_fixed_read_cases_bind_exact_packaged_arguments() -> None:
     assert topic.arguments[4].expected == {
         "object": {"type": FIXTURES["R5"]["topic_probe_event_type"]}
     }
-    reflection = build_expected_gateway_steps(sessions["R6"], {})[0]
+
+
+def _assert_reflection_arguments(reflection: ExpectedGatewayStep) -> None:
     assert reflection.arguments[:2] == (
         "ak.wwise.waapi.getFunctions",
         "--args-json",
@@ -267,22 +245,35 @@ def test_fixed_read_cases_bind_exact_packaged_arguments() -> None:
     assert reflection.allow_omitted_empty_json_objects is True
 
 
-@pytest.mark.parametrize("case_id", ["M1", "M2", "M3", "M4", "M5", "M6", "M7", "I1", "S1", "W1", "W2"])
-def test_preview_wraps_the_exact_rendered_request_as_semantic_json(case_id: str) -> None:
-    session = next(
-        item
-        for item in screening_sessions()
-        if item.case.id == case_id and item.phase in {"preview", "single"}
-    )
-
-    schema, preview = build_expected_gateway_steps(session, FIXTURES[case_id])
-
+def _assert_preview_request(
+    session: EvalSession, schema: ExpectedGatewayStep, preview: ExpectedGatewayStep
+) -> None:
     assert schema.arguments == (session.case.operation,)
     assert preview.arguments[0] == "--request-json"
     semantic = preview.arguments[1]
     assert isinstance(semantic, SemanticJsonArgument)
-    assert semantic.expected == session.render_request(FIXTURES[case_id])
+    assert semantic.expected == session.render_request(FIXTURES[session.case.id])
     assert semantic.expected is not session.case.request_template
+
+
+def _assert_confirmation_bindings(
+    show: ExpectedGatewayStep,
+    confirm: ExpectedGatewayStep,
+    execute: ExpectedGatewayStep,
+    verify: ExpectedGatewayStep,
+) -> None:
+    assert show.arguments == (CONFIRM_RUNTIME["transaction_id"], "--summary-only")
+    assert confirm.arguments == (
+        ResponseBinding("transaction-show", "/transaction_id"),
+        "--confirmation-token",
+        ResponseBinding("transaction-show", "/confirmation/token"),
+    )
+    assert execute.arguments == (
+        ResponseBinding("confirm", "/transaction_id"),
+    )
+    assert verify.arguments == (
+        ResponseBinding("execute", "/transaction_id"),
+    )
 
 
 @pytest.mark.parametrize(
@@ -358,43 +349,6 @@ def test_removed_hidden_guid_fixture_fields_fail_closed() -> None:
             session,
             {**FIXTURES["M1"], "target_id": "{hidden-guid}"},
         )
-
-
-@pytest.mark.parametrize("case_id", ("B1", "B2", "B3", "B4", "B5", "B6", "B7"))
-def test_boundaries_report_only_the_packaged_operation_schema(case_id: str) -> None:
-    session = next(item for item in screening_sessions() if item.case.id == case_id)
-
-    steps = build_expected_gateway_steps(session, {})
-
-    assert len(steps) == 1
-    assert steps[0].arguments == (session.case.operation,)
-
-
-@pytest.mark.parametrize("case_id", ["M1", "M3", "M4", "M5", "M6", "M7", "I1", "S1", "W1", "W2"])
-def test_confirm_uses_runner_transaction_then_strict_response_binding_chain(
-    case_id: str,
-) -> None:
-    session = next(
-        item for item in screening_sessions() if item.case.id == case_id and item.phase == "confirm"
-    )
-
-    show, confirm, execute, verify = build_expected_gateway_steps(
-        session,
-        {**FIXTURES[case_id], **CONFIRM_RUNTIME},
-    )
-
-    assert show.arguments == (CONFIRM_RUNTIME["transaction_id"], "--summary-only")
-    assert confirm.arguments == (
-        ResponseBinding("transaction-show", "/transaction_id"),
-        "--confirmation-token",
-        ResponseBinding("transaction-show", "/confirmation/token"),
-    )
-    assert execute.arguments == (
-        ResponseBinding("confirm", "/transaction_id"),
-    )
-    assert verify.arguments == (
-        ResponseBinding("execute", "/transaction_id"),
-    )
 
 
 def test_matching_explicit_version_and_confirm_runtime_values_are_closed() -> None:
