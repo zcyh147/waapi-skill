@@ -14,7 +14,7 @@ from typing import Any, Mapping, Sequence
 import pytest
 from tests.support.canonical_preview import bind_canonical_preview_fixture
 
-from wwise_waapi import gateway_transaction_preview
+from wwise_waapi import gateway_transaction_preview, gateway_transaction_review
 from wwise_waapi.operation_composer import typed_action_cli_arguments
 
 from wwise_waapi.operation_drafts import (  # pyright: ignore[reportMissingImports]
@@ -1179,6 +1179,15 @@ def test_crash_after_transaction_authorization_resumes_without_new_event(
         "commit_seal",
         original_commit,
     )
+    with monkeypatch.context() as limited:
+        limited.setattr(gateway_transaction_review, "TRANSACTION_SHOW_SUMMARY_FIXED_BUDGET_BYTES", 32)
+        code, blocked, _ = seal_checked_draft(tmp_path, draft_id, authority)
+    assert code == 2 and blocked["error_code"] == "SUMMARY_BUDGET_EXCEEDED", blocked
+    record = transaction_store.load(transaction_id)
+    assert blocked["details"]["transaction_id"] == transaction_id
+    assert blocked["details"]["state"] == record.state.value
+    assert blocked["details"]["artifact_hash"] == record.artifact_hash
+    assert "next_command" not in blocked
     retry_code, retry, retry_client = seal_checked_draft(
         tmp_path,
         draft_id,

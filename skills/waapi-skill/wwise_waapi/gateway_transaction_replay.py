@@ -7,12 +7,8 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from .canonical import canonical_sha256
-from .gateway_errors import require_mapping
-from .gateway_response import dispatch_call_summary
-from .gateway_transaction_evidence import transaction_agent_result, transaction_cleanup_payload
 from .gateway_transaction_policy import require_current_preview_authority
-from .gateway_transaction_preview_authority import advance_preview, preview_continuation
-from .gateway_transaction_review import transaction_show_summary
+from .gateway_transaction_preview_authority import advance_preview, preview_receipt
 from .operation_drafts import OperationDraftSealReplayMismatch
 from .transactions import TransactionState, TransactionStore
 
@@ -111,40 +107,11 @@ def _resume_reserved_transaction_preview(
                 "actual_state": record.state.value,
             },
         )
-    authorization, next_command = preview_continuation(
-        transaction_id, desired_state=desired_state, decision=decision,
-        policy=policy, continuation_state_dir=continuation_state_dir,
+    return preview_receipt(
+        store=store, record=record, artifact=artifact, decision=decision,
+        policy=policy, apply=apply, continuation_state_dir=continuation_state_dir,
+        common=common, project_call=project_call,
     )
-    cleanup = transaction_cleanup_payload(prepared, phase="preview")
-    events = store.read_events(transaction_id)
-    review = transaction_show_summary(artifact, events, state_dir=store.state_dir)
-    agent_result = transaction_agent_result(
-        request=require_mapping(artifact.get("request"), "transaction request"),
-        transaction_id=transaction_id,
-        artifact_hash=snapshot.preview.artifact_hash,
-        state=record.state.value,
-        executed=False,
-        authorization=authorization,
-        cleanup=cleanup,
-        next_command=next_command,
-    )
-    return {
-        "ok": True,
-        "status": record.state.value,
-        **common,
-        "transaction_id": transaction_id,
-        "state": record.state.value,
-        "artifact_hash": snapshot.preview.artifact_hash,
-        **review,
-        "project_call": dispatch_call_summary(project_call),
-        "executed": False,
-        "verified": False,
-        "change_requested": apply,
-        "authorization": authorization,
-        "cleanup": cleanup,
-        "next_command": next_command,
-        "agent_result": agent_result,
-    }
 
 
 def _validate_draft_transaction_snapshot(
