@@ -9,6 +9,21 @@ from .canonical import canonical_json_bytes
 from .operation_contracts import OperationContractError
 
 
+REPLAY_GUARD_OPERATIONS = frozenset(
+    {
+        "lua.executeCliFile",
+        "lua.executeCoreFile",
+        "lua.executeCoreInline",
+        "debug.setAsserts",
+        "debug.setAutomationMode",
+        "debug.restartWaapiServers",
+        "debug.testAssert",
+        "debug.testCrash",
+        "ui.captureScreen",
+    }
+)
+
+
 def guard(operation, prepared, *, parse_request, prepare, assertions) -> None:
     request_payload = prepared.get("request")
     dispatch_payload = prepared.get("dispatch")

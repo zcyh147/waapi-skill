@@ -1,15 +1,8 @@
-"""Closed JSON operations backed by semantic builders and live readbacks.
-
-This module is the bridge between a model-facing JSON request and the existing
-Python semantic builders.  It deliberately exposes no arbitrary URI, args,
-options, Python kwargs, identity rows, or property metadata.  Every object role
-is resolved live to exactly one canonical GUID before a mutating preview is
-built, and every implemented operation has an operation-specific verifier.
-"""
+"""Register versioned operations, strictly parse requests and bind lifecycle delegates."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -21,14 +14,12 @@ from .console_project_operations import PROJECT_FILE_URIS
 from .canonical import canonical_json_bytes, canonical_sha256
 from .runtime_inspection_business_contracts import (
     LOG_GET_URI,
-    PROFILER_ENABLE_DATA_URI,
     PROFILER_GET_CURSOR_TIME_URI,
     TRANSPORT_DESTROY_URI,
     TRANSPORT_GET_STATE_URI,
 )
-from .object_inline_curve import observe_inline_curve_proof
 from .business_adapters import business_adapter
-from .builders.identity import OBJECT_GET_URI, ResolvedObject
+from .builders.identity import OBJECT_GET_URI
 from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
@@ -44,19 +35,10 @@ from .builders.debug_lua import (
 from .builders.schema import validate_semantic_payload, validate_resolved_semantic_payload
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
 from . import (
-    operation_authoring_layout,
-    operation_authoring_model,
-    operation_blend_assignment,
     operation_debug,
     operation_delete,
-    operation_graph_guard,
-    operation_graph_verification,
-    operation_history,
+    operation_guard,
     operation_import_contracts,
-    operation_import_guard,
-    operation_import_preview,
-    operation_import_verification,
-    operation_log,
     operation_lua,
     operation_manifest_call,
     operation_object_create,
@@ -65,23 +47,14 @@ from . import (
     operation_object_text,
     operation_platform_link,
     operation_plugin_creation,
-    operation_profiler,
-    operation_project_files,
-    operation_project_setting,
-    operation_remote,
-    operation_replay_guard,
-    operation_result_schema,
+    operation_postconditions,
+    operation_preparation,
     operation_rtpc,
     operation_soundbank_definition,
     operation_soundbank_external,
     operation_soundbank_generation,
     operation_soundbank_inclusions,
-    operation_soundbank_workflow,
-    operation_soundengine,
-    operation_source_control,
-    operation_tone,
     operation_transfer,
-    operation_transport,
     operation_ui_capture,
     operation_ui_command_workflow,
     operation_undo_group,
@@ -95,38 +68,20 @@ from .remote_transition import (
 from .transport_action import LIST as TRANSPORT_GET_LIST_URI
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
-from .operation_conditions import (
-    _condition_metadata_assertions,
-    _related_condition_assertions,
-)
-from .operation_effect_placement import (
-    _effect_shareset_placement_assertions,
-)
 from .operation_field_metadata import (
     _non_empty_string,
     OBJECT_IS_PROPERTY_ENABLED_URI,
 )
-from .operation_field_values import (
-    _native_snapshot_equal,
-    _require_stored_reference_clear_observation,
-    _stored_reference_clear_observation as _stored_reference_clear_observation,
-)
 from .operation_identity import (
     _require_exact_keys,
-    _resolve_identity,
     _validate_identity_payload_shape,
     IDENTITY_ARGUMENT_SCHEMA,
-    IDENTITY_RETURN_FIELDS,
 )
 from .operation_languages import (
     _localize_waapi_file_path,
     GET_PROJECT_INFO_URI,
 )
-from .operation_object_reads import (
-    _bounded_multi_identity_read,
-    _import_object_get_options,
-    OBJECT_GET_TYPES_URI,
-)
+from .operation_object_reads import OBJECT_GET_TYPES_URI
 from .operation_platform_link import OBJECT_IS_LINKED_URI
 from .operation_plugin_creation import _raise_plugin_operation_error
 from .operation_undo_group import (
@@ -135,7 +90,6 @@ from .operation_undo_group import (
     UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH as UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH,
 )
 from .operation_verification import (
-    _verification,
     VERIFICATION_RESULT_CONTRACT,
     VerificationResult,
 )
@@ -149,12 +103,6 @@ from .operation_contracts import (
     ReadCall,
     _mapping_sequence,
     json_mapping as _json_mapping,
-)
-from .operation_readbacks import (
-    identity_key as _identity_key,
-    object_rows as _rows,
-    parent_value as _parent_value,
-    same_identity as _same_identity,
 )
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
 from .io_policy import IOPolicyError, validate_isolated_io
@@ -187,7 +135,6 @@ from .operation_ui_commands import (
     MAX_COMMANDS_PER_PLAN as UI_COMMAND_MAX_COMMANDS,
     USER_SUPPLIED_SOURCE_AUTHORITY as UI_COMMAND_SOURCE_AUTHORITY,
 )
-from .transaction_cleanup import persistent_project_cleanup
 from .versions import SUPPORTED_WWISE_VERSION_KEYS
 from .owned_control_inputs import OwnedControlInputDescriptor
 
@@ -207,26 +154,6 @@ SUPPORTED_OPERATION_INPUT_MODES = frozenset(
 )
 CLI_CONVERT_EXTERNAL_SOURCE_URI = "ak.wwise.cli.convertExternalSource"
 AUTHORING_AUDIO_CONVERT_URI = "ak.wwise.core.audio.convert"
-UI_COMMAND_OPERATIONS = frozenset(
-    {
-        "ui.commands.execute",
-        "ui.commands.register",
-        "ui.commands.unregister",
-    }
-)
-REPLAY_GUARD_OPERATIONS = frozenset(
-    {
-        "lua.executeCliFile",
-        "lua.executeCoreFile",
-        "lua.executeCoreInline",
-        "debug.setAsserts",
-        "debug.setAutomationMode",
-        "debug.restartWaapiServers",
-        "debug.testAssert",
-        "debug.testCrash",
-        "ui.captureScreen",
-    }
-)
 PACKAGED_TRANSACTION_READBACK_URIS = frozenset({MODEL_READ_URI}) | (LAYOUT_READ_URIS - {'ak.wwise.ui.layout.getViewHandle'}) | frozenset(
     {
         OBJECT_GET_URI,
@@ -1277,220 +1204,22 @@ def _enforce_versioned_public_call_boundaries(
         )
 
 
-def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history_resolver=None, copy_proof_context=None, compound_child=False) -> PreparedOperation:
-    """Resolve live identities/metadata and build one immutable semantic preview."""
-
+def prepare_operation(
+    request: OperationRequest,
+    *,
+    read_call: ReadCall,
+    history_resolver=None,
+    copy_proof_context=None,
+    compound_child=False,
+) -> PreparedOperation:
+    """Bind the registered URI and strict parsers before any preflight read."""
     spec = describe_operation(request.operation)
-    reads: list[Mapping[str, Any]] = []
-
-    def read(uri: str, args: Mapping[str, Any], options: Mapping[str, Any]) -> Mapping[str, Any]:
-        result = read_call(uri, args, options)
-        if uri == MODEL_READ_URI and isinstance(result, list):
-            reads.append({"uri": uri, "args": dict(args), "options": dict(options), "result": [_json_mapping(row) for row in result]})
-            return result
-        if not isinstance(result, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"Readback for {uri} must be a JSON object.",
-                details={"uri": uri, "actual_type": type(result).__name__},
-            )
-        normalized = dict(result)
-        reads.append({"uri": uri, "args": dict(args), "options": dict(options), "result": normalized})
-        return normalized
-
-    arguments = dict(request.arguments)
-    roles: dict[str, ResolvedObject] = {}
-    metadata: dict[str, Any] = {}
-    warnings: list[str] = []
-
-    if request.operation == "waapi.undoGroup":
-        preview, verification, cleanup = operation_undo_group.prepare(
-            request=request, arguments=arguments, read=read, metadata=metadata, warnings=warnings,
-            parse_child=parse_operation_request, prepare_child=prepare_operation,
-            build_plan=build_undo_group_execution_plan,
-        )
-    elif request.operation == "waapi.call":
-        preview, verification, cleanup = operation_manifest_call.prepare(
-            request=request, arguments=arguments, parsed_call=_public_call_arguments(request.version, arguments),
-            read=read, read_call=read_call, metadata=metadata, roles=roles,
-            history_resolver=history_resolver, warnings=warnings,
-        )
-    elif request.operation in {
-        "lua.executeCliFile",
-        "lua.executeCoreFile",
-        "lua.executeCoreInline",
-    }:
-        preview, workflow_state, verification, cleanup = operation_lua.prepare(
-            request,
-            arguments=arguments,
-        )
-        metadata.update(workflow_state)
-    elif request.operation in {"debug.setAsserts", "debug.setAutomationMode"}:
-        preview, workflow_state, verification, cleanup = operation_debug.prepare_mode_change(
-            request,
-            arguments=arguments,
-        )
-        metadata.update(workflow_state)
-    elif request.operation in {
-        "debug.restartWaapiServers",
-        "debug.testAssert",
-        "debug.testCrash",
-    }:
-        preview, workflow_state, verification, cleanup = operation_debug.prepare_host_control(
-            request,
-            arguments=arguments,
-        )
-        metadata.update(workflow_state)
-    elif request.operation == "object.create":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_object_create.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation == "object.createPlugin":
-        (
-            preview,
-            workflow_roles,
-            workflow_state,
-            verification,
-            cleanup,
-        ) = operation_plugin_creation.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation == "object.set":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_object_set.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-            stage_new_graphs=compound_child,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation == "object.setLinked":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_platform_link.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation == "object.setRTPC":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_rtpc.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-            prepare_graph=operation_object_set.prepare,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation in UI_COMMAND_OPERATIONS:
-        preview, workflow_state, verification, cleanup = operation_ui_command_workflow.prepare(
-            request, arguments=arguments, read=read,
-        )
-        metadata.update(workflow_state)
-    elif request.operation == "ui.captureScreen":
-        preview, verification, cleanup = operation_ui_capture.prepare(
-            request,
-            arguments=arguments,
-        )
-    elif request.operation == "object.delete":
-        preview, roles, metadata, verification, cleanup = operation_delete.prepare(
-            request, arguments=arguments, read=read,
-        )
-    elif request.operation in {"object.copy", "object.move"}:
-        preview, roles, metadata, verification, cleanup = operation_transfer.prepare(
-            request, arguments=arguments, read=read, copy_proof_context=copy_proof_context,
-        )
-    elif request.operation in {"object.setName", "object.setNotes"}:
-        preview, roles, metadata, verification, cleanup = operation_object_text.prepare(
-            request, arguments=arguments, read=read,
-        )
-    elif request.operation in {"object.setProperty", "object.setReference"}:
-        preview, roles, metadata, verification, cleanup = operation_object_fields.prepare(
-            request, arguments=arguments, read=read,
-        )
-    elif request.operation == "audio.import":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_import_preview.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation == "audio.importTabDelimited":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_import_preview.prepare_table(
-            request,
-            arguments=arguments,
-            read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation in {
-        "soundbank.generate",
-        "soundbank.convertExternalSources",
-        "soundbank.processDefinitionFiles",
-    }:
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_soundbank_workflow.prepare(
-            request, uri=spec.uri, arguments=arguments, read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation == "soundbank.setInclusions":
-        preview, workflow_roles, workflow_state, verification, cleanup = operation_soundbank_inclusions.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    elif request.operation in SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS:
-        preview, workflow_roles, workflow_state, verification, cleanup = switch_assignment.prepare(
-            request,
-            arguments=arguments,
-            read=read,
-            resolve_identity=_resolve_identity,
-        )
-        roles.update(workflow_roles)
-        metadata.update(workflow_state)
-    else:  # pragma: no cover - parse_operation_request closes this branch.
-        raise OperationContractError("OPERATION_BOUNDARY", f"No preparer exists for {request.operation}.")
-
-    if request.operation in {"object.create", "object.set"}:
-        operation_graph_guard.prepare_control_surface(
-            request=request, arguments=arguments, metadata=metadata, roles=roles,
-            read=read, warnings=warnings,
-        )
-
-    if "voice_source_staging" in arguments:
-        from .voice_source_staging import prepare as prepare_staging, projection as staging_projection
-        metadata["voice_source_staging"] = prepare_staging(arguments["voice_source_staging"], read)
-        preview = replace(preview, evidence_plan=(*preview.evidence_plan,
-            {"staged_completion": staging_projection(arguments["voice_source_staging"])}))
-    if isinstance(copy_proof_context, Mapping) and copy_proof_context.get('save_origin') is not None:
-        from .source_copy_proof import ORIGIN, SAVE, revalidate_origin
-        origin = copy_proof_context['save_origin']
-        if request.operation != 'waapi.call' or request.arguments != {'api': SAVE, 'args': {}, 'options': {}}:
-            raise OperationContractError('INVALID_SOURCE_COPY_SAVE', 'Generated Save cannot alter the fixed versioned request')
-        revalidate_origin(origin, copy_proof_context, read=read, verify_copy=verify_prepared_operation)
-        metadata[ORIGIN] = origin
-    operation_graph_guard.apply_saved_boundaries(
-        metadata=metadata, verification=verification, compound_child=compound_child, warnings=warnings,
-    )
-    return PreparedOperation(
-        request=request,
-        semantic_preview=preview,
-        resolved_roles={name: value.as_dict() for name, value in roles.items()},
-        preflight_reads=tuple(reads),
-        pre_state={name: dict(value.row) for name, value in roles.items()} | metadata,
-        verification_plan=verification,
-        cleanup=persistent_project_cleanup(cleanup),
-        warnings=tuple(warnings),
+    return operation_preparation.prepare(
+        request, uri=spec.uri, read_call=read_call, history_resolver=history_resolver,
+        copy_proof_context=copy_proof_context, compound_child=compound_child,
+        parse_request=parse_operation_request, parse_call=_public_call_arguments,
+        build_plan=build_undo_group_execution_plan, prepare_child=prepare_operation,
+        verify_copy=verify_prepared_operation,
     )
 
 
@@ -1505,233 +1234,21 @@ def prepare_object_set_batch_check(
     )
 
 
-def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall, history_resolver=None, copy_proof_context=None) -> Mapping[str, Any]:
-    """Re-read every canonical role and prove it still matches the preview snapshot."""
-
-    if prepared.get("contract") != PREPARED_OPERATION_CONTRACT:
-        raise OperationContractError("INVALID_PREVIEW", "Prepared operation contract is missing or unsupported.")
-    from .source_copy_proof import ORIGIN, revalidate_origin
-    save_origin = prepared.get('pre_state', {}).get(ORIGIN)
-    if save_origin is not None:
-        revalidate_origin(save_origin, copy_proof_context, read=read_call, verify_copy=verify_prepared_operation)
-    operation = prepared.get("operation")
-    roles = prepared.get("resolved_roles")
-    if not isinstance(operation, str) or not isinstance(roles, Mapping):
-        raise OperationContractError("INVALID_PREVIEW", "Prepared operation lacks operation or resolved_roles.")
-    try:
-        clear_field = _require_stored_reference_clear_observation(prepared)
-    except OperationContractError as exc:
-        return {"contract": ROLE_VALIDATION_CONTRACT, "operation": operation,
-            "ok": False, "status": "repreview_required",
-            "assertions": [{"name": "stored reference clear requires a fresh Preview",
-            "passed": False, "evidence": exc.as_dict()}], "readbacks": []}
-    assertions: list[Mapping[str, Any]] = []
-    readbacks: list[Mapping[str, Any]] = []
-    if operation == "waapi.undoGroup":
-        return operation_undo_group.guard(
-            operation=operation, prepared=prepared, assertions=assertions, read_call=read_call,
-            build_plan=build_undo_group_execution_plan, validate_child=validate_prepared_roles,
-        )
-    if operation == "waapi.call":
-        return operation_manifest_call.guard(
-            prepared=prepared, operation=operation, roles=roles, read_call=read_call,
-            history_resolver=history_resolver, parse_call=_public_call_arguments,
-        )
-    if operation in UI_COMMAND_OPERATIONS:
-        operation_ui_command_workflow.guard(
-            operation, prepared, parse_request=parse_operation_request,
-            read_call=read_call, assertions=assertions, readbacks=readbacks,
-        )
-        ok = bool(assertions) and all(
-            item.get("passed") is True for item in assertions
-        )
-        return {
-            "contract": ROLE_VALIDATION_CONTRACT,
-            "operation": operation,
-            "ok": ok,
-            "status": "valid" if ok else "repreview_required",
-            "assertions": [_json_mapping(item) for item in assertions],
-            "readbacks": [_json_mapping(item) for item in readbacks],
-        }
-    if operation in REPLAY_GUARD_OPERATIONS:
-        operation_replay_guard.guard(
-            operation, prepared, parse_request=parse_operation_request,
-            prepare=prepare_operation, assertions=assertions,
-        )
-    pre_state = prepared.get("pre_state")
-    role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
-    for role, snapshot_value in roles.items():
-        if not isinstance(snapshot_value, Mapping):
-            raise OperationContractError("INVALID_PREVIEW", f"Resolved role {role!r} is malformed.")
-        object_id = snapshot_value.get("object")
-        expected_row = snapshot_value.get("row")
-        if object_id is None or not isinstance(expected_row, Mapping):
-            raise OperationContractError("INVALID_PREVIEW", f"Resolved role {role!r} lacks object/row evidence.")
-        _identity_key(object_id)
-        role_snapshots.append((str(role), object_id, expected_row))
-
-    role_batch: dict[str, Any] | None = None
-    short_id_roles = {str(role) for role, snapshot in roles.items() if snapshot.get("resolution") == "live-short-id"}
-    if role_snapshots:
-        role_fields = list(IDENTITY_RETURN_FIELDS)
-        if isinstance(pre_state, Mapping) and "source_transfer_parent_guard" in pre_state:
-            role_fields.append("classId")
-        if short_id_roles:
-            role_fields.append("shortId")
-        role_batch = _bounded_multi_identity_read(
-            [object_id for _, object_id, _ in role_snapshots],
-            fields=role_fields,
-            read=read_call,
-            context="Prepared role validation",
-        )
-        readbacks.append(
-            {
-                "role": "resolved-roles",
-                "roles": [role for role, _, _ in role_snapshots],
-                "uri": OBJECT_GET_URI,
-                "args": role_batch["args"],
-                "options": role_batch["options"],
-                "result": role_batch["result"],
-            }
-        )
-        assertions.append(
-            {
-                "name": "resolved role GUID batch is exact",
-                "passed": role_batch["exact"],
-                "evidence": {
-                    "requested_unique_ids": role_batch["args"]["from"]["id"],
-                    "missing_ids": role_batch["missing_ids"],
-                    "duplicate_ids": role_batch["duplicate_ids"],
-                    "extra_rows": role_batch["extra_rows"],
-                    "malformed_rows": role_batch["malformed_rows"],
-                },
-            }
-        )
-
-    for role, object_id, expected_row in role_snapshots:
-        assert role_batch is not None  # role_snapshots is non-empty in this loop.
-        rows = role_batch["rows_by_key"].get(_identity_key(object_id), [])
-        assertions.append(
-            {
-                "name": f"{role} resolves exactly once",
-                "passed": len(rows) == 1,
-                "evidence": rows,
-            }
-        )
-        if len(rows) != 1:
-            continue
-        actual = rows[0]
-        comparison_fields = (*IDENTITY_RETURN_FIELDS, "shortId") if role in short_id_roles else IDENTITY_RETURN_FIELDS
-        if isinstance(pre_state, Mapping) and "source_transfer_parent_guard" in pre_state:
-            comparison_fields = (*comparison_fields, "classId")
-        for field_name in comparison_fields:
-            if field_name not in expected_row:
-                continue
-            expected = _parent_value(expected_row.get(field_name)) if field_name == "parent" else expected_row.get(field_name)
-            observed = _parent_value(actual.get(field_name)) if field_name == "parent" else actual.get(field_name)
-            unchanged = observed == expected
-            if field_name in {"id", "parent"}:
-                unchanged = _same_identity(observed, expected)
-            elif field_name in {"shortId", "classId"}:
-                unchanged = type(observed) is int and observed == expected
-            assertions.append(
-                {
-                    "name": f"{role}.{field_name} unchanged",
-                    "passed": unchanged,
-                    "evidence": {"expected": expected, "actual": observed},
-                }
-            )
-
-    related = pre_state.get("related_conditions", []) if isinstance(pre_state, Mapping) else []
-    related_assertions, related_reads = _related_condition_assertions(related, read=read_call)
-    assertions.extend(related_assertions)
-    readbacks.extend(related_reads)
-    from .edit_history_business import cache_field_project_info, observe_field_read_platform
-    field_platform_read = cache_field_project_info(read_call)
-    assertions.extend(_condition_metadata_assertions(pre_state, read=field_platform_read))
-    assertions.extend(_effect_shareset_placement_assertions(pre_state, read=read_call))
-    platform_observation = observe_field_read_platform(pre_state or {}, read=field_platform_read)
-    if platform_observation is not None:
-        readbacks.extend(platform_observation["readbacks"])
-        assertions.append({"name": "source field original read-platform binding unchanged", "passed": platform_observation["matches"],
-            "evidence": {key: value for key, value in platform_observation.items() if key != "readbacks"}})
-    curve_type_cache: dict[str, Any] = {}
-    for expected in pre_state.get("inline_curve_guards", []) if isinstance(pre_state, Mapping) else []:
-        def curve_read(uri, args, options):
-            if uri == "ak.wwise.core.object.getTypes" and uri in curve_type_cache:
-                return curve_type_cache[uri]
-            result = read_call(uri, args, options)
-            if uri == "ak.wwise.core.object.getTypes":
-                curve_type_cache[uri] = result
-            readbacks.append({"role": "inline-curve-field-metadata", "uri": uri, "args": dict(args), "options": dict(options), "result": dict(result)})
-            return result
-        try:
-            actual = observe_inline_curve_proof(expected, read=curve_read)
-        except (ValueError, TypeError) as exc:
-            actual = {"error": str(exc)}
-        assertions.append({"name": "inline curve field and class evidence unchanged", "passed": _native_snapshot_equal(actual, expected),
-                           "evidence": {"expected": expected, "actual": actual}})
-    operation_object_fields.guard(
-        pre_state=pre_state, roles=roles, clear_field=clear_field, read_call=read_call,
-        readbacks=readbacks, assertions=assertions,
+def validate_prepared_roles(
+    prepared: Mapping[str, Any],
+    *,
+    read_call: ReadCall,
+    history_resolver=None,
+    copy_proof_context=None,
+) -> Mapping[str, Any]:
+    """Revalidate a sealed Preview using the same strict parser for replay and children."""
+    return operation_guard.validate(
+        prepared, read_call=read_call, history_resolver=history_resolver,
+        copy_proof_context=copy_proof_context, parse_request=parse_operation_request,
+        parse_call=_public_call_arguments, build_plan=build_undo_group_execution_plan,
+        validate_child=validate_prepared_roles, prepare=prepare_operation,
+        verify_copy=verify_prepared_operation, resolve_uri=lambda name: describe_operation(name).uri,
     )
-    operation_transfer.guard(
-        pre_state=pre_state, read_call=read_call, readbacks=readbacks, assertions=assertions,
-        copy_proof_context=copy_proof_context,
-    )
-    operation_platform_link.guard(
-        pre_state=pre_state, read_call=read_call, readbacks=readbacks, assertions=assertions,
-    )
-    operation_rtpc.guard(
-        pre_state=pre_state, prepared=prepared, read_call=read_call, readbacks=readbacks,
-        assertions=assertions,
-    )
-    operation_plugin_creation.guard(
-        operation=operation, prepared=prepared, pre_state=pre_state, read_call=read_call,
-        readbacks=readbacks, assertions=assertions,
-    )
-    operation_graph_guard.guard(
-        pre_state=pre_state, prepared=prepared, read_call=read_call,
-        readbacks=readbacks, assertions=assertions,
-    )
-    operation_import_guard.guard(
-        pre_state=pre_state, prepared=prepared, read_call=read_call,
-        readbacks=readbacks, assertions=assertions,
-    )
-    operation_soundbank_workflow.guard(
-        operation=operation, prepared=prepared, pre_state=pre_state, read_call=read_call,
-        readbacks=readbacks, assertions=assertions, resolve_uri=lambda name: describe_operation(name).uri,
-    )
-
-    if isinstance(pre_state, Mapping) and operation == "audio.import":
-        operation_import_guard.guard_legacy(
-            pre_state=pre_state, read_call=read_call, readbacks=readbacks, assertions=assertions,
-        )
-
-    if isinstance(pre_state, Mapping) and operation == "soundbank.setInclusions":
-        operation_soundbank_inclusions.guard(
-            pre_state=pre_state, read_call=read_call, readbacks=readbacks, assertions=assertions,
-        )
-
-    if isinstance(pre_state, Mapping) and operation in SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS:
-        switch_assignment.revalidate(
-            pre_state,
-            roles,
-            read_call=read_call,
-            resolve_identity=_resolve_identity,
-            assertions=assertions,
-            readbacks=readbacks,
-        )
-
-    ok = bool(assertions) and all(item.get("passed") is True for item in assertions)
-    return {
-        "contract": ROLE_VALIDATION_CONTRACT,
-        "operation": operation,
-        "ok": ok,
-        "status": "valid" if ok else "repreview_required",
-        "assertions": [_json_mapping(item) for item in assertions],
-        "readbacks": [_json_mapping(item) for item in readbacks],
-    }
 
 
 def verify_prepared_operation(
@@ -1745,351 +1262,13 @@ def verify_prepared_operation(
     compound_phase_path_context=None,
 ) -> VerificationResult:
     """Run the closed postcondition for one persisted prepared operation."""
-
-    if prepared.get("contract") != PREPARED_OPERATION_CONTRACT:
-        raise OperationContractError("INVALID_PREVIEW", "Prepared operation contract is missing or unsupported.")
-    operation = prepared.get("operation")
-    if not isinstance(operation, str):
-        raise OperationContractError("INVALID_PREVIEW", "Prepared operation lacks an operation name.")
-    plan = prepared.get("verification_plan")
-    if not isinstance(plan, Mapping):
-        raise OperationContractError("INVALID_PREVIEW", "Prepared operation lacks a verification plan.")
-    pre_state = prepared.get("pre_state")
-    if pre_state is None:
-        pre_state = {}
-    elif not isinstance(pre_state, Mapping):
-        raise OperationContractError("INVALID_PREVIEW", "Prepared condition metadata must be an object.")
-    try:
-        clear_field = _require_stored_reference_clear_observation(prepared)
-    except OperationContractError as exc:
-        return VerificationResult(operation, "indeterminate", (), (),
-            "This historical clear has no bound stored-reference observation; do not execute it again. " + str(exc),
-            verification_strength="unobserved_stored_reference", business_state_verified=False)
-    readbacks: list[Mapping[str, Any]] = []
-    assertions: list[Mapping[str, Any]] = []
-    success_status = "verified"
-    verification_strength = "operation_specific_readback"
-    business_state_verified = True
-
-    def read_object(
-        *,
-        object_id: Any = None,
-        path: str | None = None,
-        fields: Sequence[str],
-        language: str | None = None,
-        platform: str | None = None,
-    ) -> list[dict[str, Any]]:
-        args = {"from": {"id": [object_id]}} if object_id is not None else {"from": {"path": [path]}}
-        options = _import_object_get_options(fields, language=language)
-        if platform is not None:
-            options["platform"] = platform
-        result = read_call(OBJECT_GET_URI, args, options)
-        if not isinstance(result, Mapping):
-            raise OperationContractError("INVALID_READBACK", "object.get verification result must be an object.")
-        readbacks.append({"uri": OBJECT_GET_URI, "args": args, "options": options, "result": dict(result)})
-        return _rows(result)
-
-    def read_direct_children(*, object_id: Any, fields: Sequence[str]) -> list[dict[str, Any]]:
-        args = {"from": {"id": [object_id]}, "transform": [{"select": ["children"]}]}
-        options = {"return": list(fields)}
-        result = read_call(OBJECT_GET_URI, args, options)
-        if not isinstance(result, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "object.get child verification result must be an object.",
-            )
-        readbacks.append({"uri": OBJECT_GET_URI, "args": args, "options": options, "result": dict(result)})
-        return _rows(result)
-
-    def check(name: str, passed: bool, evidence: Any) -> None:
-        assertions.append({"name": name, "passed": bool(passed), "evidence": evidence})
-
-    related = pre_state.get("related_conditions", []) if isinstance(pre_state, Mapping) else []
-    related_assertions, related_reads = _related_condition_assertions(related, read=read_call)
-    assertions.extend(related_assertions)
-    readbacks.extend(related_reads)
-    deferred_render_chains, render_association = operation_graph_verification.defer_render_chains(
-        plan, pre_state, assertions,
+    return operation_postconditions.verify(
+        prepared, execution_result=execution_result, read_call=read_call,
+        history_resolver=history_resolver, compound_path_context=compound_path_context,
+        compound_created_children=compound_created_children,
+        compound_phase_path_context=compound_phase_path_context,
+        verify_child=verify_prepared_operation, validate_roles=validate_prepared_roles,
     )
-    from .edit_history_business import cache_field_project_info, observe_field_read_platform
-    field_platform_read = cache_field_project_info(read_call)
-    assertions.extend(_condition_metadata_assertions(pre_state, read=field_platform_read, after_write=True,
-        deferred_render_chains=deferred_render_chains, compound_path_context=compound_path_context))
-    assertions.extend(_effect_shareset_placement_assertions(pre_state, read=read_call, after_write=True))
-    platform_observation = observe_field_read_platform(pre_state or {}, read=field_platform_read)
-    if platform_observation is not None:
-        readbacks.extend(platform_observation["readbacks"])
-        check("source field original read-platform binding unchanged", platform_observation["matches"],
-            {key: value for key, value in platform_observation.items() if key != "readbacks"})
-
-    def check_result_schema(uri: str, version: str) -> None:
-        operation_result_schema.check_result(uri, version, execution_result=execution_result, check=check)
-
-    def verified_readback(
-        uri: str,
-        args: Mapping[str, Any],
-        *,
-        version: str,
-    ) -> Mapping[str, Any]:
-        return operation_result_schema.verified_readback(
-            uri, args, version=version, read_call=read_call, readbacks=readbacks, check=check,
-        )
-
-    curve_type_cache: dict[str, Any] = {}
-    for expected in prepared.get("pre_state", {}).get("inline_curve_guards", []):
-        def curve_read(uri, args, options):
-            if uri == "ak.wwise.core.object.getTypes" and uri in curve_type_cache:
-                return curve_type_cache[uri]
-            result = read_call(uri, args, options)
-            readbacks.append({"role": "inline-curve-field-metadata", "uri": uri, "args": dict(args), "options": dict(options), "result": dict(result)})
-            if uri == "ak.wwise.core.object.getTypes":
-                curve_type_cache[uri] = result
-            return result
-        try:
-            actual = observe_inline_curve_proof(expected, read=curve_read)
-        except (ValueError, TypeError) as exc:
-            actual = {"error": str(exc)}
-        check("inline curve field and class evidence unchanged after execution", _native_snapshot_equal(actual, expected),
-              {"expected": expected, "actual": actual})
-
-    kind = plan.get("kind")
-    if kind == "source-control-provider-protected":
-        success_status, verification_strength, business_state_verified = operation_source_control.verify_provider(
-            execution_result=execution_result, check=check,
-        )
-    elif kind == "ui-command-plan":
-        success_status, verification_strength, business_state_verified = operation_ui_command_workflow.verify(
-            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
-        )
-    elif kind == "undo-group-result-schemas":
-        success_status, verification_strength, business_state_verified = operation_undo_group.verify(
-            plan=plan, execution_result=execution_result, read_call=read_call, check=check,
-            assertions=assertions, readbacks=readbacks, verify_child=verify_prepared_operation,
-        )
-    elif kind == "profiler-capture-artifact":
-        success_status, verification_strength, business_state_verified = operation_profiler.verify_capture(
-            plan=plan, assertions=assertions, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-        )
-    elif kind == 'tone-wav-artifact':
-        success_status, verification_strength, business_state_verified = operation_tone.verify(
-            plan, check_result_schema=check_result_schema, check=check, assertions=assertions, readbacks=readbacks,
-        )
-    elif kind == 'console-project-open':
-        success_status, verification_strength, business_state_verified = operation_project_files.verify_open(
-            plan, check_result_schema=check_result_schema, readbacks=readbacks,
-        )
-    elif kind in {'console-project-create', 'authoring-project-create'}:
-        success_status, verification_strength, business_state_verified = operation_project_files.verify_creation(
-            plan, check_result_schema=check_result_schema, check=check, readbacks=readbacks,
-        )
-    elif kind == "console-project-process":
-        success_status, verification_strength, business_state_verified = operation_project_files.verify_process(
-            plan, pre_state=pre_state, execution_result=execution_result, check_result_schema=check_result_schema, check=check, readbacks=readbacks,
-        )
-    elif kind == "soundengine-state-effect":
-        verification_strength = operation_soundengine.verify(
-            prepared=prepared, plan=plan, read_call=read_call, readbacks=readbacks,
-            check=check, check_result_schema=check_result_schema, validate_roles=validate_prepared_roles,
-        )
-    elif kind == "blend-assignment":
-        success_status, verification_strength, business_state_verified = operation_blend_assignment.verify(
-            plan=plan, read_call=read_call, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-        )
-    elif kind == "result-schema":
-        success_status, verification_strength, business_state_verified = operation_result_schema.verify_only(
-            plan=plan, execution_result=execution_result, check=check,
-        )
-    elif kind == "authoring-model-state":
-        success_status, verification_strength, business_state_verified = operation_authoring_model.verify(
-            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
-        )
-    elif kind == 'authoring-layout-reset-observation':
-        success_status, verification_strength, business_state_verified = operation_authoring_layout.verify_reset(
-            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
-        )
-    elif kind == "authoring-layout-state":
-        operation_authoring_layout.verify(
-            plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
-        )
-    elif kind == "project-setting-state":
-        operation_project_setting.verify(
-            plan, prepared=prepared, read_call=read_call, readbacks=readbacks,
-            read_object=read_object, check_result_schema=check_result_schema, check=check,
-        )
-    elif kind == "remote-connection-state":
-        success_status, verification_strength, business_state_verified = operation_remote.verify(
-            plan=plan, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-            verified_readback=verified_readback,
-        )
-    elif kind == "log-channel-effect":
-        success_status, verification_strength, business_state_verified = operation_log.verify(
-            plan=plan, pre_state=pre_state, execution_result=execution_result, read_call=read_call,
-            assertions=assertions, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-        )
-    elif kind == "profiler-user-cursor":
-        success_status, verification_strength, business_state_verified = operation_profiler.verify_cursor(
-            plan=plan, execution_result=execution_result, assertions=assertions, readbacks=readbacks,
-            check=check, check_result_schema=check_result_schema, verified_readback=verified_readback,
-        )
-    elif kind == "transport-action-state":
-        success_status, verification_strength, business_state_verified = operation_transport.verify_action(
-            plan=plan, assertions=assertions, readbacks=readbacks, check=check,
-            check_result_schema=check_result_schema, verified_readback=verified_readback,
-        )
-    elif kind == "transport-created":
-        operation_transport.verify_creation(
-            plan=plan, execution_result=execution_result, check=check,
-            check_result_schema=check_result_schema, verified_readback=verified_readback,
-        )
-    elif kind == "transport-destroyed":
-        operation_transport.verify_removal(
-            plan=plan, check=check, check_result_schema=check_result_schema, verified_readback=verified_readback,
-        )
-    elif kind == "soundbank-artifact-exact":
-        return operation_soundbank_workflow.verify_artifacts(
-            operation=operation, plan=plan, execution_result=execution_result,
-            assertions=assertions, readbacks=readbacks, check=check,
-            check_result_schema=check_result_schema,
-        )
-    elif kind == "soundbank-definition-exact":
-        return operation_soundbank_definition.verify(
-            operation=operation, plan=plan, read_call=read_call, assertions=assertions,
-            readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-        )
-    elif kind == "object-plugin-created":
-        return operation_plugin_creation.verify(
-            operation=operation, plan=plan, execution_result=execution_result, check=check,
-            check_result_schema=check_result_schema, read_object=read_object,
-            read_direct_children=read_direct_children, read_call=read_call,
-            assertions=assertions, readbacks=readbacks,
-        )
-    elif kind in {"object-create-graph", "object-set-batch"}:
-        return operation_graph_verification.verify(
-            operation=operation, kind=kind, plan=plan, pre_state=pre_state, prepared=prepared,
-            execution_result=execution_result, read_call=read_call, assertions=assertions,
-            readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-            read_object=read_object, read_direct_children=read_direct_children,
-            deferred_render_chains=deferred_render_chains, render_association=render_association,
-            field_platform_read=field_platform_read, compound_path_context=compound_path_context,
-            compound_phase_path_context=compound_phase_path_context,
-            compound_created_children=compound_created_children,
-        )
-    # Compatibility for already-persisted legacy previews only. Current public
-    # object.create producers emit object-create-graph.
-    elif kind == "created-guid-present":
-        terminal = operation_object_create.verify_legacy(
-            operation=operation, plan=plan, execution_result=execution_result,
-            assertions=assertions, readbacks=readbacks, check=check, read_object=read_object,
-        )
-        if terminal is not None:
-            return terminal
-    elif kind == "guid-absent":
-        operation_delete.verify(plan=plan, read_object=read_object, check=check)
-    elif kind in {"copied-guid-under-parent", "moved-guid-under-parent"}:
-        return operation_transfer.verify(
-            kind=kind, plan=plan, operation=operation, pre_state=pre_state,
-            execution_result=execution_result, check=check, read_object=read_object,
-            read_call=read_call, assertions=assertions, readbacks=readbacks,
-        )
-    elif kind == "same-guid-renamed":
-        operation_object_text.verify_name(plan=plan, pre_state=pre_state, check=check, read_object=read_object)
-    elif kind == "history-result-schema-only":
-        success_status, verification_strength, business_state_verified = operation_history.verify_result(
-            plan=plan, prepared=prepared, history_resolver=history_resolver,
-            check=check, check_result_schema=check_result_schema,
-        )
-    elif kind == "history-scoped-effect":
-        verification_strength = operation_history.verify_scope(
-            plan=plan, prepared=prepared, history_resolver=history_resolver, read_call=read_call,
-            readbacks=readbacks, check=check, check_result_schema=check_result_schema,
-        )
-    elif kind == "same-guid-notes":
-        operation_object_text.verify_notes(plan=plan, check=check, read_object=read_object)
-    elif kind == "same-guid-property":
-        operation_object_fields.verify_property(plan=plan, read_object=read_object, check=check)
-    elif kind == "same-guid-reference":
-        terminal = operation_object_fields.verify_reference(
-            plan=plan, operation=operation, pre_state=pre_state, read_object=read_object,
-            check=check, clear_field=clear_field, assertions=assertions, readbacks=readbacks,
-        )
-        if terminal is not None:
-            return terminal
-    elif kind == "ui-capture-screen-result":
-        success_status, verification_strength, business_state_verified = operation_ui_capture.verify(
-            plan, execution_result=execution_result, check_result_schema=check_result_schema, check=check,
-        )
-    elif kind == "object-linked-state":
-        operation_platform_link.verify(
-            plan=plan, check_result_schema=check_result_schema,
-            verified_readback=verified_readback, check=check,
-        )
-    elif kind == "object-rtpc-state":
-        operation_rtpc.verify(
-            plan=plan, check_result_schema=check_result_schema, read_call=read_call,
-            readbacks=readbacks, check=check,
-        )
-    elif kind == "closed-audio-import":
-        return operation_import_verification.verify(
-            operation=operation, plan=plan, execution_result=execution_result,
-            read_call=read_call, assertions=assertions, readbacks=readbacks, check=check,
-            check_result_schema=check_result_schema, read_object=read_object,
-            read_direct_children=read_direct_children,
-        )
-    # Compatibility for already-persisted legacy previews only. Current public
-    # audio.import and audio.importTabDelimited producers emit closed-audio-import.
-    elif kind == "audio-import-created-objects":
-        operation_import_verification.verify_legacy(
-            plan=plan, execution_result=execution_result, check=check, read_object=read_object,
-        )
-    elif kind == "soundbank-inclusions-exact":
-        operation_soundbank_inclusions.verify(
-            plan=plan, read_call=read_call, readbacks=readbacks, check=check,
-        )
-    elif kind == switch_assignment.VERIFICATION_KIND:
-        switch_assignment.verify(
-            plan,
-            read_call=read_call,
-            read_object=read_object,
-            check=check,
-            readbacks=readbacks,
-        )
-    else:
-        raise OperationContractError("INVALID_PREVIEW", f"Unknown verification plan kind {kind!r}.")
-    outcome = _verification(
-        operation,
-        assertions,
-        readbacks,
-        success_status=success_status,
-        verification_strength=verification_strength,
-        business_state_verified=business_state_verified,
-        verification_scope=plan.get("verification_scope") if plan.get("source_copy_live_fields") is True or kind == "blend-assignment" else None,
-    )
-
-    if kind == "result-schema" and plan.get("uri") == PROFILER_ENABLE_DATA_URI:
-        return operation_profiler.data_outcome(outcome)
-    if kind == "blend-assignment" and not outcome.business_state_verified:
-        return operation_blend_assignment.partial_outcome(outcome, plan)
-    if kind == 'authoring-layout-reset-observation':
-        return operation_authoring_layout.reset_outcome(outcome)
-    if kind in {"history-scoped-effect", "history-result-schema-only"}:
-        return operation_history.history_outcome(outcome, kind)
-    if kind == 'console-project-process':
-        return operation_project_files.process_outcome(outcome)
-    if kind == "profiler-capture-artifact":
-        return operation_profiler.capture_outcome(outcome, plan)
-    if kind == 'tone-wav-artifact':
-        return operation_tone.artifact_outcome(outcome, plan)
-    if kind == "authoring-project-create":
-        return operation_project_files.authoring_creation_outcome(outcome)
-    if kind == "transport-action-state":
-        return operation_transport.action_outcome(outcome)
-    if kind == "log-channel-effect":
-        return operation_log.channel_outcome(outcome, plan)
-    if kind == "profiler-user-cursor":
-        return operation_profiler.cursor_outcome(outcome)
-    if kind == "remote-connection-state" and not outcome.business_state_verified:
-        return operation_remote.unverified_outcome(outcome)
-    return outcome
 
 
 def _validate_import_source_control_option(

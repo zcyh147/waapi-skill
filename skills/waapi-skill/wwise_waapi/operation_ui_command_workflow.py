@@ -49,6 +49,15 @@ from .operation_ui_commands import (
 )
 
 
+UI_COMMAND_OPERATIONS = frozenset(
+    {
+        "ui.commands.execute",
+        "ui.commands.register",
+        "ui.commands.unregister",
+    }
+)
+
+
 def _ui_command_descriptor_contract() -> Mapping[str, Any]:
     """Return the closed item shape shared by register and unregister."""
 

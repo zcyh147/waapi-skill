@@ -161,8 +161,9 @@ def _test_literal_sites(kind: str) -> set[tuple[str, str | None]]:
 
 def test_public_operation_producers_own_the_current_verification_kinds() -> None:
     modules = _operation_modules()
-    tree = modules["operation_registry"]
-    prepare = _function(tree, "prepare_operation")
+    entry = _function(modules["operation_registry"], "prepare_operation")
+    assert "operation_preparation.prepare" in _called_function_names(entry)
+    prepare = _function(modules["operation_preparation"], "prepare")
 
     assert "operation_object_create.prepare" in _public_operation_branch_calls(
         prepare,
@@ -217,10 +218,12 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
 
 def test_legacy_verification_kinds_are_verifier_only_and_fixture_allowlisted() -> None:
     modules = _operation_modules()
+    entry = _function(modules["operation_registry"], "verify_prepared_operation")
+    assert "operation_postconditions.verify" in _called_function_names(entry)
     for kind, expected_fixture_sites in LEGACY_PREPARED_PREVIEW_KIND_FIXTURES.items():
         assert {
             f"{module_name}.{function}"
             for module_name, module in modules.items()
             for function in _literal_kind_functions(module, kind)
-        } == {"operation_registry.verify_prepared_operation"}
+        } == {"operation_postconditions.verify"}
         assert _test_literal_sites(kind) == expected_fixture_sites
