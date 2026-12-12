@@ -7,25 +7,34 @@ import argparse
 import os
 import subprocess
 import sys
+import sysconfig
 import venv
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 try:  # pragma: no cover - import path differs between CLI and tests
     from config import (
+        ENVIRONMENT_READY_MARKER_NAME,
+        ENVIRONMENT_SETUP_RETRY,
         PackagedScriptError,
         SKILL_DIR,
         VENV_DIR,
         environment_is_ready,
+        environment_python,
+        interpreter_is_usable,
         resolve_packaged_script,
         write_environment_ready_marker,
     )
 except ImportError:  # pragma: no cover
     from .config import (
+        ENVIRONMENT_READY_MARKER_NAME,
+        ENVIRONMENT_SETUP_RETRY,
         PackagedScriptError,
         SKILL_DIR,
         VENV_DIR,
         environment_is_ready,
+        environment_python,
+        interpreter_is_usable,
         resolve_packaged_script,
         write_environment_ready_marker,
     )
@@ -35,7 +44,7 @@ except ImportError:  # pragma: no cover
 class SkillEnvironment:
     """Manage the local venv used by the Wwise WAAPI skill."""
 
-    skill_dir: Path = SKILL_DIR
+    skill_dir: Path = field(default_factory=lambda: SKILL_DIR)
 
     @property
     def venv_dir(self) -> Path:
@@ -47,30 +56,59 @@ class SkillEnvironment:
 
     @property
     def python_executable(self) -> Path:
-        if os.name == "nt":
-            return self.venv_dir / "Scripts" / "python.exe"
-        return self.venv_dir / "bin" / "python"
+        return environment_python(self.venv_dir)
 
-    @property
-    def pip_executable(self) -> Path:
-        if os.name == "nt":
-            return self.venv_dir / "Scripts" / "pip.exe"
-        return self.venv_dir / "bin" / "pip"
+    def _check_write_locations(self) -> None:
+        root = self.venv_dir
+        venv_vars = {"base": str(root), "platbase": str(root)}
+        for path in (
+            root,
+            self.python_executable.parent,
+            root / "pyvenv.cfg",
+            Path(sysconfig.get_path("purelib", "venv", venv_vars)),
+            Path(sysconfig.get_path("platlib", "venv", venv_vars)),
+        ):
+            if path.resolve() != path:
+                raise ValueError(f"Skill-local environment setup path is redirected: {path}")
 
-    def ensure(self) -> bool:
-        """Create the venv and install dependencies when missing."""
-
+    def _repair_interpreter(self, python: Path) -> None:
         if not self.venv_dir.exists():
             venv.create(self.venv_dir, with_pip=True)
+            return
 
-        if not self.requirements_file.exists():
-            write_environment_ready_marker(self.venv_dir, self.skill_dir)
+        # venv may copy over its interpreter paths. Detach those links first
+        # so the repair never writes into their targets.
+        base_name = Path(sys._base_executable or sys.executable).name
+        names = {python.name, base_name}
+        if os.name == "nt":
+            names.update(("python_d.exe", "pythonw.exe", "pythonw_d.exe"))
+        else:
+            names.update(("python3", f"python3.{sys.version_info.minor}"))
+        for name in names:
+            path = python.with_name(name)
+            if path.is_symlink() or (path.is_file() and not interpreter_is_usable(path)):
+                path.unlink(missing_ok=True)
+        venv.create(self.venv_dir, with_pip=True, upgrade=True)
+
+    def ensure(self) -> bool:
+        """Create or repair the venv and install dependencies when needed."""
+
+        if self.is_ready():
             return True
 
-        subprocess.run(
-            [str(self.pip_executable), "install", "-r", str(self.requirements_file)],
-            check=True,
-        )
+        self._check_write_locations()
+        (self.venv_dir / ENVIRONMENT_READY_MARKER_NAME).unlink(missing_ok=True)
+        python = self.python_executable
+        if not interpreter_is_usable(python):
+            self._repair_interpreter(python)
+            if not interpreter_is_usable(python):
+                raise ValueError(f"Setup did not create a usable interpreter at {python}")
+
+        if self.requirements_file.exists():
+            subprocess.run(
+                [str(python), "-m", "pip", "install", "-r", str(self.requirements_file)],
+                check=True,
+            )
         write_environment_ready_marker(self.venv_dir, self.skill_dir)
         return True
 
@@ -91,7 +129,7 @@ class SkillEnvironment:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Prepare the Wwise WAAPI skill environment")
-    parser.add_argument("--check", action="store_true", help="Check whether the venv exists")
+    parser.add_argument("--check", action="store_true", help="Check whether the Skill venv is ready")
     parser.add_argument("--run", help="Run a script through the skill venv")
     parser.add_argument("args", nargs="*", help="Arguments passed through to the script")
     return parser
@@ -106,10 +144,17 @@ def main(argv: list[str] | None = None) -> int:
         print(env.venv_dir)
         return 0 if env.is_ready() else 1
 
-    if args.run:
-        return env.run(args.run, args.args)
+    try:
+        if args.run:
+            return env.run(args.run, args.args)
+        env.ensure()
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        print(
+            f"Skill-local environment setup failed ({exc}). {ENVIRONMENT_SETUP_RETRY}",
+            file=sys.stderr,
+        )
+        return 1
 
-    env.ensure()
     print(env.venv_dir)
     return 0
 

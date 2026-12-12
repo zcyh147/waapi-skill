@@ -13,18 +13,22 @@ from pathlib import Path
 
 try:  # pragma: no cover - import path differs between CLI and tests
     from config import (
+        ENVIRONMENT_SETUP_RETRY,
         PackagedScriptError,
         SKILL_DIR,
         VENV_DIR,
         environment_is_ready,
+        environment_python,
         resolve_packaged_script,
     )
 except ImportError:  # pragma: no cover
     from .config import (
+        ENVIRONMENT_SETUP_RETRY,
         PackagedScriptError,
         SKILL_DIR,
         VENV_DIR,
         environment_is_ready,
+        environment_python,
         resolve_packaged_script,
     )
 
@@ -98,9 +102,7 @@ def _has_gateway_version_selector_before_subcommand(arguments: list[str]) -> boo
 
 
 def venv_python() -> Path:
-    if os.name == "nt":
-        return VENV_DIR / "Scripts" / "python.exe"
-    return VENV_DIR / "bin" / "python"
+    return environment_python(VENV_DIR)
 
 
 def bootstrap_if_needed() -> None:
@@ -111,14 +113,26 @@ def bootstrap_if_needed() -> None:
     # A first-run environment bootstrap may invoke pip and print the venv path;
     # keep all of that progress visible on stderr so it cannot prefix the
     # Gateway payload and break callers that parse stdout directly.
-    subprocess.run(
-        [sys.executable, str(setup_script)],
-        check=True,
-        stdout=sys.stderr,
-    )
+    try:
+        subprocess.run(
+            [sys.executable, str(setup_script)],
+            check=True,
+            stdout=sys.stderr,
+        )
+    except subprocess.CalledProcessError as exc:
+        raise PackagedScriptError(
+            f"Skill-local environment setup exited with code {exc.returncode}. "
+            f"{ENVIRONMENT_SETUP_RETRY}"
+        ) from exc
+    except OSError as exc:
+        raise PackagedScriptError(
+            f"Could not start Skill-local environment setup ({exc}). "
+            f"{ENVIRONMENT_SETUP_RETRY}"
+        ) from exc
     if not environment_is_ready(VENV_DIR, SKILL_DIR):
         raise PackagedScriptError(
-            "Skill-local environment setup returned without a complete readiness marker."
+            "Skill-local environment setup returned without a usable interpreter "
+            f"and current dependency marker. {ENVIRONMENT_SETUP_RETRY}"
         )
 
 
@@ -251,9 +265,14 @@ def main(argv: list[str] | None = None) -> int:
         bootstrap_if_needed()
     except PackagedScriptError as exc:
         parser.error(str(exc))
-    process = subprocess.Popen(
-        [str(venv_python()), str(script_path), *script_arguments]
-    )
+    try:
+        process = subprocess.Popen(
+            [str(venv_python()), str(script_path), *script_arguments]
+        )
+    except OSError as exc:
+        parser.error(
+            f"Could not start the Skill-local interpreter ({exc}). {ENVIRONMENT_SETUP_RETRY}"
+        )
     try:
         return process.wait()
     except KeyboardInterrupt:

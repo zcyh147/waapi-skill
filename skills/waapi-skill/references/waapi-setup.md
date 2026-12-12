@@ -9,6 +9,8 @@ Use this reference when the request is primarily about connection, version selec
 3. On success, report the detected live Wwise version, endpoint, project name, and project path requested by the user.
 4. On a complete structured failure, report its reason and follow `recovery`: inspect/correct known saved values through `config-show`/`config-set`, then make at most one bounded reconnect when allowed. These task-scoped reads and connection corrections do not need another permission prompt. Service startup must already be authorized by the task. Do not scan unrelated ports/processes, search the repository, or treat saved config as live state.
 
+A Skill-local environment setup failure stops before Gateway startup. Report the setup error and the repair step shown on stderr.
+
 `status` fails closed if a successful `getInfo`/`getProjectInfo` response is not an object, or if the current Project does not expose a canonical braced GUID `id` plus non-empty `name` and `path`. The same three fields bind every transaction preview to one concrete project; a shape-drifted or identity-free Project response is never treated as a valid guard.
 
 ## Config boundary
