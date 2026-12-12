@@ -328,6 +328,8 @@ def test_owned_wafm_file_alternative_seals_and_dispatches_a_generated_data_file(
     client = ModelClient(tmp_path, version=version)
     client.responses['ak.wwise.core.getInfo']['processPath'] = str(tmp_path / 'Wwise')
     plan = {**rain_template(), 'registration_medium': 'file'}
+    # A second registration must safely reuse the first plan's artifact directory.
+    model_preview(tmp_path, 'model.registerWafm', plan, version=version, client=client)
     env, state, client, preview = model_preview(tmp_path, 'model.registerWafm', plan, version=version, client=client)
     prepared = TransactionStore(Path(state[1])).load_preview(preview['transaction_id']).artifact['prepared_operation']
     artifact = Path(prepared['dispatch']['args']['wafm'])
