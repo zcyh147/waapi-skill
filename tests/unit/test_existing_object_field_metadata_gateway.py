@@ -1,5 +1,6 @@
 """Existing-object metadata remains authoritative even without dependencies."""
 from copy import deepcopy
+from uuid import uuid4
 
 import pytest
 
@@ -12,7 +13,18 @@ from tests.unit.test_playlist_reference_gateway import preview_and_confirm, writ
 @pytest.mark.parametrize('stage', ['unchanged', 'before-execute', 'after-execute'])
 @pytest.mark.parametrize('field_kind', ['reference', 'property'])
 def test_dependency_free_field_metadata_is_bound_through_object_set_verification(tmp_path, version, stage, field_kind):
-    task = AttenuationTask(tmp_path, version, operation='object.set')
+    class SessionTask(AttenuationTask):
+        session = '{' + str(uuid4()).upper() + '}'
+
+        def call(self, uri, args=None, options=None):
+            result = super().call(uri, args, options)
+            if uri.endswith('getInfo'):
+                # Exercise reuse under a complete live-session cache identity.
+                result['sessionId'] = self.session
+                result['version']['schema'] = 110 + (int(version[:4]) - 2021)
+            return result
+
+    task = SessionTask(tmp_path, version, operation='object.set')
     task.metadata['Attenuation']['dependencies'] = []
     if field_kind == 'property':
         task.metadata['Volume'] = {'name': 'Volume', 'type': 'Real64',
@@ -26,7 +38,13 @@ def test_dependency_free_field_metadata_is_bound_through_object_set_verification
         code, declared = task.step('draft-declare-existing', '--declaration-id', 'volume',
             '--object-handle', source, '--field-value', field, '-6')
         assert code == 0, declared
+    after_discovery = len(task.calls)
     tx = preview_and_confirm(task)
+    if field_kind == 'property':
+        # Draft check and transaction preparation each need one fresh field observation.
+        volume_reads = [args for uri, args, _ in task.calls[after_discovery:]
+                        if uri.endswith('getPropertyInfo') and args.get('property') == 'Volume']
+        assert volume_reads == [{'object': FIRST, 'property': 'Volume'}] * 2
     def change_metadata():
         if field_kind == 'reference':
             task.metadata['Attenuation']['restriction']['restrictions'][0]['type'].append('Sound')

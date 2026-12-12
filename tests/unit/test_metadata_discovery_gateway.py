@@ -1172,8 +1172,8 @@ def test_metadata_discover_persists_and_reuses_exact_live_session_cache(
     durable_files = sorted((state_dir / "metadata-cache-v1").glob("*.json"))
     assert len(durable_files) == 3
 
-    # The transaction-preview metadata wrapper must be able to reuse entries
-    # seeded by the discovery command, proving both paths share one cache.
+    # The default discovery reader can reuse durable entries. Operation
+    # preparation explicitly opts into a separate, preview-local cache.
     waapi_gateway._METADATA_SESSION_CACHE.clear()
     preview_live_reads: list[
         tuple[str, Mapping[str, Any], Mapping[str, Any]]
@@ -1185,7 +1185,7 @@ def test_metadata_discover_persists_and_reuses_exact_live_session_cache(
         options: Mapping[str, Any],
     ) -> Mapping[str, Any]:
         preview_live_reads.append((uri, args, options))
-        raise AssertionError("preview repeated a durable discovery metadata read")
+        raise AssertionError("discovery repeated a durable metadata read")
 
     preview_read = waapi_gateway.metadata_cached_read_call(
         forbidden_preview_read,
@@ -1252,6 +1252,7 @@ def test_metadata_discover_persists_and_reuses_exact_live_session_cache(
 def test_exact_id_discovery_cache_is_reused_by_next_preview_process(
     tmp_path: Path,
 ) -> None:
+    # This legacy helper invocation exercises discovery-mode reuse only.
     state_dir = tmp_path / "guid-state"
     env = _gateway_env(tmp_path, state_dir=state_dir)
     client = FakeClient(_metadata_responses(tmp_path))
@@ -1283,7 +1284,7 @@ def test_exact_id_discovery_cache_is_reused_by_next_preview_process(
     ) -> Mapping[str, Any]:
         del args, options
         live_reads.append(uri)
-        raise AssertionError("preview repeated canonical-GUID metadata")
+        raise AssertionError("discovery repeated canonical-GUID metadata")
 
     preview_read = waapi_gateway.metadata_cached_read_call(
         forbidden_read,

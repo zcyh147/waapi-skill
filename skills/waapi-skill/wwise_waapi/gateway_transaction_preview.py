@@ -226,6 +226,7 @@ def create_transaction_preview(
     )
     read_call = metadata_cached_read_call(
         read_call,
+        preparing_operation=True,
         connection=connection,
         version=detected_version,
         live_info=live_info,
