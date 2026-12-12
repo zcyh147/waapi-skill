@@ -4,13 +4,13 @@ Use loading rules in `SKILL.md`: unique terminal sentinel is final; no truncatio
 
 ## Core boundaries
 
-- The only normal change path is the packaged transaction CLI: `scripts/run.py gateway.py`. Do not import builders or planners from inline Python, call `WaapiClient`, or use raw WAAPI/XML/generic call. Do not write code to bypass an unsupported boundary. That boundary does not authorize code generation.
+- Use only `scripts/run.py gateway.py`. No inline Python, builders, planners, `WaapiClient`, raw WAAPI/XML, generic calls or generated code, even for unsupported tasks.
 - POSIX: single-quote Wwise paths to preserve backslashes. One read/Gateway call per shell call.
 - Read full visible JSON. Only typed-container replies require final `WAAPI_TYPED_CONTAINER_RESPONSE_END` complete/not truncated; missing footer stops. Honor applicable integrity, then continue from that response. Truncation/omission stops; no retries.
 - For complete structured failures, follow the Skill Recovery rule and the returned receipt. A corrected read or discovery does not need another permission prompt.
 - Terminal `verify` ends the transaction.
 
-## Choose the phase and first Gateway command
+## Choose the phase
 
 Existing transactions outrank operation selection.
 
@@ -25,6 +25,8 @@ python /absolute/path/to/waapi-skill/scripts/run.py gateway.py transaction-show 
 Skip schema/catalog discovery. Incomplete JSON stops.
 
 ### New transaction
+
+Clarify intent. For review add `--design` to `operation-schema` or `request-schema`. Report Design Preview effects and limits, then stop. Never save, confirm or execute it.
 
 For a prior-query subset, exact-ID read every selected GUID and match name/type/path before the transaction contract; schema/metadata remain required.
 
@@ -41,7 +43,7 @@ A new natural-language change starts with one compact `operations` lookup; only 
 
 Follow the sole `input_mode`, including Draft steps. Gateway owns native paths/types/metadata/enums/order/batching and Preview. Use `by_path_segments` or `by_id`; an exact reflected-URI contract keeps a complete caller path as one `path` selector.
 
-For `composer`, run only its returned start and action argv. For `business_declaration`, run `draft-start` when returned. Bind exact owners, parents, and references. Supply stable facts such as `volume_db=-4`; Gateway owns native construction. Configure defaults only when requested.
+For `composer`, run only its returned start and action argv. For `business_declaration`, run `draft-start` when returned. Bind exact owners, parents, and references. Supply stable facts such as `volume_db=-4`. Gateway owns native construction. Configure defaults only when requested.
 
 Table imports start `operation-schema audio.importTabDelimited`; dynamic columns stay metadata-first. Continue preserving `--expected-revision` and `--apply` until Preview/refusal. Returned `draft-discover-fields` accepts `--list`/returned `--page`, or a same-Draft/scope `--selection` to read metadata and bind a Field Handle. Large fields expose `metadata_detail` pages and typed enum choices through `next_command`, preserving the resulting Draft revision. `--meaning` is auxiliary search. List reads do not change the Draft revision. Returned Field Handles are copied exactly; never infer or type a property/reference token. `draft-check` revalidates them.
 
@@ -138,15 +140,15 @@ For `ak.wwise.core.audio.convert` in `2024.1`/`2025.1`, use `request-schema ak.w
 
 ## Preview, policy, and continuation
 
-Unknown fields fail; there is no caller-authored request document. Never ask for confirmation while typed composition or Preview creation is still incomplete. A rejected or incomplete preview is a hard same-turn boundary. A changed target/value needs a new Preview.
+Unknown fields fail and there is no caller-authored request document. Never ask for confirmation while typed composition or Preview creation is still incomplete. A rejected or incomplete preview is a hard same-turn boundary. A changed target/value needs a new Preview.
 
-Unless a trusted caller supplied an override, omit `--state-dir`; the Gateway owns the external runtime state root. File-backed routes require loopback; On `LOCAL_WAAPI_HOST_REQUIRED`, report and stop.
+Without a trusted override omit `--state-dir`. Gateway owns the external runtime state root. Files need loopback. On `LOCAL_WAAPI_HOST_REQUIRED`, report and stop.
 
-- `read_only`: block executable Preview.
-- `ask_before_changes`: present expected result/risk, say unchanged, and ask.
-- `allow_changes`: after Preview, announce the concrete impending change and continue.
+- `read_only` blocks changes.
+- `ask_before_changes` needs later consent. Explain effects/risks and unchanged state, then ask.
+- `allow_changes` requires notice before each change.
 
-`policy_authorized` is separate durable authorization; no extra approval.
+`policy_authorized` grants separate durable authorization.
 
 ## Continue only from Gateway-owned commands
 

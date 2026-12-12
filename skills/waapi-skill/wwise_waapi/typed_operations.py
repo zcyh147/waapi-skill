@@ -492,11 +492,12 @@ def _metadata_scope_selection_contract() -> dict[str, Any]:
     }
 
 
-def inline_operation_contract(operation: str, version: str) -> dict[str, Any]:
+def inline_operation_contract(operation: str, version: str, *, design: bool = False) -> dict[str, Any]:
     """Return one concise, exact-version continuation for public discovery."""
 
     if operation not in INLINE_OPERATIONS:
         raise TypedOperationInputError(f"No inline typed adapter exists for {operation!r}")
+    flag = "--design" if design else "--apply"
     fields: list[str] = ["--object SELECTOR"]
     schema_digest = operation_request_schema_digest(operation, version)
     continuation: dict[str, Any] = {
@@ -508,16 +509,16 @@ def inline_operation_contract(operation: str, version: str) -> dict[str, Any]:
             operation,
             "--schema-digest",
             schema_digest,
-            "--apply",
+            flag,
         ],
-        "required_flag": "--apply",
+        "required_flag": flag,
         "assembly_order": [
             "copy_every_gateway_argv_prefix_element_in_order",
             "append_each_business_field_as_separate_argv",
         ],
         "gateway_argv_prefix_copy_policy": {
             "verbatim": True,
-            "required_flag_included": "--apply",
+            "required_flag_included": flag,
             "omission_or_reordering": "invalid",
         },
     }

@@ -30,6 +30,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi.recovery import PREWRITE_GUARD_REJECTION, recovery_receipt
+from wwise_waapi.design_preview import design_preview, design_receipt, design_start  # noqa: E402
 from wwise_waapi.draft_authorization import DraftAction, draft_action, transaction_capability  # noqa: E402
 from wwise_waapi.native_catalog import (NATIVE_CATALOG_ROOT, NATIVE_HOSTS, load_native_catalog, native_capability)  # noqa: E402
 from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -1647,6 +1648,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Return the one typed construction continuation for a migrated WAAPI API",
     )
     request_schema.add_argument("api")
+    request_schema.add_argument("--design", action="store_true")
 
     layout_read = subparsers.add_parser(
         "layout-read", help="Inspect layouts and views through a bounded Authoring read",
@@ -1735,7 +1737,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     typed_zero_call.add_argument("api")
     typed_zero_call.add_argument("--schema-digest", required=True)
-    typed_zero_call.add_argument(
+    zero_intent = typed_zero_call.add_mutually_exclusive_group()
+    zero_intent.add_argument("--design", action="store_true")
+    zero_intent.add_argument(
         "--apply",
         action="store_true",
         help="Enter the existing Preview authorization lifecycle for a change",
@@ -1794,7 +1798,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--io-root",
         help="Absolute caller-owned I/O authority for an isolated typed route",
     )
-    typed_call.add_argument(
+    call_intent = typed_call.add_mutually_exclusive_group()
+    call_intent.add_argument("--design", action="store_true")
+    call_intent.add_argument(
         "--apply",
         action="store_true",
         help="Enter the existing Preview authorization lifecycle for a change",
@@ -1842,7 +1848,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     typed_operation.add_argument("operation", choices=tuple(sorted(INLINE_OPERATIONS)))
     typed_operation.add_argument("--schema-digest", required=True)
-    typed_operation.add_argument("--apply", action="store_true", required=True)
+    operation_intent = typed_operation.add_mutually_exclusive_group(required=True)
+    operation_intent.add_argument("--apply", action="store_true")
+    operation_intent.add_argument("--design", action="store_true")
     typed_operation.add_argument("--ttl", type=int, default=DEFAULT_PREVIEW_TTL_SECONDS)
     typed_operation.add_argument("--object", nargs="+", dest="typed_object")
     typed_operation.add_argument("--text")
@@ -2379,6 +2387,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Describe one closed operation request shape, versioned CLI templates when applicable, and its execution boundary offline",
     )
     operation_schema.add_argument("operation")
+    operation_schema.add_argument("--design", action="store_true")
     query_schema = subparsers.add_parser(
         "query-schema",
         help="Browse the offline object query directory (summary by default)",
@@ -2470,6 +2479,7 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     draft_start.add_argument("operation")
+    draft_start.add_argument("--design", action="store_true")
 
     draft_start_undo_child = subparsers.add_parser(
         "draft-start-undo-child",
@@ -5285,9 +5295,9 @@ def preflight_typed_request_input(
         )
     args.typed_io_root = args.io_root if isolated else None
     requires_preview = capability.execution_contract["effect"] != "read"
-    if not requires_preview and args.apply:
-        raise GatewayInputError("typed-call --apply is reserved for changes")
-    if requires_preview and not args.apply:
+    if not requires_preview and (args.apply or args.design):
+        raise GatewayInputError("typed-call --apply is reserved for changes, as is --design")
+    if requires_preview and not (args.apply or args.design):
         raise GatewayInputError(
             "typed-call requires --apply to enter the Preview lifecycle for this API"
         )
@@ -5706,9 +5716,9 @@ def preflight_typed_zero_input(
             + ", ".join(contract.gateway_commands)
         )
     requires_preview = execution.get("effect") != "read"
-    if not requires_preview and execution.get("effect") == "read" and args.apply:
-        raise GatewayInputError("typed-zero-call --apply is reserved for changes")
-    if execution.get("effect") != "read" and not args.apply:
+    if not requires_preview and (args.apply or args.design):
+        raise GatewayInputError("typed-zero-call --apply is reserved for changes, as is --design")
+    if requires_preview and not (args.apply or args.design):
         raise GatewayInputError(
             "typed-zero-call requires --apply to enter the Preview lifecycle for this API"
         )
@@ -7693,7 +7703,7 @@ def fixed_command_route_payload(capability: CapabilityRecord) -> dict[str, Any]:
     }
 
 
-def core_business_route_payload(version: str, api: str) -> dict[str, Any]:
+def core_business_route_payload(version: str, api: str, *, design: bool = False) -> dict[str, Any]:
     """Expose one reviewed Core declaration without reflected typed fields."""
 
     contract = (
@@ -7719,6 +7729,11 @@ def core_business_route_payload(version: str, api: str) -> dict[str, Any]:
     )
     start = contract["start"]
     bounded_read = contract["execution_shape"] == "bounded_read"
+    if design:
+        if bounded_read or draft_action(api, version) in (DraftAction.TERMINAL_READ, DraftAction.READ_TRANSACTION):
+            raise GatewayInputError("Design Preview is reserved for proposed changes.")
+        start = design_start(start)
+        contract = {**contract, "start": start}
     argv_key = "gateway_argv_prefix" if bounded_read else "gateway_argv"
     continuation_argv = start.get(argv_key)
     if not isinstance(continuation_argv, list):
@@ -9268,6 +9283,10 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                 )
             except CapabilityNotFoundError:
                 capability = None
+        if getattr(args, "design", False) and capability is not None and (
+            capability.execution_contract["effect"] == "read" or capability.preferred_route == "fixed_command"
+        ):
+            raise GatewayInputError("Design Preview is reserved for proposed changes.")
         if args.api in LAYOUT_READ_URIS:
             if args.command != "request-schema":
                 raise GatewayInputError("Layout reads use request-schema and its closed layout-read continuation")
@@ -9290,7 +9309,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             args.command == "request-schema"
             and core_business_route_available(args.api, versions[0])
         ):
-            return core_business_route_payload(versions[0], args.api)
+            return core_business_route_payload(versions[0], args.api, design=args.design)
         if core_business_route_available(args.api, versions[0]):
             raise GatewayInputError(
                 f"{args.api} uses its closed Core business declaration; "
@@ -9319,7 +9338,9 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                     f"{dedicated_zero} as its single business entry."
                 )
         if args.command == "request-schema":
-            return contract.as_gateway_payload()
+            if args.design and contract.effect == "read":
+                raise GatewayInputError("Design Preview is reserved for proposed changes.")
+            return contract.as_gateway_payload(design=args.design)
         draft_shape = contract.as_gateway_payload()["input_shape"] == "draft"
         query_shape = False
         topic_prefix = (
@@ -9910,6 +9931,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             )
         started = store.start(
             connection_binding=parent.connection_binding,
+            intent=parent.intent,
             operation=args.operation,
             version=parent.version,
             schema_digest=operation_draft_schema_digest(
@@ -9961,8 +9983,13 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
         store = OperationDraftStore(
             resolve_transaction_state_directory(args, env=env)
         )
+        if args.design and draft_action(args.operation, request_version) in (
+            DraftAction.TERMINAL_READ, DraftAction.READ_TRANSACTION,
+        ):
+            raise GatewayInputError("Design Preview is reserved for proposed changes.")
         started = store.start(
             connection_binding={"configuration": selected_connection_binding(env)},
+            intent="design" if args.design else "standard",
             operation=args.operation,
             version=request_version,
             schema_digest=schema_digest,
@@ -10670,6 +10697,10 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                 spec.name,
                 request_version,
             )
+            if args.design:
+                composer = payload["composer"]
+                composer.pop("seal", None)
+                composer["start"] = design_start(composer["start"])
         if normal_business and request_version is not None:
             business_contract = operation_business_contract(
                 spec.name,
@@ -10683,6 +10714,12 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                     "$ref": "#/business_adapter/rtpc_declaration/new_control_input"
                 }
             start = dict(business_contract["start"])
+            if args.design:
+                start = design_start(start)
+                if "commands" in business_contract:
+                    business_contract["commands"] = [
+                        step for step in business_contract["commands"] if step != "preview-from-draft"
+                    ]
             gateway_argv = start.pop("gateway_argv", None)
             if gateway_argv is not None:
                 start.pop("copy_instruction", None)
@@ -10699,6 +10736,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             payload["typed_operation"] = inline_operation_contract(
                 spec.name,
                 request_version,
+                design=args.design,
             )
         return payload
     if args.command in {"transaction-show", "confirm", "reject"}:
@@ -11443,6 +11481,8 @@ def require_persisted_connection_binding(
         record = OperationDraftStore(
             resolve_transaction_state_directory(args, env=env)
         ).inspect(args.draft_id, task_authority=args.task_authority)
+        if record.intent is None or args.command == "preview-from-draft":
+            record.require_standard_intent()
         binding = record.connection_binding
         if binding is None:
             raise GatewayInputError(
@@ -17403,6 +17443,7 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
             '--task-authority', started.task_authority, '--expected-revision', str(parent.revision)], state_dir=args.state_dir)
         return payload
     parent = store.inspect(args.owner_id, task_authority=args.task_authority)
+    parent.require_standard_intent()
     require(parent.revision == args.expected_revision, 'Baseline parent revision changed')
     materialized = store.materialize_request(parent.draft_id, task_authority=args.task_authority,
         expected_revision=args.expected_revision, schema_digest=operation_draft_schema_digest(parent.operation, detected_version),
@@ -17539,6 +17580,11 @@ def dispatch_operation_draft_check(
             and "voice_source_staging" not in request_payload.get("arguments", {})):
         from wwise_waapi.voice_source_staging import observed_atomic_boundary
         if observed_atomic_boundary(request_payload, live_info):
+            if inspected.intent == "design":
+                raise GatewayInputError(
+                    "Design limitation: this Console build cannot prove atomic Voice and localized "
+                    "Source creation. Separate changes would be required. Nothing was created."
+                )
             session = BusinessDeclarationSession.from_dict(inspected.composition["business_session"])
             atomic_required = session.settings.get("voice_source_completion") == "atomic-required"
             payload = operation_draft_payload(args.command, inspected, offline=False, state_dir=args.state_dir,
@@ -17838,8 +17884,11 @@ def dispatch_operation_draft_check(
     runtime_fingerprint = runtime_guard.get("fingerprint")
     if not isinstance(runtime_fingerprint, str):
         raise GatewayInputError("Checked runtime guard lacks its fingerprint")
+    design = materialized.record.intent == "design"
     record = store.record_check(
         args.draft_id,
+        design_preview=design_preview(business_operation, prepared) if design else None,
+        design_policy=load_gateway_config(env).config.project_modification_policy if design else None,
         task_authority=args.task_authority,
         expected_revision=args.expected_revision,
         schema_digest=schema_digest,
@@ -17852,7 +17901,7 @@ def dispatch_operation_draft_check(
             {key: prepared['pre_state']['source_copy_saved_proof'][key] for key in ('graph_format', 'source_id', 'destination_id', 'authority', 'files')}
             if prepared.get('pre_state', {}).get('source_copy_saved_proof', {}).get('status') == 'baseline_save_pending' else None),
         business_preview=(
-            None if compiled_business is None else compiled_business.preview
+            None if design or compiled_business is None else compiled_business.preview
         ),
     )
     payload = operation_draft_payload(
@@ -17870,6 +17919,9 @@ def dispatch_operation_draft_check(
             "project_call": dispatch_call_summary(project_call),
         }
     )
+    if design:
+        payload["agent_result"] = payload.pop("agent_result")
+        return payload
     if (
         record.composition is not None
         and record.composition.get("compound_parent") is not None
@@ -19528,6 +19580,7 @@ def dispatch_business_compound_undo_plan(
             CompoundUndoSnapshotScope(
                 store=binding.store,
                 parent_draft_id=binding.record.draft_id,
+                parent_intent=binding.record.intent,
                 parent_task_authority=args.task_authority,
                 parent_revision=binding.record.revision,
                 parent_context=binding.context,
@@ -21438,11 +21491,15 @@ def dispatch_operation_draft_preview(
                 "live_version": detected_version,
             },
         )
+    inspected.require_standard_intent()
     # Some checked Business Drafts are themselves closed requests to preview a
     # project change.  Do not make the caller restate that fact with the easily
     # misread generic ``--apply`` transport flag.
-    if draft_action(inspected.operation, inspected.version) is DraftAction.CHANGE_WITH_IMPLICIT_APPLY:
+    action = draft_action(inspected.operation, inspected.version)
+    if action is DraftAction.CHANGE_WITH_IMPLICIT_APPLY:
         args.apply = True
+    elif action is DraftAction.CHANGE and not args.apply:
+        raise GatewayInputError("Change intent is missing. Follow the exact checked continuation.")
     policy = load_gateway_config(env).config.project_modification_policy
     reservation: Any | None = None
     reserve_transaction_id: Callable[[], str] | None = None
@@ -21815,6 +21872,11 @@ def create_transaction_preview(
         prepared.get("pre_state"),
         "prepared pre-state",
     )
+    if getattr(args, "design", False):
+        operation = canonical_request["operation"]
+        if operation == "waapi.call":
+            operation = canonical_request["arguments"]["api"]
+        return design_receipt(args.command, design_preview(operation, prepared))
     if pre_state.get('source_copy_saved_proof', {}).get('status') == 'baseline_save_pending':
         raise GatewayInputError('Selected project documents are dirty; follow the checked Draft baseline Save continuation or explicitly decline it before copy Preview.')
     sealed_contract = pre_state.get("execution_contract")
@@ -31641,6 +31703,18 @@ def operation_draft_payload(
 ) -> dict[str, Any]:
     """Project bounded lifecycle facts without inventing adapter-owned fields."""
 
+    if record.intent == "design" and record.check is not None:
+        receipt = design_receipt(command, record.check["design_preview"], offline=offline)
+        draft = {
+            "draft_id": record.draft_id, "revision": record.revision, "intent": "design",
+            "lifecycle_state": record.state.value, "check": {"status": "passed"},
+        }
+        if command == "draft-check" and (record.composition or {}).get("compound_parent"):
+            draft["next_action_binding"] = _business_next_action_binding(
+                record, task_authority=task_authority, state_dir=state_dir,
+            )
+        return {"draft": draft, **receipt}
+
     read_only_draft = (
         record.operation not in LAYOUT_MUTATION_URIS | MODEL_OPERATIONS
         and record.operation.startswith("ak.")
@@ -32583,6 +32657,8 @@ def operation_draft_payload(
                     }
                 },
             }
+    if record.intent == "design":
+        draft["intent"] = "design"
     return {
         "contract": GATEWAY_RESULT_CONTRACT,
         "ok": True,

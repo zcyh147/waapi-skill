@@ -1668,3 +1668,62 @@ def test_reference_music_stinger_binding_is_unavailable_outside_pinned_versions(
         client_factory=lambda _url: pytest.fail("unsupported version fails offline"))
     assert code == 2, rejected
     assert "draft" not in rejected
+
+
+@pytest.mark.parametrize("policy", ["allow_changes", "ask_before_changes", "read_only"])
+def test_design_rename_is_review_only(tmp_path: Path, policy: str) -> None:
+    env = gateway_env(tmp_path, policy=policy)
+    client = ObjectLifecycleClient()
+
+    def submit(*argv: str, expected=0):
+        code, payload = waapi_gateway.execute_gateway(
+            ["--state-dir", str(tmp_path / "state"), *argv],
+            env=env, client_factory=lambda _url: client,
+        )
+        assert code == expected, payload
+        return payload
+
+    schema = submit("operation-schema", "object.setName", "--design")
+    start = schema["business_adapter"]["start"]["next_command"]
+    assert "--design" in start["gateway_argv"]
+    started = submit(*start["gateway_argv"])
+    draft_id = started["draft"]["draft_id"]
+    authority = started["task_authority"]
+    owner = (draft_id, "--task-authority", authority)
+    submit("draft-bind-object", *owner, "--expected-revision", "1", "--object-id", OBJECT_GUID)
+    submit("draft-declare-object-change", *owner, "--expected-revision", "2", "--new-name", "Rain")
+    checked = submit("draft-check", *owner, "--expected-revision", "3")
+    inspected = submit("draft-inspect", *owner)
+    assert checked["design_preview"] == inspected["design_preview"]
+    for receipt in (checked, inspected):
+        assert receipt["draft"]["revision"] == 4
+        review = receipt["design_preview"]
+        assert list(receipt)[-1] == "agent_result" and receipt["agent_result"] == review
+        assert review["operation"] == "object.setName"
+        assert review["targets"][0]["name"] == "OldName"
+        assert review["expected"]["expected_name"] == "Rain"
+        assert review["limitations"]
+        assert receipt["executed"] is False
+        for forbidden in (authority, "next_command", "confirmation_token", "policy_authorized",
+                          "transaction_id", "preview-from-draft", "native_request"):
+            assert forbidden not in json.dumps(receipt)
+    for flags in ([], ["--apply"]):
+        submit("preview-from-draft", *owner, "--expected-revision", "4", *flags, expected=2)
+    refreshed = submit("draft-check", *owner, "--expected-revision", "4")
+    assert refreshed["draft"]["revision"] == 5
+    assert refreshed["design_preview"] == checked["design_preview"]
+    assert "next_command" not in refreshed
+    submit("draft-check", *owner, "--expected-revision", "4", expected=2)
+    if policy != "ask_before_changes":
+        actual = submit("draft-start", "object.setName")
+        change = (actual["draft"]["draft_id"], "--task-authority", actual["task_authority"])
+        submit("draft-bind-object", *change, "--expected-revision", "1", "--object-id", OBJECT_GUID)
+        submit("draft-declare-object-change", *change, "--expected-revision", "2", "--new-name", "Rain")
+        change_check = submit("draft-check", *change, "--expected-revision", "3")
+        preview = submit(*change_check["next_command"]["gateway_argv"], expected=2 if policy == "read_only" else 0)
+        if policy == "allow_changes":
+            assert preview["state"] == "policy_authorized"
+            assert preview["next_command"]["command"] == "execute"
+        else:
+            assert "read_only" in preview["message"]
+    assert all(uri != "ak.wwise.core.object.setName" for uri, *_ in client.calls)
