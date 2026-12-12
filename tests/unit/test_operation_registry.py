@@ -20,6 +20,7 @@ from wwise_waapi.operation_import import (  # pyright: ignore[reportMissingImpor
 from wwise_waapi.business_declarations import BusinessDeclarationError
 from wwise_waapi.compound_undo_business import build_compound_undo_child_snapshot
 from wwise_waapi.typed_operations import compound_child_request_contract
+from wwise_waapi.operation_import_fields import _materialize_audio_import_dynamic_rows
 from wwise_waapi.operation_registry import (  # pyright: ignore[reportMissingImports]
     BUSINESS_DECLARATION_INPUT_MODE,
     COMPOSER_INPUT_MODE,
@@ -29,7 +30,6 @@ from wwise_waapi.operation_registry import (  # pyright: ignore[reportMissingImp
     UNDO_GROUP_INNER_URIS_BY_VERSION,
     OperationContractError,
     OperationInputModeLane,
-    _materialize_audio_import_dynamic_rows,
     describe_operation,
     list_operation_specs,
     operation_input_mode,
