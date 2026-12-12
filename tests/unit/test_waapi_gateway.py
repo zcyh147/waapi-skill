@@ -26,7 +26,7 @@ from tests.semantic.support.codex_filesystem_security import (
 )
 
 import wwise_waapi.dispatcher as dispatcher_module
-from wwise_waapi import gateway_config, gateway_contracts, gateway_dispatch, gateway_transport
+from wwise_waapi import gateway_config, gateway_contracts, gateway_dispatch, gateway_topic_stream, gateway_transport
 from wwise_waapi.operation_registry import OPERATION_SPECS
 from wwise_waapi.builders.query import (  # pyright: ignore[reportMissingImports]
     MAX_ADVANCED_RETURN_EXPRESSION_BYTES,
@@ -5592,7 +5592,7 @@ def test_stream_topic_invalid_idle_timeout_rejected_before_connection(tmp_path: 
 def test_stream_topic_matching_events_restart_idle_clock(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from types import SimpleNamespace
     clock = [0.0]
-    monkeypatch.setattr(waapi_gateway, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    monkeypatch.setattr(gateway_topic_stream, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     topic = "ak.wwise.core.object.created"
     client = FakeClient({"ak.wwise.core.getInfo": live_info()}, subscription_events={
         topic: [{"object": {"id": f"{{00000000-0000-0000-0000-{i:012x}}}", "name": "Sound"}} for i in range(3)]})
@@ -5719,7 +5719,7 @@ def test_stream_topic_bounds_cumulative_event_record_output(
     )
     records: list[Mapping[str, Any]] = []
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_topic_stream,
         "TOPIC_STREAM_EVENT_OUTPUT_LIMIT_BYTES",
         2048,
     )
@@ -5766,7 +5766,7 @@ def test_stream_topic_cancellation_reports_subscription_cleanup(
 
     event_stream = InterruptingStream()
     monkeypatch.setattr(
-        waapi_gateway.SubscriptionManager,
+        gateway_topic_stream.SubscriptionManager,
         "open_stream",
         lambda *args, **kwargs: event_stream,
     )
