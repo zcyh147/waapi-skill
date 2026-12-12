@@ -20,7 +20,13 @@ from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
 from wwise_waapi import gateway_config, gateway_connection, gateway_copy, gateway_dispatch, gateway_operations
-from wwise_waapi import gateway_transaction_limits, gateway_transaction_preview, gateway_transaction_review
+from wwise_waapi import (
+    gateway_transaction_guard,
+    gateway_transaction_limits,
+    gateway_transaction_preview,
+    gateway_transaction_review,
+    gateway_transaction_undo,
+)
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -4510,7 +4516,7 @@ def test_large_successful_execute_is_bounded_but_journal_and_verify_stay_exact(
         tmp_path=tmp_path,
         state_dir=state_dir,
     )
-    real_validate_roles = waapi_gateway.validate_prepared_roles
+    real_validate_roles = gateway_transaction_guard.validate_prepared_roles
 
     def large_successful_role_validation(
         prepared: Mapping[str, Any],
@@ -4545,7 +4551,7 @@ def test_large_successful_execute_is_bounded_but_journal_and_verify_stay_exact(
         return result
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_guard,
         "validate_prepared_roles",
         large_successful_role_validation,
     )
@@ -8487,7 +8493,7 @@ def test_undo_group_success_keeps_one_phase_copy_below_the_final_gateway_ceiling
             return {"section": "result", "unresolved_refs": []}
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_undo,
         "validate_semantic_result",
         lambda *args, **kwargs: AcceptedResultValidation(),
     )
@@ -8815,7 +8821,7 @@ def test_undo_group_accumulated_result_limit_stops_inner_and_attempts_cancel(
 ) -> None:
     state_dir = tmp_path / "state"
     transaction = preview_and_confirm_undo_group(tmp_path=tmp_path, state_dir=state_dir)
-    monkeypatch.setattr(waapi_gateway, "UNDO_GROUP_MAX_ACCUMULATED_RESULT_BYTES", 8 * 1024)
+    monkeypatch.setattr(gateway_transaction_undo, "UNDO_GROUP_MAX_ACCUMULATED_RESULT_BYTES", 8 * 1024)
 
     class AcceptedResultValidation:
         unresolved_refs: tuple[str, ...] = ()
@@ -8824,7 +8830,7 @@ def test_undo_group_accumulated_result_limit_stops_inner_and_attempts_cancel(
             return {"section": "result", "unresolved_refs": []}
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_undo,
         "validate_semantic_result",
         lambda *args, **kwargs: AcceptedResultValidation(),
     )
