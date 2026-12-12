@@ -7910,9 +7910,14 @@ def test_generate_soundbank_verify_rejects_endpoint_drift_without_project_probe(
     assert verify_client.calls == []
 
 
+@pytest.mark.parametrize("relative_path", [
+    pytest.param("wwise_waapi/canonical.py", id="operation"),
+    pytest.param("scripts/config.py", id="launcher"),
+])
 def test_generate_soundbank_verify_rejects_runtime_drift_without_project_probe(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    relative_path: str,
 ) -> None:
     state_dir = tmp_path / "generate-soundbank-state"
     transaction, _, _, _ = execute_generate_soundbank_successfully(
@@ -7929,9 +7934,9 @@ def test_generate_soundbank_verify_rejects_runtime_drift_without_project_probe(
         target = copied_skill / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-    changed_runtime = copied_skill / "wwise_waapi" / "canonical.py"
+    changed_runtime = copied_skill / relative_path
     changed_runtime.write_text(
-        changed_runtime.read_text(encoding="utf-8") + "\n# runtime drift\n",
+        (source_skill / relative_path).read_text(encoding="utf-8") + "\n# runtime drift\n",
         encoding="utf-8",
     )
     monkeypatch.setattr(gateway_config, "SKILL_ROOT", copied_skill)
