@@ -8,6 +8,7 @@ from typing import Any, Mapping
 
 import pytest
 
+from wwise_waapi import gateway_schema_binding
 from wwise_waapi.schema_inventory import load_definition_graph
 from wwise_waapi.operation_composer import draft_operation_request_contract
 from wwise_waapi.typed_operations import TypedOperationInputError
@@ -156,7 +157,7 @@ def test_gateway_discloses_opaque_choice_for_exact_dynamic_key(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     rows = next(field for field in contract.fields if field.name == "rows")
 
     code, initial = gateway.execute_gateway(
@@ -237,7 +238,7 @@ def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     matrix = next(field for field in contract.fields if field.name == "matrix")
 
     code, inner = gateway.execute_gateway(
@@ -308,7 +309,7 @@ def test_anchored_regex_requires_exact_member_key_disclosure(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     rows = next(field for field in contract.fields if field.name == "rows")
     code, payload = gateway.execute_gateway(
         [
@@ -365,7 +366,7 @@ def test_nested_options_local_reference_keeps_its_origin_section(
         },
         graph=load_definition_graph("2025.1"),
     )
-    monkeypatch.setattr(gateway, "request_contract", lambda _version, _api: contract)
+    monkeypatch.setattr(gateway_schema_binding, "request_contract", lambda _version, _api: contract)
     matrix = next(field for field in contract.fields if field.name == "matrix")
     assert matrix.section == "options"
     code, inner = gateway.execute_gateway(
