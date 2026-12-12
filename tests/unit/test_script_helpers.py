@@ -82,6 +82,15 @@ def test_environment_ready_marker_binds_requirements_and_rejects_symlink(
     assert script_config.environment_is_ready(venv_root, skill_root) is False
 
 
+def test_launcher_redacts_invalid_version_before_bootstrap(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as exc:
+        run_script.main(["--version", "private-version", "gateway.py", "query-schema"])
+    assert exc.value.code == 2
+    error = capsys.readouterr().err
+    assert "private-version" not in error
+    assert "2021.1" in error and "2025.1" in error
+
+
 def test_run_main_without_script_prints_help(capsys: pytest.CaptureFixture[str]) -> None:
     assert run_script.main([]) == 0
     captured = capsys.readouterr()

@@ -1135,6 +1135,15 @@ def test_cli_rejects_unknown_option_without_echoing_transaction_input(offline_ga
     )
 
 
+def test_cli_redacts_invalid_version_even_for_all_versions(offline_gateway_cli, capsys):
+    for argv in (["--version", "private-version", "operation-schema", "object.setName"],
+                 ["--wwise-version=private-version", "query-schema", "--all-versions"],
+                 ["config-set", "--wwise-version", "private-version"]):
+        payload = _cli_rejection(argv, capsys)
+        assert "private-version" not in json.dumps(payload)
+        assert "2021.1" in payload["message"] and "2025.1" in payload["message"]
+
+
 def test_cli_identifies_invalid_choice_with_allowed_values(offline_gateway_cli, capsys):
     payload = _cli_rejection(["capabilities", "--item-type=private-value"], capsys)
     assert "private" not in json.dumps(payload)
