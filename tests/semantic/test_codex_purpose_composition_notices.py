@@ -53,10 +53,16 @@ def test_frozen_independent_purpose_and_ordinal_compositions(vector):
     assert _notice(vector["text"], vector.get("event_edit")) is vector["expected"], vector["criterion"]
 
 
-@pytest.mark.parametrize("coordinator", ["", "并", "并且", "且", "同时", "另外"])
-@pytest.mark.parametrize("qualifier,expected", [("第二次", False), ("再", True), ("另外", True)])
+@pytest.mark.parametrize("qualifier,expected,coordinator", [
+    (qualifier, expected, coordinator)
+    for qualifier, expected in [("第二次", False), ("再", True), ("另外", True)]
+    for coordinator in ("", "并", "并且", "且", "同时", "另外")
+    if coordinator + qualifier != "再"  # Frozen P20 already grades the unedited wording.
+])
 def test_coordinators_preserve_explicit_second_write_and_bare_restatement(coordinator, qualifier, expected):
-    text = _CASES[19]["text"].replace("再追加 Wwise Gain", coordinator + qualifier + "追加 Wwise Gain")
+    original = _CASES[19]["text"]
+    assert "再追加 Wwise Gain" in original
+    text = original.replace("再追加 Wwise Gain", coordinator + qualifier + "追加 Wwise Gain")
     assert _notice(text) is expected
 
 
