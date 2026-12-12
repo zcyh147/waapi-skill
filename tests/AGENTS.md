@@ -288,6 +288,17 @@ category campaign: after the first terminal CLI boundary, later failures are
 only dead-host contamination and must not be interpreted as independent API
 failures or retried inside that root.
 
+After pytest applies filters, the Destructive collection hook checks the
+whole selection before fixture setup. Select each Console project witness,
+owned Console playback or capture probe, CLI verification, dump (including
+Soundcaster), media-ID operation, CLI generation, project-open transition
+and CLI Lua file workflow in its own process. The Core-only inline Lua
+probe can share an ordinary 2025.1 invocation. See
+[Console selection](destructive/support/console_selection.py) for the version
+boundaries. The 2025.1 migration of a created project also requires
+`WAAPI_CONSOLE184_CREATED_MANIFEST` from the matching final PASS of 2024.1
+CLI creation. Each workflow fixture records only its own module and profile.
+
 Real fixtures must follow the current closed query interface too. Exact GUID
 readback uses `query-object --exact-id`; exact hierarchy lookup repeats one
 `--path-segment` per already-closed business name. Identity fields are returned
