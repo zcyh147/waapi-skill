@@ -526,3 +526,40 @@ def _read_object_list(
         version=version,
     )
     return rows
+
+
+def _resolve_object_type(
+    requested: str,
+    *,
+    catalog: Sequence[ObjectTypeMetadataRecord],
+) -> ObjectTypeMetadataRecord:
+    token = _object_type_token(requested)
+    matches = [row for row in catalog if token in {_object_type_token(row.name), _object_type_token(row.type)}]
+    if len(matches) != 1:
+        raise OperationContractError(
+            "INVALID_OBJECT_TYPE",
+            "Object type must resolve to exactly one live getTypes row.",
+            details={"requested": requested, "matches": [row.as_dict() for row in matches]},
+        )
+    row = matches[0]
+    _require_object_class_id(row.class_id)
+    forbidden = {
+        "workunit",
+        "effect",
+        "source",
+        "audiodevice",
+        "metadata",
+        "musicclip",
+        "musicclipmidi",
+        "musicsequence",
+        "musictracksequence",
+        "stinger",
+        "musicstinger",
+    }
+    if _object_type_token(row.type) in forbidden or _object_type_token(row.name) in forbidden:
+        raise OperationContractError(
+            "UNSUPPORTED_OBJECT_TYPE",
+            "The closed object-tree DSL does not create Work Units, plug-ins, Metadata, Clips, Sequences, or Stingers.",
+            details={"requested": requested, "resolved": row.as_dict()},
+        )
+    return row

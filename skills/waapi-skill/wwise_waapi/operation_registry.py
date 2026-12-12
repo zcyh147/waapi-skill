@@ -68,7 +68,12 @@ from .builders.debug_lua import (
 from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
 from .builders.soundbank import SoundBankBuilder
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
-from . import operation_object_fields, operation_object_text, operation_platform_link
+from . import (
+    operation_object_fields,
+    operation_object_text,
+    operation_platform_link,
+    operation_rtpc,
+)
 from .operation_conditions import (
     _condition_metadata_assertions,
     _new_object_class_metadata_assertions,
@@ -77,7 +82,6 @@ from .operation_conditions import (
 from .operation_field_dependencies import _apply_reference_activation_dependencies
 from .operation_field_metadata import (
     _compound_platform_guid,
-    _is_finite_waapi_number,
     _metadata_is_reference,
     _non_empty_string,
     _read_property_info,
@@ -98,6 +102,10 @@ from .operation_field_values import (
     _require_stored_reference_clear_observation,
     _stored_reference_clear_observation as _stored_reference_clear_observation,
     _typed_value_equal,
+)
+from .operation_graph_arguments import (
+    _GRAPH_RESULT_BINDINGS_ARGUMENT_SCHEMA,
+    _OBJECT_PROPERTY_ARGUMENT_SCHEMA,
 )
 from .operation_identity import (
     _require_exact_keys,
@@ -123,7 +131,6 @@ from .operation_object_reads import (
     _object_type_token,
     _ordinary_object_type_matches,
     _PLUGIN_GUID,
-    _prove_omitted_object_list_empty,
     _read_direct_children,
     _read_object_id_rows,
     _read_object_list,
@@ -131,6 +138,7 @@ from .operation_object_reads import (
     _read_object_path_rows,
     _read_object_type_catalog,
     _require_object_class_id,
+    _resolve_object_type,
     _valid_object_id,
     OBJECT_GET_TYPES_URI,
     OBJECT_LIST_SNAPSHOT_FIELDS,
@@ -138,9 +146,20 @@ from .operation_object_reads import (
 from .operation_object_text import _reject_non_intrinsic_object_name_operation
 from .operation_platform_link import OBJECT_IS_LINKED_URI
 from .operation_preview import _closed_operation_preview, OBJECT_SET_URI
-from .operation_reference_targets import (
-    _read_shared_reference_target,
-    _require_reference_target_allowed,
+from .operation_reference_targets import _require_reference_target_allowed
+from .operation_rtpc_rows import (
+    _OBJECT_SET_RTPC_NODE_ARGUMENT_SCHEMA,
+    _observe_owned_reference_result,
+    _owned_control_input_assertions,
+    _owned_rtpc_outcome_signature,
+    _prepare_owned_control_replacement,
+    _require_owned_control_input_reference,
+    _resolve_graph_rtpc_target,
+    _rtpc_baseline_identities,
+    _RTPC_CONTROL_INPUT_ARGUMENT_SCHEMA,
+    _rtpc_pair_key,
+    _RTPC_POINT_ARGUMENT_SCHEMA,
+    _validate_graph_rtpc_capacity,
 )
 from .operation_verification import _verification, VERIFICATION_RESULT_CONTRACT, VerificationResult
 from . import operation_switch_assignment as switch_assignment
@@ -179,7 +198,6 @@ from .metadata_restrictions import (
     MetadataRestrictionError,
     condition_values_equal,
     is_master_bus_visibility_dependency,
-    reference_type_token,
 )
 from .operation_import import (
     AUTO_CHECK_OUT_TO_SOURCE_CONTROL_VERSIONS,
@@ -218,7 +236,6 @@ from .operation_object import (
     flatten_request_nodes,
     flatten_set_result,
     materialize_waapi_node,
-    materialize_waapi_rtpc,
     normalize_object_forest,
     normalize_object_import,
     normalize_object_node,
@@ -300,7 +317,7 @@ from .object_capabilities import (
 from .platform_paths import WWISE_WIRE_PATH_INPUT_AUDIT_CONTRACT
 from .transaction_cleanup import build_transaction_cleanup_spec, persistent_project_cleanup
 from .versions import SUPPORTED_WWISE_VERSION_KEYS
-from .owned_control_inputs import OwnedControlInputDescriptor, CONTROL_INPUT_CLASSES, CONTROL_INPUT_VERSIONS
+from .owned_control_inputs import OwnedControlInputDescriptor
 
 
 OPERATION_REQUEST_CONTRACT = "waapi-skill.operation-request/v1"
@@ -446,26 +463,6 @@ UNDO_GROUP_INNER_URIS_BY_VERSION: Mapping[str, frozenset[str]] = {
 OBJECT_REPLACE_SNAPSHOT_FIELDS = ("id", "path")
 OBJECT_REPLACE_MAX_SUBTREE_NODES = 128
 OBJECT_DEDICATED_LIST_NAMES = frozenset({"effects", "rtpc"})
-RTPC_SNAPSHOT_FIELDS = (
-    "id",
-    "name",
-    "type",
-    "path",
-    "notes",
-    "@PropertyName",
-    "@ControlInput",
-    "@Curve",
-)
-RTPC_MAX_LIST_ROWS = 128
-RTPC_CONTROL_INPUT_TYPE_TOKENS = frozenset(
-    {
-        "gameparameter",
-        "modulatorlfo",
-        "modulatorenvelope",
-        "modulatortime",
-        "midiparameter",
-    }
-)
 INCLUSION_FILTERS = frozenset({"events", "structures", "media"})
 IMPORT_WRITABLE_PARENT_TYPES = frozenset(
     {
@@ -541,33 +538,6 @@ FORBIDDEN_MODEL_AUTHORED_COMMAND_FIELDS: Mapping[str, frozenset[str]] = {
     ),
 }
 
-
-_OBJECT_PROPERTY_ARGUMENT_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["name", "value"],
-    "additionalProperties": False,
-    "properties": {
-        "name": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 128,
-            "pattern": r"^[:_a-zA-Z0-9]+$",
-            "description": (
-                "Mutation token without @. If this conversation's successful "
-                "live query returned exact accessor @Foo, submit Foo by removing "
-                "exactly one leading @. Never infer it from other text."
-            ),
-            "live_query_accessor_mapping": {
-                "source": "successful_live_query_in_this_conversation",
-                "query": "@Foo",
-                "mutation": "Foo",
-                "transform": "remove_exactly_one_leading_at",
-                "guessing": False,
-            },
-        },
-        "value": {"description": "Finite JSON scalar validated against live getPropertyInfo metadata."},
-    },
-}
 
 _PLUGIN_PROPERTY_ARGUMENT_SCHEMA: Mapping[str, Any] = {
     "type": "object",
@@ -650,30 +620,6 @@ _PLUGIN_CREATION_ARGUMENT_SCHEMA: Mapping[str, Any] = {
     },
 }
 
-_RTPC_POINT_ARGUMENT_SCHEMA: Mapping[str, Any] = {
-    "type": "object",
-    "required": ["x", "y", "shape"],
-    "additionalProperties": False,
-    "properties": {
-        "x": {"type": "number"},
-        "y": {"type": "number"},
-        "shape": {
-            "type": "string",
-            "enum": [
-                "Constant",
-                "Linear",
-                "Log3",
-                "Log2",
-                "Log1",
-                "InvertedSCurve",
-                "SCurve",
-                "Exp1",
-                "Exp2",
-                "Exp3",
-            ],
-        },
-    },
-}
 _OBJECT_REFERENCE_ARGUMENT_SCHEMA: Mapping[str, Any] = {
     "type": "object",
     "required": ["name", "target"],
@@ -713,15 +659,6 @@ _OBJECT_CREATE_REFERENCE_ARGUMENT_SCHEMA: Mapping[str, Any] = {
                    "target": {"oneOf": [IDENTITY_ARGUMENT_SCHEMA, {"type": "null"}]}},
 }
 
-_RTPC_CONTROL_INPUT_ARGUMENT_SCHEMA = {"oneOf": [IDENTITY_ARGUMENT_SCHEMA,
-    {"type": "object", "required": ["new_control_input"], "additionalProperties": False,
-     "properties": {"new_control_input": {"type": "object", "required": ["type", "name", "properties"],
-        "additionalProperties": False, "properties": {
-            "type": {"type": "string", "enum": sorted(CONTROL_INPUT_CLASSES)},
-            "name": {"type": "string", "minLength": 1, "maxLength": 255},
-            "notes": {"type": "string", "maxLength": 65536},
-            "platform": {"type": "string", "minLength": 1, "maxLength": 128},
-            "properties": {"type": "array", "maxItems": 32, "items": _OBJECT_PROPERTY_ARGUMENT_SCHEMA}}}}}]}
 
 _OBJECT_GRAPH_REFERENCE_ARGUMENT_SCHEMA: Mapping[str, Any] = {
     **_OBJECT_REFERENCE_ARGUMENT_SCHEMA,
@@ -734,13 +671,6 @@ _OBJECT_GRAPH_REFERENCE_ARGUMENT_SCHEMA: Mapping[str, Any] = {
                                                           "items": _RTPC_POINT_ARGUMENT_SCHEMA}}}]}},
 }
 
-_GRAPH_RESULT_BINDINGS_ARGUMENT_SCHEMA: Mapping[str, Any] = {
-    "type": "array", "minItems": 1, "maxItems": 128, "uniqueItems": True,
-    "description": "Gateway-owned declaration result bindings; no native identities or caller paths.",
-    "items": {"type": "object", "required": ["result_handle", "request_path"], "additionalProperties": False,
-        "properties": {"result_handle": {"type": "string", "pattern": r"^bnh1-[0-9a-f]{32}$"},
-            "request_path": {"type": "string", "minLength": 1, "maxLength": 1024}}},
-}
 
 _OBJECT_CREATE_TYPE_TOKEN_SCHEMA: Mapping[str, Any] = {
     "type": "string",
@@ -907,17 +837,6 @@ _OBJECT_SET_NODE_ARGUMENT_SCHEMA: Mapping[str, Any] = {
             "description": "Recursive owned lists of the same closed node DSL; list mode inherits from the existing target row.",
         },
     },
-}
-_OBJECT_SET_RTPC_NODE_ARGUMENT_SCHEMA: Mapping[str, Any] = {
-    "type": "object", "required": ["rtpc"], "additionalProperties": False,
-    "properties": {
-        "rtpc": {"type": "object", "required": ["property", "control_input", "points"], "additionalProperties": False, "properties": {
-            "property": {"type": "string", "minLength": 1}, "control_input": _RTPC_CONTROL_INPUT_ARGUMENT_SCHEMA,
-            "points": {"type": "array", "minItems": 1, "maxItems": 256, "items": _RTPC_POINT_ARGUMENT_SCHEMA},
-            "notes": {"type": "string"}}},
-        "rtpc_mode": {"type": "string", "enum": ["add", "add_or_replace"], "default": "add_or_replace"},
-    },
-    "description": "Gateway-owned unnamed RTPC semantic descriptor; valid only inside the source-proven RTPC List in 2022.1–2025.1.",
 }
 _OBJECT_LIST_NAME_SCHEMA: Mapping[str, Any] = {
     "type": "string",
@@ -2314,62 +2233,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
             ),
         ),
     ),
-    "object.setRTPC": OperationSpec(
-        "object.setRTPC",
-        OBJECT_SET_URI,
-        "object-mutation",
-        "Add or update one RTPC curve through a closed property, ControlInput, and point contract.",
-        ("object", "property", "control_input", "points"),
-        ("notes", "mode", "graph_result_bindings"),
-        argument_contract=_object_contract(
-            ("object", "property", "control_input", "points"),
-            {
-                "object": IDENTITY_ARGUMENT_SCHEMA,
-                "property": {"type": "string", "minLength": 1},
-                "control_input": _RTPC_CONTROL_INPUT_ARGUMENT_SCHEMA,
-                "graph_result_bindings": _GRAPH_RESULT_BINDINGS_ARGUMENT_SCHEMA,
-                "points": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 256,
-                    "items": _RTPC_POINT_ARGUMENT_SCHEMA,
-                },
-                "notes": {"type": "string"},
-                "mode": {
-                    "type": "string",
-                    "enum": ["add", "add_or_replace"],
-                    "default": "add_or_replace",
-                    "x-discloseDescription": True,
-                    "description": (
-                        "Use add_or_replace when the user asks to replace the "
-                        "matching RTPC if present and add it if absent; use add "
-                        "only when an existing exact property and ControlInput "
-                        "match must fail."
-                    ),
-                },
-            },
-            optional=("notes", "mode", "graph_result_bindings"),
-        ),
-        identity_arguments=("object", "control_input"),
-        constraints=(
-            "live getPropertyInfo must report RTPC support for the requested property",
-            "the ControlInput is exactly one existing GameParameter/MIDI/Modulator identity or a new owned Modulator through selected class Field Handles",
-            "a new owned input always adds a fresh pair, preserves other RTPC rows and obeys exclusive property cardinality",
-            "new owned Time Curve X values are seconds within the explicit or fresh typed class-default Duration; this interim intent-preservation policy rejects outside points before writes without normalization and does not prove the complete native domain",
-            "add appends one typed @RTPC row; add_or_replace updates one exact property/ControlInput match in place",
-            "raw @RTPC rows and caller-authored listMode/replaceAll are never accepted",
-            "the complete RTPC list is sealed before execution and read back after execution",
-        ),
-        supported_versions=("2022.1", "2023.1", "2024.1", "2025.1"),
-        selection_guidance=_selection_guidance(
-            use_when=("The user asks to add or update one RTPC curve.",),
-            avoid_when=("The request is only a scalar property value with no ControlInput curve.",),
-            preferred_over=(
-                ("object.setProperty", "the requested outcome is an RTPC curve"),
-                ("object.set", "the requested list mutation is an RTPC curve"),
-            ),
-        ),
-    ),
+    **operation_rtpc.operation_specs(OperationSpec),
     "object.set": OperationSpec(
         "object.set",
         "ak.wwise.core.object.set",
@@ -7272,789 +7136,6 @@ def _prepare_object_set(
     return preview, roles, state, verification, cleanup
 
 
-def _require_owned_control_input_reference(reference, input_type):
-    _require_object_reference_metadata(reference)
-    from .metadata_restrictions import reference_allowed_types
-    allowed = reference_allowed_types(reference.restriction)
-    input_token = reference_type_token(input_type)
-    if allowed and input_token not in {reference_type_token(value) for value in allowed}:
-        raise OperationContractError("INVALID_CONTROL_INPUT_TYPE", "Live ControlInput metadata does not permit the requested type.")
-    for row in reference.restriction.get("restrictions", []):
-        if row == "notNull":
-            continue
-        if not isinstance(row, Mapping) or "type" not in row or set(row) - {"type", "sharedOnlyTypes"}:
-            raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Owned ControlInput has an unproved live reference classifier.")
-        types = row["type"]
-        if not isinstance(types, list) or not all(isinstance(value, str) and value for value in types):
-            raise OperationContractError("INVALID_METADATA", "Reference type restriction must be a string array.")
-        shared = row.get("sharedOnlyTypes", [])
-        if (not isinstance(shared, list) or any(not isinstance(value, str) or not value for value in shared)
-                or {reference_type_token(value) for value in shared} - {reference_type_token(value) for value in types}):
-            raise OperationContractError("INVALID_METADATA", "Shared-only reference types must be non-empty strings within the allowed type array.")
-        if input_token in {reference_type_token(value) for value in shared}:
-            raise OperationContractError("INVALID_CONTROL_INPUT_TYPE", "This live target type requires a shared reference.")
-
-
-def _prepare_owned_control_input(descriptor, *, version, read, inherited_platform=None, curve_points=None, curve_context="new_rtpc"):
-    """Seal the exact new class, reference allowance and prospective fields."""
-    from .new_object_defaults import class_default_evidence, NewObjectDefaultError
-    if version not in CONTROL_INPUT_VERSIONS or not isinstance(descriptor, OwnedControlInputDescriptor):
-        raise OperationContractError("CONTROL_INPUT_CONSTRUCTION_VERSION_BOUNDARY", "This property-bound owned ControlInput constructor was introduced in 2022.1.")
-    if descriptor.platform is None and descriptor.properties and inherited_platform is not None:
-        raise OperationContractError("OWNED_CONTROL_INPUT_PLATFORM_ASSIGNMENTS_UNRESOLVED",
-            "Generic new-input Field Handles cannot inherit an explicit graph platform. Create and verify the input with one scope, then bind its exact GUID in a new object.setProperty Draft for separately previewed platform assignments.",
-            details={"tracking_issue": 180, "inherited_platform": inherited_platform})
-    from .owned_control_inputs import constructor_authority
-    try:
-        source_authority = constructor_authority(version)
-    except (ValueError, KeyError, TypeError, OSError, StopIteration) as exc:
-        raise OperationContractError("OWNED_CONTROL_INPUT_SOURCE_INVALID", "Packaged constructor authority is unavailable or changed.") from exc
-    catalog = _read_object_type_catalog(read)
-    info = _resolve_object_type(descriptor.type, catalog=catalog)
-    rtpc = _resolve_object_type("RTPC", catalog=catalog)
-    if info.class_id != CONTROL_INPUT_CLASSES[descriptor.type] or rtpc.class_id != 1441808:
-        raise OperationContractError("INVALID_CONTROL_INPUT_TYPE", "Live classes differ from the version-proven owned ControlInput classes.")
-    reference = _read_property_info(read, class_id=rtpc.class_id, name="ControlInput")
-    _require_owned_control_input_reference(reference, descriptor.type)
-    fields = [_read_property_info(read, class_id=info.class_id, name=name) for name, _ in descriptor.properties]
-    for field, (_, value) in zip(fields, descriptor.properties):
-        _require_object_property_value(field, value)
-    time_axis = None
-    if descriptor.type == "ModulatorTime":
-        duration_field = next((field for field in fields if field.name == "TimeModDuration"), None)
-        if duration_field is None:
-            duration_field = _read_property_info(read, class_id=info.class_id, name="TimeModDuration")
-            fields.append(duration_field)
-        supplied = dict(descriptor.properties)
-        explicit = "TimeModDuration" in supplied
-        duration = supplied.get("TimeModDuration", duration_field.default)
-        repair = {"discover_field": {"subcommand": "draft-discover-fields", "type_handle": "<selected ModulatorTime Type Handle>", "meaning": "Duration"},
-            "declare": {"subcommand": "draft-declare-field-change" if curve_context == "replacement_preservation" else "draft-declare-rtpc",
-                "option": "--new-control-input-field-value", "arguments": ["<returned Duration Field Handle>", "<explicit duration in seconds within its live restriction>"]}}
-        if (duration_field.name != "TimeModDuration" or (duration_field.type or "").casefold() != "real64"
-                or not explicit and "default" not in duration_field.raw
-                or not _is_finite_waapi_number(duration) or duration <= 0):
-            raise OperationContractError("CONTROL_INPUT_TIME_DURATION_REQUIRED", "Discover the Duration class Field Handle and declare its explicit value in seconds; no usable typed class default is proved.",
-                details={"repair": repair, "tracking_issue": 180, "mutation_dispatched": False})
-        try:
-            _require_object_property_value(duration_field, duration)
-        except OperationContractError as exc:
-            raise OperationContractError("CONTROL_INPUT_TIME_DURATION_REQUIRED", "The effective Duration does not satisfy fresh class metadata; declare an explicit Duration Field Handle value.",
-                details={"repair": repair, "tracking_issue": 180, "mutation_dispatched": False}) from exc
-        if not isinstance(curve_points, (list, tuple)) or not curve_points:
-            raise OperationContractError("INVALID_READBACK", "Time-axis admission requires the exact declared or preserved Curve points.")
-        if any(not isinstance(point, Mapping) or not _is_finite_waapi_number(point.get("x")) for point in curve_points):
-            raise OperationContractError("INVALID_READBACK", "Time-axis admission requires Curve point objects with finite numeric X coordinates.")
-        outside = [index for index, point in enumerate(curve_points) if not 0 <= point["x"] <= duration]
-        if outside:
-            if curve_context == "replacement_preservation":
-                repair["preservation"] = "This replacement changes only ControlInput and cannot rewrite its existing Curve. Choose an explicit Duration Field Handle value that contains every existing X within its live restriction, if one exists; otherwise retain this input. A separate object.setRTPC draft-declare-rtpc can add a new RTPC with explicitly chosen Time points while preserving the old RTPC."
-            raise OperationContractError("CONTROL_INPUT_TIME_AXIS_OUT_OF_RANGE", "Interim Time intent-preservation policy requires explicit Curve X coordinates in seconds within effective Duration; points and Duration are never normalized.",
-                details={"x_range_seconds": [0, duration], "effective_duration_source": "explicit" if explicit else "class_default",
-                    "offending_point_indices": outside, "curve_context": curve_context, "repair": repair,
-                    "tracking_issue": 180, "native_domain_complete": False, "mutation_dispatched": False})
-        time_axis = {"unit": "seconds", "x_range_seconds": [0, duration], "effective_duration": duration,
-            "effective_duration_source": "explicit" if explicit else "class_default", "curve_context": curve_context,
-            "platform": descriptor.platform, "points": [dict(point) for point in curve_points],
-            "authority": source_authority["time_axis"], "native_domain_complete": False, "tracking_issue": 180}
-    try:
-        defaults = class_default_evidence(infos=fields, scope={"classId": info.class_id}, read_call=read,
-            supplied_values=dict(descriptor.properties), validate_scalar=_require_object_property_value, version=version)
-        reference_defaults = class_default_evidence(infos=[reference], scope={"classId": rtpc.class_id}, read_call=read,
-            supplied_references={"ControlInput": True}, validate_scalar=_require_object_property_value, version=version)
-    except NewObjectDefaultError as exc:
-        raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-    properties = {**dict(descriptor.properties), **defaults["derived_properties"]}
-    if time_axis is not None:
-        properties["TimeModDuration"] = time_axis["effective_duration"]
-    return {"type": info.name, "class_id": info.class_id, "name": descriptor.name,
-        "constructor_authority": source_authority,
-        "platform": descriptor.platform,
-        "notes": descriptor.notes, "properties": properties, **({"time_axis": time_axis} if time_axis is not None else {}),
-        "native": descriptor.native(defaults["derived_properties"]),
-        "metadata_guards": [{"class_metadata": info.as_dict(), "new_object_default_evidence": [defaults]},
-            {"class_metadata": rtpc.as_dict(), "new_object_default_evidence": [reference_defaults]}]}
-
-
-def _observe_owned_reference_result(owner_id, field, *, read, readbacks):
-    args, options = {"from": {"id": [owner_id]}}, {"return": ["id", field]}
-    result = read(OBJECT_GET_URI, args, options)
-    rows = _rows(result)
-    readbacks.append({"role": "owned-reference-association", "uri": OBJECT_GET_URI, "args": args, "options": options, "result": result})
-    identity = _reference_identity(_field_value(rows[0], field)) if len(rows) == 1 and _same_identity(rows[0].get("id"), owner_id) else None
-    if not _valid_object_id(identity):
-        raise ObjectOperationContractError("INVALID_READBACK", "The owned reference must expose one canonical target GUID")
-    args, options = {"from": {"id": [identity]}}, {"return": ["id", "name"]}
-    result = read(OBJECT_GET_URI, args, options)
-    rows = _rows(result)
-    readbacks.append({"role": "owned-reference-result", "uri": OBJECT_GET_URI, "args": args, "options": options, "result": result})
-    if len(rows) != 1 or not _same_identity(rows[0].get("id"), identity) or not isinstance(rows[0].get("name"), str):
-        raise ObjectOperationContractError("INVALID_READBACK", "The owned target must independently resolve once")
-    return identity, rows[0]["name"]
-
-
-def _prepare_owned_control_replacement(target, descriptor, *, target_spec, version, read):
-    """An existing RTPC changes one owned reference; its list/Curve stay fixed."""
-    before = _read_object_id_rows(target.object, fields=(*RTPC_SNAPSHOT_FIELDS, "classId", "owner"), read=read)
-    if len(before) != 1 or not _same_identity(before[0].get("id"), target.object):
-        raise OperationContractError("INVALID_READBACK", "Existing RTPC replacement needs one exact complete RTPC row.")
-    row = before[0]
-    owner_id = _reference_identity(row.get("owner"))
-    old_id = _reference_identity(_field_value(row, "ControlInput"))
-    if not _valid_object_id(owner_id) or not _valid_object_id(old_id):
-        raise OperationContractError("OWNED_CONTROL_INPUT_REPLACEMENT_UNPROVEN", "The existing RTPC must have observed canonical owner/input identities.", details={"tracking_issue": 180})
-    old_rows = _read_object_id_rows(old_id, fields=(*IDENTITY_RETURN_FIELDS, "classId", "owner"), read=read)
-    if len(old_rows) != 1 or not _same_identity(old_rows[0].get("id"), old_id):
-        raise OperationContractError("INVALID_READBACK", "Previous ControlInput must resolve once by its exact GUID.")
-    old_owner = _reference_identity(old_rows[0].get("owner"))
-    old_owned = _valid_object_id(old_owner)
-    if old_owned:
-        if (old_rows[0].get("type") not in CONTROL_INPUT_CLASSES
-                or not _object_class_matches(old_rows[0].get("classId"), CONTROL_INPUT_CLASSES.get(old_rows[0].get("type")))
-                or not _same_identity(old_owner, target.object)
-                or _valid_object_id(_reference_identity(old_rows[0].get("parent")))):
-            raise OperationContractError("INVALID_READBACK", "Previous custom ControlInput must expose its exact Modulator class and selected RTPC owner.")
-    else:
-        shared = _read_shared_reference_target(old_id, read=read, platform=None, version=version, require_match=False)
-        if shared["owner_absent"] is not True or not _valid_object_id(shared["parent_id"]):
-            raise OperationContractError("INVALID_READBACK", "Previous shared ControlInput must expose an independent parent and native absence of an owner.")
-    baseline = _read_graph_rtpc_rows(owner_id, version=version, class_id=1441808, read=read)
-    if sum(_same_identity(member["id"], target.object) for member in baseline) != 1:
-        raise OperationContractError("INVALID_READBACK", "The selected RTPC must occur exactly once in its complete owning list.")
-    curve = _field_value(row, "Curve")
-    proof = _prepare_owned_control_input(descriptor.target, version=version, read=read, inherited_platform=target_spec.get("platform"),
-        curve_points=curve.get("points") if isinstance(curve, Mapping) else None, curve_context="replacement_preservation")
-    proof.update(baseline_rows=baseline, old_control_input=old_id, owner_id=owner_id,
-        old_input_disposition="remove_previous_owned_ControlInput" if old_owned else "preserve_previous_shared_ControlInput",
-        lifetime_evidence_scope="required_verification_postcondition;_shared_displacement_observation_is_not_custom_target_equivalence")
-    path = target_spec["request_path"] + ".owned_control_input"
-    spec = {"request_path": path, "parent_request_path": target_spec["request_path"],
-        "existing_target": False, "requested_name": proof["name"], "requested_type": proof["type"],
-        "canonical_type": proof["type"], "class_id": proof["class_id"],
-        **proof["metadata_guards"][0], "notes_supplied": proof["notes"] is not None,
-        "requested_notes": proof["notes"], "properties": [{"name": name, "value": value} for name, value in proof["properties"].items()],
-        "platform": proof["platform"],
-        "references": [], "collection": "ControlInput", "owned_reference": True}
-    snapshots = []
-    for member in baseline:
-        fields = list(RTPC_SNAPSHOT_FIELDS) + ["classId", "owner"]
-        if _same_identity(member["id"], target.object):
-            fields = [field for field in fields if field.lstrip("@") != "ControlInput"]
-        expected = {field: member[field] for field in fields if field in member}
-        snapshots.append({"object_id": member["id"], "fields": fields, "rows": [expected], "preserve_after_write": True,
-            **({"reference_derived_display_path": "RTPC_ControlInput"} if _same_identity(member["id"], target.object) else {})})
-    curve_id = _reference_identity(curve)
-    curve_fields = [*IDENTITY_RETURN_FIELDS, "classId", "owner", "points"]
-    curve_rows = _read_object_id_rows(curve_id, fields=curve_fields, read=read)
-    if (len(curve_rows) != 1 or not _same_identity(curve_rows[0].get("id"), curve_id)
-            or curve_rows[0].get("type") != "Curve" or not _object_class_matches(curve_rows[0].get("classId"), 917520)
-            or not _same_identity(_reference_identity(curve_rows[0].get("owner")), target.object)
-            or not _native_snapshot_equal(curve_rows[0].get("points"), curve.get("points"))):
-        raise OperationContractError("INVALID_READBACK", "Preserved Curve must retain its exact GUID/class/RTPC owner and points.")
-    snapshots.append({"object_id": curve_id, "fields": curve_fields, "rows": curve_rows, "preserve_after_write": True,
-        "reference_derived_display_path": "RTPC_ControlInput_Curve"})
-    membership_fields = [*IDENTITY_RETURN_FIELDS, "classId", "@RTPC"]
-    membership = _read_object_id_rows(owner_id, fields=membership_fields, read=read)
-    if len(membership) != 1 or not _same_identity(membership[0].get("id"), owner_id):
-        raise OperationContractError("INVALID_READBACK", "RTPC owner membership must independently resolve once.")
-    snapshots.append({"object_id": owner_id, "fields": membership_fields, "rows": membership, "preserve_after_write": True})
-    # Every old input is sealed for execution drift. Only an independent shared
-    # target is preserved after writing; a previous custom must be absent then.
-    from .builders.query import MAX_STRUCTURED_RETURN_FIELDS
-    names = parse_property_and_reference_names_result(read(GET_PROPERTY_AND_REFERENCE_NAMES_URI, {"object": old_id}, {}))
-    base = _dedupe_fields([*IDENTITY_RETURN_FIELDS, "classId", "owner"])
-    tokens = _dedupe_fields(["@" + field.name for field in names])
-    page_size = MAX_STRUCTURED_RETURN_FIELDS - len(base)
-    for offset in range(0, max(1, len(tokens)), page_size):
-        fields = [*base, *tokens[offset:offset + page_size]]
-        rows = _read_object_id_rows(old_id, fields=fields, read=read)
-        if len(rows) != 1 or not _same_identity(rows[0].get("id"), old_id):
-            raise OperationContractError("INVALID_READBACK", "The previous ControlInput must independently resolve once.")
-        snapshots.append({"object_id": old_id, "fields": fields, "rows": rows, "preserve_after_write": not old_owned})
-    return proof, spec, snapshots
-
-
-def _rtpc_baseline_identities(rows):
-    values = []
-    for row in rows:
-        values.extend((row.get("id"), _reference_identity(_field_value(row, "ControlInput")),
-            _reference_identity(_field_value(row, "Curve"))))
-    return {_identity_key(value) for value in values if _valid_object_id(value)}
-
-
-def _owned_control_input_assertions(proof, *, rtpc_id, control_id, read, owner_id=None, baseline_ids=()):
-    """Independently certify the exact new owned result; shared by callers."""
-    fields = ["id", "name", "type", "classId", "owner", "notes", *proof["properties"]]
-    args, options = {"from": {"id": [control_id]}}, {"return": fields}
-    if proof.get("platform") is not None:
-        options["platform"] = proof["platform"]
-    result = read(OBJECT_GET_URI, args, options)
-    rows = _rows(result)
-    exact = len(rows) == 1 and _same_identity(rows[0].get("id"), control_id)
-    row = rows[0] if exact else {}
-    assertions = [{"name": "new ControlInput identity is absent from the complete owning baseline",
-        "passed": _identity_key(control_id) not in baseline_ids, "evidence": {"id": control_id, "baseline_ids": sorted(baseline_ids)}},
-        {"name": "new ControlInput has its exact requested class and RTPC owner", "passed": bool(exact
-        and row.get("type") == proof["type"] and _object_class_matches(row.get("classId"), proof["class_id"])
-        and row.get("name") == proof["name"] and _same_identity(_reference_identity(row.get("owner")), rtpc_id)), "evidence": rows}]
-    for name, value in proof["properties"].items():
-        assertions.append({"name": f"new ControlInput {name} matches", "passed": bool(exact and _has_field(row, name)
-            and condition_values_equal(_field_value(row, name), value)), "evidence": {"expected": value, "actual": _field_value(row, name)}})
-    if proof["notes"] is not None:
-        assertions.append({"name": "new ControlInput notes match", "passed": bool(exact and row.get("notes") == proof["notes"]), "evidence": rows})
-    readbacks = [{"role": "new-owned-control-input", "uri": OBJECT_GET_URI, "args": args, "options": options, "result": result}]
-    if owner_id is not None:
-        args, options = {"from": {"id": [rtpc_id]}}, {"return": ["id", "name", "type", "classId", "owner"]}
-        result = read(OBJECT_GET_URI, args, options)
-        rows = _rows(result)
-        assertions.append({"name": "new RTPC retains the exact native class and selected owner", "passed": bool(len(rows) == 1
-            and _same_identity(rows[0].get("id"), rtpc_id) and rows[0].get("name") == ""
-            and rows[0].get("type") == "RTPC" and _object_class_matches(rows[0].get("classId"), 1441808)
-            and _same_identity(_reference_identity(rows[0].get("owner")), owner_id)), "evidence": rows})
-        readbacks.append({"role": "new-owned-control-rtpc", "uri": OBJECT_GET_URI, "args": args, "options": options, "result": result})
-    return assertions, readbacks
-
-
-def _prepare_object_set_rtpc(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-    read: ReadCall,
-) -> tuple[SemanticPreview, dict[str, ResolvedObject], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    raw_control = arguments.get("control_input")
-    owned = isinstance(raw_control, Mapping) and "new_control_input" in raw_control
-    if owned:
-        node = {"rtpc": {key: arguments[key] for key in ("property", "control_input", "points", "notes") if key in arguments},
-            "rtpc_mode": arguments.get("mode", "add_or_replace")}
-        return _prepare_object_set(request, arguments={"objects": [{"object": arguments["object"],
-            "lists": [{"name": "RTPC", "objects": [node]}]}],
-            "graph_result_bindings": arguments["graph_result_bindings"]}, read=read)
-    target = _resolve_identity(arguments.get("object"), role="object", read=read)
-    control = _resolve_identity(raw_control, role="control_input", read=read)
-    if not _is_rtpc_control_input(control.row.get("type")):
-        raise OperationContractError(
-            "INVALID_CONTROL_INPUT_TYPE",
-            "RTPC ControlInput must resolve to a GameParameter, MIDI parameter, or Modulator object.",
-            details={"control_input": control.as_dict()},
-        )
-    descriptor_payload = {
-        "property": arguments.get("property"),
-        "control_input": arguments.get("control_input"),
-        "points": arguments.get("points"),
-        **({"notes": arguments.get("notes")} if "notes" in arguments else {}),
-    }
-    try:
-        descriptors = normalize_rtpc_descriptors(
-            [descriptor_payload],
-            request_path="$.arguments.rtpcs",
-            max_rtpcs=1,
-        )
-    except ObjectOperationContractError as exc:
-        raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-    descriptor = descriptors[0]
-    info = _read_property_info(read, object_id=target.object, name=descriptor.property)
-    rtpc_support = info.supports.get("rtpc")
-    if not isinstance(rtpc_support, str) or rtpc_support.casefold() == "none":
-        raise OperationContractError(
-            "RTPC_UNSUPPORTED",
-            "Live property metadata does not support an RTPC for this field.",
-            details={"property": descriptor.property, "supports": dict(info.supports)},
-        )
-    mode = str(arguments.get("mode", "add_or_replace"))
-    if mode not in {"add", "add_or_replace"}:
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            "object.setRTPC mode must be add or add_or_replace.",
-            details={"mode": mode},
-        )
-    before_rows, rtpc_readbacks = _read_rtpc_rows_with_evidence(
-        target.object,
-        version=request.version,
-        read=read,
-    )
-    matches = _match_rtpc_pair(before_rows, descriptor.property, control.object, mode=mode, rtpc_support=rtpc_support)
-
-    action = "update" if matches else "add"
-    if action == "add":
-        if len(before_rows) >= RTPC_MAX_LIST_ROWS:
-            raise OperationContractError(
-                "RTPC_LIST_LIMIT_EXCEEDED",
-                "Adding an RTPC would exceed the reviewed complete-list limit.",
-                details={
-                    "count": len(before_rows),
-                    "limit": RTPC_MAX_LIST_ROWS,
-                    "requested_action": action,
-                },
-            )
-        dispatch_row = {
-            "object": target.object,
-            "@RTPC": [
-                materialize_waapi_rtpc(
-                    descriptor,
-                    resolved_control_input=control.object,
-                )
-            ],
-        }
-    else:
-        existing_id = matches[0].get("id")
-        if not _valid_object_id(existing_id):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "The matching RTPC row lacks a canonical GUID.",
-                details={"row": matches[0]},
-            )
-        dispatch_row = {
-            "object": existing_id,
-            "@Curve": {
-                "type": "Curve",
-                "points": [point.as_dict() for point in descriptor.points],
-            },
-        }
-        if descriptor.notes is not None:
-            dispatch_row["notes"] = descriptor.notes
-
-    dispatch_args = {
-        "objects": [dispatch_row],
-        "onNameConflict": "fail",
-        "listMode": "append",
-        "autoAddToSourceControl": False,
-    }
-    preview = _closed_operation_preview(
-        uri=OBJECT_SET_URI,
-        args=dispatch_args,
-        options={"return": ["id", "name", "type", "path", "@RTPC", "@Curve"]},
-        version=request.version,
-        family="object-mutation",
-        metadata={
-            "closed_rtpc_operation": True,
-            "action": action,
-            "mode": mode,
-            "property_info": info.as_dict(),
-            "rtpc_support": rtpc_support,
-            "raw_replace_all_allowed": False,
-        },
-    )
-    rtpc_snapshot = {
-        "object_id": target.object,
-        "fields": list(RTPC_SNAPSHOT_FIELDS),
-        "rows": before_rows,
-        "readback_compatibility": [
-            dict(item["compatibility_normalization"])
-            for item in rtpc_readbacks
-            if isinstance(item.get("compatibility_normalization"), Mapping)
-        ],
-    }
-    verification = {
-        "kind": "object-rtpc-state",
-        "version": request.version,
-        "object_id": target.object,
-        "action": action,
-        "existing_rtpc_id": matches[0].get("id") if matches else None,
-        "property": descriptor.property,
-        "control_input_id": control.object,
-        "points": [point.as_dict() for point in descriptor.points],
-        "notes_supplied": descriptor.notes is not None,
-        "expected_notes": descriptor.notes,
-        "before_rows": before_rows,
-    }
-    cleanup = {
-        "kind": "retain-project-and-outputs",
-        "automatic": False,
-        "automatic_retry": False,
-        "action": action,
-        "snapshot": rtpc_snapshot,
-    }
-    return (
-        preview,
-        {"object": target, "control_input": control},
-        {"rtpc_snapshot": rtpc_snapshot, "condition_metadata": {"object_id": target.object,
-            "fields": [info.as_dict()]}},
-        verification,
-        cleanup,
-    )
-
-
-def _require_rtpc_property_count(property_name, rtpc_support, count):
-    if isinstance(rtpc_support, str) and rtpc_support.casefold() == "exclusive" and count > 1:
-        raise OperationContractError("RTPC_EXCLUSIVE_CONFLICT",
-            "Exclusive RTPC support permits only one curve per property, regardless of ControlInput; an append cannot replace an unrequested old pair.",
-            details={"property": property_name, "rtpc_support": rtpc_support, "expected_count": count, "limit": 1})
-
-
-def _match_rtpc_pair(rows, property_name, control_id, *, mode, rtpc_support=None):
-    """The pair, rather than the empty native name, defines RTPC identity."""
-    matches = [row for row in rows if _field_value(row, "PropertyName") == property_name
-        and _same_identity(_reference_identity(_field_value(row, "ControlInput")), control_id)]
-    if len(matches) > 1:
-        raise OperationContractError("AMBIGUOUS_RTPC", "More than one RTPC matches the requested property and ControlInput.",
-            details={"property": property_name, "control_input": control_id, "matches": matches})
-    if mode == "add" and matches:
-        raise OperationContractError("TARGET_EXISTS", "RTPC add requires the property/ControlInput pair to be absent.",
-            details={"property": property_name, "control_input": control_id})
-    existing_property_count = sum(isinstance(_field_value(row, "PropertyName"), str)
-        and _field_value(row, "PropertyName").casefold() == property_name.casefold() for row in rows)
-    _require_rtpc_property_count(property_name, rtpc_support, existing_property_count + (not matches))
-    return matches
-
-
-def _read_graph_rtpc_rows(owner_id, *, version, class_id, read, snapshot_cache=None):
-    key = (_identity_key(owner_id), version, class_id)
-    if snapshot_cache is not None and key in snapshot_cache:
-        return snapshot_cache[key]
-    rows, _ = _read_rtpc_rows_with_evidence(owner_id, version=version, read=read)
-    complete = []
-    for row in rows:
-        observed = _read_object_id_rows(row["id"], fields=(*RTPC_SNAPSHOT_FIELDS, "classId", "owner"), read=read)
-        if (len(observed) != 1 or any(observed[0].get(key) != value for key, value in row.items())
-                or type(observed[0].get("classId")) is not int or observed[0]["classId"] != class_id
-                or observed[0].get("name") != ""
-                or not _same_identity(_reference_identity(observed[0].get("owner")), owner_id)):
-            raise OperationContractError("INVALID_READBACK", "Every RTPC must retain its exact complete pair/class/owner observation.")
-        complete.append(observed[0])
-    if snapshot_cache is not None:
-        snapshot_cache[key] = complete
-    return complete
-
-
-def _rtpc_pair_key(spec):
-    control_ref = next(ref for ref in spec["references"] if ref["name"] == "ControlInput")
-    input_key = ("new", control_ref["target_request_path"]) if spec.get("owned_control_input") else _identity_key(control_ref["target_id"])
-    return (spec["rtpc_binding"]["property"].casefold(), input_key)
-
-
-def _owned_rtpc_outcome_signature(spec):
-    """Observable requested outcome, independent of temporary occurrence IDs."""
-    proof = spec["owned_control_input"]
-    return canonical_sha256({"property": spec["rtpc_binding"]["property"],
-        "platform": spec.get("platform"),
-        "input": {key: proof.get(key) for key in ("type", "class_id", "name", "notes", "platform", "properties")},
-        "rtpc_notes": {"supplied": spec.get("notes_supplied"), "value": spec.get("requested_notes")},
-        "curve": next(ref["curve"] for ref in spec["references"] if ref["name"] == "Curve")})
-
-
-def _validate_graph_rtpc_capacity(specs, *, version):
-    """Admit the combined owner outcome, including aliases of an existing owner."""
-    by_path = {spec["request_path"]: spec for spec in specs}
-    owners = {}
-    for spec in specs:
-        if not spec.get("rtpc_binding"):
-            continue
-        guard = spec.get("rtpc_list_guard")
-        parent = by_path.get(spec.get("parent_request_path"), {})
-        owner = (("existing", _identity_key(guard["owner_id"])) if guard is not None else
-            ("planned", spec.get("parent_request_path")))
-        group = owners.setdefault(owner, {"before": guard["before"] if guard else [],
-            "class_id": spec["class_id"], "version": version, "modes": set(), "pairs": set(), "new": 0,
-            "properties": {}, "owned_outcomes": {}})
-        if group["class_id"] != spec["class_id"] or (guard and group["before"] != guard["before"]):
-            raise OperationContractError("INVALID_READBACK", "One RTPC owner needs one exact class and complete pre-state.")
-        mode = spec.get("list_mode", parent.get("list_mode", "append"))
-        group["modes"].add(mode)
-        pair = _rtpc_pair_key(spec)
-        if pair in group["pairs"]:
-            raise OperationContractError("DUPLICATE_RTPC_PAIR", "One owner may request each exact RTPC pair once across the graph.")
-        group["pairs"].add(pair)
-        if spec.get("owned_control_input"):
-            group["owned_outcomes"].setdefault(_owned_rtpc_outcome_signature(spec), []).append(spec["request_path"])
-        is_new = spec.get("preexisting_id") is None
-        group["new"] += is_new
-        support = spec["rtpc_property_guard"]["metadata"]["supports"].get("rtpc")
-        property_group = group["properties"].setdefault(pair[0], {"support": support, "requested": 0, "new": 0})
-        if property_group["support"] != support:
-            raise OperationContractError("INVALID_READBACK", "One RTPC property needs one unchanged support mode.")
-        property_group["requested"] += 1
-        property_group["new"] += is_new
-    for owner, group in owners.items():
-        for paths in group["owned_outcomes"].values():
-            if len(paths) > 1 and any(ref.get("target_request_path") in paths
-                    for node in specs for ref in node.get("references", [])):
-                raise OperationContractError("OWNED_RTPC_ASSOCIATION_DISTINGUISHED_UNPROVEN",
-                    "Equivalent owned RTPC outcomes cannot be externally distinguished without a proved association.",
-                    details={"tracking_issue": 180, "paths": paths})
-        if len(group["modes"]) != 1:
-            raise OperationContractError("OBJECT_SET_LIST_BEHAVIOR_CONFLICT", "One actual RTPC owner cannot mix list modes.")
-        for property_name, property_group in group["properties"].items():
-            before_count = sum(isinstance(_field_value(row, "PropertyName"), str)
-                and _field_value(row, "PropertyName").casefold() == property_name for row in group["before"])
-            count = (property_group["requested"] if group["modes"] == {"replaceAll"} else
-                before_count + property_group["new"])
-            _require_rtpc_property_count(property_name, property_group["support"], count)
-        count = (len(group["pairs"]) if group["modes"] == {"replaceAll"} else
-            len(group["before"]) + group["new"])
-        if count > RTPC_MAX_LIST_ROWS:
-            raise OperationContractError("RTPC_LIST_LIMIT_EXCEEDED", "The combined requested RTPC list exceeds the complete-list limit.",
-                details={"owner": list(owner), "before_count": len(group["before"]), "requested_new_count": group["new"],
-                    "expected_count": count, "limit": RTPC_MAX_LIST_ROWS})
-
-
-def _resolve_graph_rtpc_target(node, spec, specs, *, root_parent, version, read, identity_cache, property_info_cache, snapshot_cache, replace_all=False, platform=None):
-    parent = next((item for item in specs if item["request_path"] == node.parent_request_path), None)
-    if parent is not None:
-        owner_id = parent.get("preexisting_id")
-        owner_class = parent["class_id"]
-    elif root_parent is not None:
-        owner_id, owner_class = root_parent.object, None
-    else:
-        raise OperationContractError("INVALID_PREVIEW", "RTPC requires one closed owner occurrence.")
-    scope = {"object_id": owner_id} if owner_id is not None else {"class_id": owner_class}
-    info = _read_property_info_cached(read, cache=property_info_cache, **scope, name=node.rtpc.property)
-    support = info.supports.get("rtpc")
-    if not isinstance(support, str) or support.casefold() == "none":
-        raise OperationContractError("RTPC_UNSUPPORTED", "Live property metadata does not support an RTPC for this field.")
-    spec["rtpc_property_guard"] = {**scope, "property": node.rtpc.property, "metadata": info.as_dict()}
-    owned = isinstance(node.rtpc.control_input, OwnedControlInputDescriptor)
-    if owned:
-        inherited_platform = parent.get("platform", platform) if parent is not None else platform
-        spec["owned_control_input"] = _prepare_owned_control_input(node.rtpc.control_input, version=version, read=read,
-            inherited_platform=inherited_platform, curve_points=[point.as_dict() for point in node.rtpc.points])
-    control = None if owned else _resolve_identity(node.rtpc.control_input.as_dict(), role=node.request_path + ".control_input", read=read, identity_cache=identity_cache)
-    if control is not None and not _is_rtpc_control_input(control.row.get("type")):
-        raise OperationContractError("INVALID_CONTROL_INPUT_TYPE", "RTPC ControlInput must have a supported actual type.")
-    if owner_id is None:
-        return None
-    before = _read_graph_rtpc_rows(owner_id, version=version, class_id=spec["class_id"], read=read, snapshot_cache=snapshot_cache)
-    spec["rtpc_list_guard"] = {"owner_id": owner_id, "version": version, "class_id": spec["class_id"], "before": before}
-    if owned:
-        _require_rtpc_property_count(node.rtpc.property, support, 1 + (0 if replace_all else sum(
-            _field_value(row, "PropertyName").casefold() == node.rtpc.property.casefold() for row in before)))
-        matches = []
-    else:
-        matches = _match_rtpc_pair([] if replace_all else before, node.rtpc.property, control.object, mode=node.rtpc_mode, rtpc_support=support)
-    if not matches:
-        if not replace_all and len(before) >= RTPC_MAX_LIST_ROWS:
-            raise OperationContractError("RTPC_LIST_LIMIT_EXCEEDED", "Adding an RTPC exceeds the complete-list limit.")
-        return None
-    spec["rtpc_update"] = True
-    row = matches[0]
-    return ResolvedObject(identity=ObjectIdentity(id=row["id"]), object=row["id"], resolution="live-exact-rtpc-pair", row=row)
-
-
-def _read_rtpc_rows_with_evidence(
-    object_id: Any,
-    *,
-    version: str,
-    read: ReadCall,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Read one complete RTPC list through schema-valid object accessors.
-
-    ``transform.select`` accepts hierarchy relationships, not object-list
-    accessors.  Read the owner's ``@RTPC`` accessor first, then resolve the
-    returned bounded GUID set in one ordinary ``from.id`` query.
-    """
-
-    owner_args = {"from": {"id": [object_id]}}
-    owner_options = {"return": ["id", "@RTPC"]}
-    owner_result = read(OBJECT_GET_URI, owner_args, owner_options)
-    if not isinstance(owner_result, Mapping):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "The RTPC owner readback must be an object.",
-        )
-    owner_rows = _rows(owner_result)
-    if (
-        len(owner_rows) != 1
-        or not _same_identity(owner_rows[0].get("id"), object_id)
-    ):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "The RTPC owner must resolve exactly once by canonical ID.",
-            details={"object_id": object_id, "rows": owner_rows},
-        )
-    owner_row = owner_rows[0]
-    compatibility_normalization: dict[str, Any] | None = None
-    if "@RTPC" not in owner_row:
-        if set(owner_row) == {"id"}:
-            emptiness_readback = _prove_omitted_object_list_empty(
-                object_id, "RTPC", read=read,
-            )
-            raw_references: Any = []
-            compatibility_normalization = {
-                "kind": "missing-empty-object-list",
-                "version": version,
-                "field": "@RTPC",
-                "observed_row_keys": ["id"],
-                "normalized_value": [],
-                "emptiness_readback": emptiness_readback,
-            }
-        else:
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "The RTPC owner readback must contain an @RTPC array.",
-                details={
-                    "object_id": object_id,
-                    "version": version,
-                    "row": owner_row,
-                },
-            )
-    else:
-        raw_references = owner_row["@RTPC"]
-    if not isinstance(raw_references, list):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "The RTPC owner readback must contain an @RTPC array.",
-            details={
-                "object_id": object_id,
-                "version": version,
-                "row": owner_row,
-            },
-        )
-    if len(raw_references) > RTPC_MAX_LIST_ROWS:
-        raise OperationContractError(
-            "RTPC_LIST_LIMIT_EXCEEDED",
-            "The target RTPC list exceeds the reviewed snapshot limit.",
-            details={
-                "count": len(raw_references),
-                "limit": RTPC_MAX_LIST_ROWS,
-            },
-        )
-    reference_ids: list[Any] = []
-    reference_keys: set[str] = set()
-    for index, reference in enumerate(raw_references):
-        reference_id = (
-            reference.get("id")
-            if isinstance(reference, Mapping)
-            else None
-        )
-        if (
-            not isinstance(reference_id, str)
-            or not _PLUGIN_GUID.fullmatch(reference_id)
-        ):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "Every @RTPC list entry must expose a canonical GUID.",
-                details={"index": index, "entry": reference},
-            )
-        key = _identity_key(reference_id)
-        if key in reference_keys:
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "The @RTPC list contains a duplicate GUID.",
-                details={"index": index, "id": reference_id},
-            )
-        reference_keys.add(key)
-        reference_ids.append(reference_id)
-
-    owner_readback = {
-        "role": "object-rtpc-owner",
-        "uri": OBJECT_GET_URI,
-        "args": owner_args,
-        "options": owner_options,
-        "result": dict(owner_result),
-    }
-    if compatibility_normalization is not None:
-        owner_readback["compatibility_normalization"] = (
-            compatibility_normalization
-        )
-    readbacks = [owner_readback]
-    if not reference_ids:
-        return [], readbacks
-
-    entries_args = {"from": {"id": reference_ids}}
-    entries_options = {"return": list(RTPC_SNAPSHOT_FIELDS)}
-    entries_result = read(OBJECT_GET_URI, entries_args, entries_options)
-    if not isinstance(entries_result, Mapping):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "The RTPC entry readback must be an object.",
-        )
-    unordered_rows = _rows(entries_result)
-    rows_by_id: dict[str, dict[str, Any]] = {}
-    for index, row in enumerate(unordered_rows):
-        row_id = row.get("id")
-        if not isinstance(row_id, str) or not _PLUGIN_GUID.fullmatch(row_id):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "Every RTPC detail row must expose a canonical GUID.",
-                details={"index": index, "row": row},
-            )
-        key = _identity_key(row_id)
-        if key in rows_by_id:
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "The RTPC detail readback contains a duplicate GUID.",
-                details={"index": index, "id": row_id},
-            )
-        rows_by_id[key] = row
-    if set(rows_by_id) != reference_keys:
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "The RTPC detail readback does not match the owner's complete @RTPC GUID list.",
-            details={
-                "owner_ids": reference_ids,
-                "detail_ids": [row.get("id") for row in unordered_rows],
-            },
-        )
-    rows = [rows_by_id[_identity_key(reference_id)] for reference_id in reference_ids]
-    if not all(
-        _valid_object_id(row.get("id"))
-        and row.get("type") == "RTPC"
-        and isinstance(row.get("@PropertyName"), str)
-        and _valid_object_id(_reference_identity(row.get("@ControlInput")))
-        and isinstance(row.get("@Curve"), Mapping)
-        and isinstance(row["@Curve"].get("points"), list)
-        for row in rows
-    ):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "The complete RTPC list snapshot contains an unrecognized row.",
-            details={"rows": rows},
-        )
-    readbacks.append(
-        {
-            "role": "object-rtpc-entries",
-            "uri": OBJECT_GET_URI,
-            "args": entries_args,
-            "options": entries_options,
-            "result": dict(entries_result),
-        }
-    )
-    return rows, readbacks
-
-
-def _is_rtpc_control_input(value: Any) -> bool:
-    if not isinstance(value, str):
-        return False
-    token = re.sub(r"[^a-z0-9]", "", value.casefold())
-    return token in RTPC_CONTROL_INPUT_TYPE_TOKENS
-
-
-def _resolve_object_type(
-    requested: str,
-    *,
-    catalog: Sequence[ObjectTypeMetadataRecord],
-) -> ObjectTypeMetadataRecord:
-    token = _object_type_token(requested)
-    matches = [row for row in catalog if token in {_object_type_token(row.name), _object_type_token(row.type)}]
-    if len(matches) != 1:
-        raise OperationContractError(
-            "INVALID_OBJECT_TYPE",
-            "Object type must resolve to exactly one live getTypes row.",
-            details={"requested": requested, "matches": [row.as_dict() for row in matches]},
-        )
-    row = matches[0]
-    _require_object_class_id(row.class_id)
-    forbidden = {
-        "workunit",
-        "effect",
-        "source",
-        "audiodevice",
-        "metadata",
-        "musicclip",
-        "musicclipmidi",
-        "musicsequence",
-        "musictracksequence",
-        "stinger",
-        "musicstinger",
-    }
-    if _object_type_token(row.type) in forbidden or _object_type_token(row.name) in forbidden:
-        raise OperationContractError(
-            "UNSUPPORTED_OBJECT_TYPE",
-            "The closed object-tree DSL does not create Work Units, plug-ins, Metadata, Clips, Sequences, or Stingers.",
-            details={"requested": requested, "resolved": row.as_dict()},
-        )
-    return row
-
-
 def _resolve_object_set_import_type(
     requested: str,
     *,
@@ -10565,10 +9646,11 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         roles.update(workflow_roles)
         metadata.update(workflow_state)
     elif request.operation == "object.setRTPC":
-        preview, workflow_roles, workflow_state, verification, cleanup = _prepare_object_set_rtpc(
+        preview, workflow_roles, workflow_state, verification, cleanup = operation_rtpc.prepare(
             request,
             arguments=arguments,
             read=read,
+            prepare_graph=_prepare_object_set,
         )
         roles.update(workflow_roles)
         metadata.update(workflow_state)
@@ -16638,60 +15720,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
     operation_platform_link.guard(
         pre_state=pre_state, read_call=read_call, readbacks=readbacks, assertions=assertions,
     )
-    rtpc_snapshots, rtpc_expected = {}, {}
-    for spec in pre_state.get("graph_rtpc_guards", []):
-        guard = spec["rtpc_property_guard"]
-        scope = {key: guard[key] for key in ("object_id", "class_id") if key in guard}
-        info = _read_property_info(read_call, **scope, name=guard["property"])
-        assertions.append({"name": "RTPC owner property metadata remains unchanged", "passed": info.as_dict() == guard["metadata"],
-            "evidence": {"expected": guard["metadata"], "actual": info.as_dict()}})
-        if spec.get("rtpc_list_guard"):
-            guard = spec["rtpc_list_guard"]
-            key = (_identity_key(guard["owner_id"]), guard["version"], guard["class_id"])
-            if key in rtpc_expected:
-                if rtpc_expected[key] != guard["before"]:
-                    raise OperationContractError("INVALID_PREVIEW", "One RTPC owner has conflicting sealed snapshots.")
-                continue
-            rtpc_expected[key] = guard["before"]
-            actual = _read_graph_rtpc_rows(guard["owner_id"], version=guard["version"], class_id=guard["class_id"], read=read_call, snapshot_cache=rtpc_snapshots)
-            assertions.append({"name": "graph complete RTPC list pre-state unchanged", "passed": actual == guard["before"],
-                "evidence": {"expected": guard["before"], "actual": actual}})
-
-    rtpc_snapshot = pre_state.get("rtpc_snapshot") if isinstance(pre_state, Mapping) else None
-    if isinstance(rtpc_snapshot, Mapping):
-        request_payload = prepared.get("request")
-        version = (
-            request_payload.get("version")
-            if isinstance(request_payload, Mapping)
-            else None
-        )
-        object_id = rtpc_snapshot.get("object_id")
-        fields = rtpc_snapshot.get("fields")
-        expected = rtpc_snapshot.get("rows")
-        if (
-            not isinstance(version, str)
-            or not _valid_object_id(object_id)
-            or fields != list(RTPC_SNAPSHOT_FIELDS)
-            or not isinstance(expected, list)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "RTPC precondition snapshot is malformed.",
-            )
-        actual, rtpc_readbacks = _read_rtpc_rows_with_evidence(
-            object_id,
-            version=version,
-            read=read_call,
-        )
-        readbacks.extend(rtpc_readbacks)
-        assertions.append(
-            {
-                "name": "complete RTPC list pre-state unchanged",
-                "passed": actual == expected,
-                "evidence": {"expected": expected, "actual": actual},
-            }
-        )
-
+    operation_rtpc.guard(
+        pre_state=pre_state, prepared=prepared, read_call=read_call, readbacks=readbacks,
+        assertions=assertions,
+    )
     plugin_guard = (
         pre_state.get("plugin_creation_guard")
         if isinstance(pre_state, Mapping)
@@ -21834,36 +20866,9 @@ def verify_prepared_operation(
                 and all(_reference_requirement_matches(actual[0], name, value) for name, value in selected_references.items()))
             check("unrequested existing anonymous member state remains unchanged", passed,
                 {"expected": expected, "selected_reference_intent": selected_references, "actual": actual})
-        rtpc_guards = [spec for spec in specs if spec.get("rtpc_binding")]
-        rtpc_snapshots, rtpc_verified = {}, set()
-        for spec in rtpc_guards:
-            guard = spec["rtpc_property_guard"]
-            scope = {key: guard[key] for key in ("object_id", "class_id") if key in guard}
-            current = _read_property_info(read_call, **scope, name=guard["property"])
-            check("RTPC owner property support remains unchanged", current.as_dict() == guard["metadata"], current.as_dict())
-            guard = spec.get("rtpc_list_guard")
-            if not guard or spec.get("list_mode") == "replaceAll":
-                continue
-            key = (_identity_key(guard["owner_id"]), guard["version"], guard["class_id"])
-            if key in rtpc_verified:
-                continue
-            rtpc_verified.add(key)
-            actual = _read_graph_rtpc_rows(guard["owner_id"], version=guard["version"], class_id=guard["class_id"], read=read_call, snapshot_cache=rtpc_snapshots)
-            requested = {row.get("preexisting_id") for row in rtpc_guards if row.get("rtpc_list_guard")
-                and (_identity_key(row["rtpc_list_guard"]["owner_id"]), row["rtpc_list_guard"]["version"],
-                    row["rtpc_list_guard"]["class_id"]) == key}
-            for before in guard["before"]:
-                if before["id"] in requested:
-                    continue
-                matches = [row for row in actual if _same_identity(row["id"], before["id"])]
-                from .object_graph_paths import expected_snapshot
-                try:
-                    expected = expected_snapshot(dict(before), edits=specs, read_row=read_renamed_owner)
-                except (ValueError, KeyError, TypeError) as exc:
-                    check("unrequested RTPC path intent is bound", False, {"error": str(exc)})
-                    continue
-                check("unrequested RTPC complete state and curve remain unchanged", matches == [expected],
-                    {"before": before, "expected": expected, "after": matches})
+        operation_rtpc.verify_graph(
+            specs=specs, read_call=read_call, read_renamed_owner=read_renamed_owner, check=check,
+        )
         if kind == "object-set-batch":
             replaced_rows = replaced_set_rows
             if not isinstance(replaced_rows, list):
@@ -22144,125 +21149,10 @@ def verify_prepared_operation(
             verified_readback=verified_readback, check=check,
         )
     elif kind == "object-rtpc-state":
-        version = plan.get("version")
-        object_id = plan.get("object_id")
-        action = plan.get("action")
-        property_name = plan.get("property")
-        control_input_id = plan.get("control_input_id")
-        expected_points = plan.get("points")
-        before_rows = plan.get("before_rows")
-        if (
-            not isinstance(version, str)
-            or not _valid_object_id(object_id)
-            or action not in {"add", "update"}
-            or not isinstance(property_name, str)
-            or not _valid_object_id(control_input_id)
-            or not isinstance(expected_points, list)
-            or not isinstance(before_rows, list)
-            or not all(isinstance(row, Mapping) for row in before_rows)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "RTPC verification plan is malformed.",
-            )
-        check_result_schema(OBJECT_SET_URI, version)
-        actual_rows, rtpc_readbacks = _read_rtpc_rows_with_evidence(
-            object_id,
-            version=version,
-            read=read_call,
+        operation_rtpc.verify(
+            plan=plan, check_result_schema=check_result_schema, read_call=read_call,
+            readbacks=readbacks, check=check,
         )
-        readbacks.extend(rtpc_readbacks)
-        before_by_id = {
-            _identity_key(row.get("id")): dict(row)
-            for row in before_rows
-            if _valid_object_id(row.get("id"))
-        }
-        actual_by_id = {
-            _identity_key(row.get("id")): dict(row)
-            for row in actual_rows
-            if _valid_object_id(row.get("id"))
-        }
-        check(
-            "RTPC readback has unique canonical GUIDs",
-            len(actual_by_id) == len(actual_rows),
-            actual_rows,
-        )
-        matches = [
-            row
-            for row in actual_rows
-            if row.get("@PropertyName") == property_name
-            and _same_identity(
-                _reference_identity(row.get("@ControlInput")),
-                control_input_id,
-            )
-        ]
-        check(
-            "exactly one RTPC matches the requested property and ControlInput",
-            len(matches) == 1,
-            matches,
-        )
-        if action == "add":
-            check(
-                "RTPC add preserved every prior row and added exactly one GUID",
-                len(actual_by_id) == len(before_by_id) + 1
-                and all(actual_by_id.get(key) == row for key, row in before_by_id.items()),
-                {
-                    "before_ids": sorted(before_by_id),
-                    "actual_ids": sorted(actual_by_id),
-                },
-            )
-        else:
-            existing_id = plan.get("existing_rtpc_id")
-            existing_key = _identity_key(existing_id) if _valid_object_id(existing_id) else None
-            check(
-                "RTPC update retained the complete GUID set",
-                existing_key is not None and set(actual_by_id) == set(before_by_id),
-                {
-                    "before_ids": sorted(before_by_id),
-                    "actual_ids": sorted(actual_by_id),
-                    "existing_id": existing_id,
-                },
-            )
-            untouched = {
-                key: row
-                for key, row in before_by_id.items()
-                if key != existing_key
-            }
-            check(
-                "RTPC update left every other list row unchanged",
-                all(actual_by_id.get(key) == row for key, row in untouched.items()),
-                {
-                    "untouched_ids": sorted(untouched),
-                    "changed_ids": sorted(
-                        key
-                        for key, row in untouched.items()
-                        if actual_by_id.get(key) != row
-                    ),
-                },
-            )
-            if len(matches) == 1:
-                check(
-                    "RTPC update retained the matched RTPC GUID",
-                    _same_identity(matches[0].get("id"), existing_id),
-                    {"expected": existing_id, "actual": matches[0].get("id")},
-                )
-        if len(matches) == 1:
-            curve = matches[0].get("@Curve")
-            actual_points = curve.get("points") if isinstance(curve, Mapping) else None
-            check(
-                "RTPC curve points match exactly",
-                actual_points == expected_points,
-                {"expected": expected_points, "actual": actual_points},
-            )
-            if plan.get("notes_supplied") is True:
-                check(
-                    "RTPC notes match exactly",
-                    matches[0].get("notes") == plan.get("expected_notes"),
-                    {
-                        "expected": plan.get("expected_notes"),
-                        "actual": matches[0].get("notes"),
-                    },
-                )
     elif kind == "closed-audio-import":
         source_operation = plan.get("source_operation")
         version = plan.get("version")
