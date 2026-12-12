@@ -2895,6 +2895,7 @@ def test_cli_console_business_soundbank_generate(
         "draft-declare-cli-console-plan",
         [
             "--value", "project_file", str(runtime.sandbox.sandbox_project),
+            "--value", "soundbank_scope", "all",
             "--item", "platforms", "Windows",
             "--toggle", "skip_languages", "enable",
             "--value", "source_control", "disabled",

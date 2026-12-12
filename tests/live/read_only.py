@@ -19,6 +19,7 @@ from tests.destructive.support.live_environment import (
 )
 from tests.destructive.support.sandbox_fixture import (
     LiveSandboxLock,
+    SandboxProject,
     cleanup_sandbox,
     hash_project,
     launch_sandboxed_wwise,
@@ -28,6 +29,7 @@ from tests.destructive.support.sandbox_fixture import (
 )
 from tests.support.active_gate_failures import skip_or_fail_strict_real
 from wwise_waapi.headless import LifecycleTimeouts, default_waapi_client_factory
+from wwise_waapi.manifest import ManifestAudit, ManifestStore, audit_manifest, build_manifest_from_caller
 
 
 def require_read_only_environment(
@@ -74,7 +76,9 @@ def read_only_sandbox(
     root = resolve_safe_sandbox_root(env, sandbox_root=root)
     with LiveSandboxLock(root):
         sandbox = prepare_sample_project_sandbox(env, sandbox_root=root, hash_strategy="bounded")
-        failed = True
+        lifecycle = None
+        stopped = False
+        failure = None
         try:
             assert sandbox.source_project == contract.sample_project_source
             lifecycle = launch_sandboxed_wwise(sandbox, env, timeouts=timeouts)
@@ -89,9 +93,49 @@ def read_only_sandbox(
             finally:
                 shutdown_sandboxed_wwise(lifecycle, sandbox)
                 assert lifecycle.process is None or lifecycle.process.poll() is not None
-            failed = False
+                stopped = True
+        except BaseException as exc:
+            failure = exc
+            if lifecycle is None:
+                # Launch failures perform their own shutdown before re-raising.
+                stopped = sandbox.metadata.process_cleanup_result == "cleaned"
+            if not stopped:
+                exc.add_note(f"Shutdown unconfirmed ({sandbox.metadata.process_cleanup_result}), "
+                             f"retained in place: {sandbox.sandbox_project}")
+            raise
         finally:
-            cleanup_sandbox(sandbox, failed=failed)
-            assert sandbox.source_project.stat().st_mtime == sandbox.metadata.source_mtime_before
-            assert hash_project(sandbox.source_root, preferred_strategy="bounded").digest == sandbox.metadata.source_hash.digest
+            try:
+                if stopped:
+                    cleanup_sandbox(sandbox, failed=failure is not None)
+            finally:
+                _check_source(sandbox, failure)
         assert not sandbox.sandbox_path.exists()
+
+
+def _check_source(sandbox: SandboxProject, failure: BaseException | None) -> None:
+    try:
+        mtime = sandbox.source_project.stat().st_mtime
+        digest = hash_project(sandbox.source_root, preferred_strategy="bounded").digest
+        assert mtime == sandbox.metadata.source_mtime_before, "source mtime changed"
+        assert digest == sandbox.metadata.source_hash.digest, "source hash changed"
+    except Exception as source_error:
+        if failure is None:
+            raise
+        failure.add_note(f"Source check failed: {source_error}")
+
+
+def audit_reflection_round_trip(
+    client: Any, root: Path, *, version: str, inventory_source: str, wwise_build: str,
+) -> ManifestAudit:
+    manifest = build_manifest_from_caller(
+        client, version=version, inventory_source=inventory_source, wwise_build=wwise_build,
+    )
+    store = ManifestStore(root=root)
+    store.write_manifest(manifest)
+    audit = audit_manifest(store.load(version))
+    assert audit.counts_match is True
+    assert audit.schema_count == audit.manifest_function_count + audit.manifest_topic_count
+    assert audit.schema_failure_count == 0
+    manifest_text = (root / version / "manifest.json").read_text(encoding="utf-8")
+    assert "/Applications/Audiokinetic" not in manifest_text
+    return audit
