@@ -15,7 +15,8 @@ KIND = "existing_render_chain"
 
 def _model(chain, observed):
     from .edit_history_business import _reference_value, _identity
-    from .operation_registry import _has_field, _field_value
+    from .operation_field_values import _has_field
+    from .operation_readbacks import field_value as _field_value
 
     model = deepcopy(observed)
     if set(model) != ({"source", "slot_types", "metadata", "snapshots", "targets"}
@@ -87,7 +88,8 @@ def project_model(model, context, *, edits=()):
 def receipt_observations(prepared, verification, *, path_context=None):
     """Return shared changed-field rows plus full ordered preservation witnesses."""
     from .edit_history_business import _GUID, _identity, _scalar_matches, _receipt_platform
-    from .operation_registry import _has_field, _field_value
+    from .operation_field_values import _has_field
+    from .operation_readbacks import field_value as _field_value
 
     state, plan = prepared["pre_state"], prepared["verification_plan"]
     chains = state.get("effect_render_chains", [])
@@ -172,7 +174,7 @@ def observe_chain(expected, side, *, read):
 def summary(row):
     """Disclose every changed/preserved field once; full projections stay sealed."""
     from .edit_history_business import _identity
-    from .operation_registry import _field_value
+    from .operation_readbacks import field_value as _field_value
     chain = row["chain"]
     members = []
     for old, new in zip(row["before"]["snapshots"], row["after"]["snapshots"], strict=True):

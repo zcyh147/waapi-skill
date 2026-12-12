@@ -52,7 +52,7 @@ def _scalar_matches(actual: Any, expected: Any, metadata_type: str) -> bool:
 
 
 def _read_error(exc: Exception) -> dict[str, Any]:
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     if isinstance(exc, OperationContractError):
         return exc.as_dict()  # Already bounded/normalized by the owning read path.
     return {"type": type(exc).__name__, "message": str(exc)[:2048]}
@@ -61,7 +61,8 @@ def _read_error(exc: Exception) -> dict[str, Any]:
 def _reference_value(value: Any) -> str | None:
     # Reuse the owning reference primitive's null/identity representations,
     # then require the canonical GUID observation this history proof promises.
-    from .operation_registry import _reference_identity, _reference_value_is_null, _reference_value_is_observed
+    from .operation_field_values import _reference_value_is_null, _reference_value_is_observed
+    from .operation_readbacks import reference_identity as _reference_identity
     if not _reference_value_is_observed(value):
         raise ValueError("History reference readback lacks a canonical object-reference shape")
     if _reference_value_is_null(value):
@@ -79,7 +80,7 @@ def capture_field_read_platform(version: str, selector: str | None, *, read: Cal
         return {**proof, "status": "certified", "platform_id": selector.upper(), "source": "explicit_object_get_platform_GUID"}
     if version not in {"2022.1", "2023.1", "2024.1", "2025.1"}:
         return {**proof, "status": "unobserved", "reason": "no_pinned_current_platform_observer_in_this_lane"}
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     try:
         context = read("ak.wwise.core.getProjectInfo", {}, {})
     except OperationContractError as exc:
@@ -109,7 +110,7 @@ def capture_field_read_platform(version: str, selector: str | None, *, read: Cal
 
 def cache_field_project_info(read: Callable[..., Any]) -> Callable[..., Any]:
     """Share one bounded project platform read, including failure, within a stage."""
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
 
     result = error = None
 
@@ -212,7 +213,8 @@ def _receipt_observations(prepared: Mapping[str, Any], verification=None) -> lis
     if plan.get("kind") == "undo-group-result-schemas":
         raise ValueError("Compound history needs actual parent-owned child execution and verification associations")
     if plan.get("kind") == "same-guid-reference":
-        from .operation_registry import _has_field, _field_value, _require_stored_reference_clear_observation
+        from .operation_field_values import _has_field, _require_stored_reference_clear_observation
+        from .operation_readbacks import field_value as _field_value
         clear_field = _require_stored_reference_clear_observation(prepared)
         identity = _identity(state.get("object"))
         field, platform = plan.get("field"), _receipt_platform(plan, state)
@@ -428,7 +430,7 @@ def _source_observations(prepared, execution, verification, *, compound_path_con
         raise ValueError("Creation history requires its actual object.create source")
     from .creation_observations import ordinary_creation_graph, ordinary_creation_fields, verified_created_root_identity
     from .operation_object import flatten_create_result
-    from .operation_registry import _object_type_matches
+    from .operation_object_reads import _object_type_matches
     nodes, expected_paths = ordinary_creation_graph(plan, prepared.get("pre_state", {}),
         parent=prepared.get("resolved_roles", {}).get("parent", {}).get("row"), max_observations=MAX_OBSERVATIONS)
     original_paths = expected_paths
@@ -622,7 +624,8 @@ def _created_node_observations(node, identity, parent_id, platform, materialized
             raise ValueError("Creation history requires complete source object-scoped field names")
         names = [item.name for item in parse_property_and_reference_names_result(names_rows[0]["result"])]
         captured = []
-        from .operation_registry import _has_field, _field_value
+        from .operation_field_values import _has_field
+        from .operation_readbacks import field_value as _field_value
         for field in materialized_fields:
             token = field["name"]
             matches = [item for item in retained if item.get("uri") == INFO
@@ -712,7 +715,8 @@ def _observe_presence(expected: Mapping[str, Any], present: bool, read: Callable
             if "graph_root_id" in expected:
                 matches = matches and type(row.get("classId")) is int and row["classId"] == expected["class_id"]
             if fields:
-                from .operation_registry import _has_field, _field_value
+                from .operation_field_values import _has_field
+                from .operation_readbacks import field_value as _field_value
                 matches = matches and type(row.get("classId")) is int and row["classId"] == expected["class_id"]
                 for field in fields:
                     value = _field_value(row, field["field"])
@@ -890,7 +894,7 @@ def _history_observation_field(expected: Mapping[str, Any]) -> str:
     field = expected["field"]
     if "reference_observation" not in expected:
         return field
-    from .operation_registry import _stored_reference_clear_observation
+    from .operation_field_values import _stored_reference_clear_observation
     if (expected.get("field_kind") != "reference"
             or expected["reference_observation"] != _stored_reference_clear_observation(field)):
         raise ValueError("History reference observation mode is not bound to its exact field")
@@ -980,7 +984,8 @@ def observe_history_state(binding: Mapping[str, Any], *, after_action: bool, rea
                 identity = expected["object_" + side]
                 row = found[identity["id"]]
                 field = expected["field"]
-                from .operation_registry import _has_field, _field_value
+                from .operation_field_values import _has_field
+                from .operation_readbacks import field_value as _field_value
                 observed_field = _history_observation_field(expected)
                 local_stored = observed_field != field
                 actual = row.get(observed_field) if local_stored else _field_value(row, field)
@@ -991,7 +996,7 @@ def observe_history_state(binding: Mapping[str, Any], *, after_action: bool, rea
                     if "metadata_type" in expected else isinstance(actual, str) and actual == expected[side])
                 if "parent_id" in expected:
                     equal = equal and "parent" in row and _reference_value(row['parent']) == expected['parent_id']
-                from .operation_registry import _native_snapshot_equal
+                from .operation_field_values import _native_snapshot_equal
                 if "parent_reference" in expected:
                     equal = equal and "parent" in row and _native_snapshot_equal(row["parent"], expected["parent_reference"])
                 for name, value in expected.get("controller_values", {}).items():

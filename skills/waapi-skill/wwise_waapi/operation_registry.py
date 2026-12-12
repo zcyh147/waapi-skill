@@ -13,7 +13,6 @@ import base64
 import binascii
 import hashlib
 import json
-import math
 import os
 import re
 import time
@@ -50,12 +49,9 @@ from .builders.metadata import (
     ObjectTypeMetadataRecord,
     PropertyInfoMetadataRecord,
     parse_get_types_result,
-    parse_get_property_info_result,
-    bind_get_property_info_result,
     parse_property_and_reference_names_result,
 )
 from .builders.object_mutation import ObjectMutationBuilder
-from .builders.properties import PropertyReferenceBuilder
 from .builders.common import SemanticEnvelope, SemanticPreview, SemanticValidationError
 from .builders.debug_lua import (
     CLI_LUA_RESERVED_FIELDS,
@@ -72,7 +68,37 @@ from .builders.debug_lua import (
 from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
 from .builders.soundbank import SoundBankBuilder
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
-from . import operation_object_text
+from . import operation_object_fields, operation_object_text
+from .operation_conditions import (
+    _condition_metadata_assertions,
+    _new_object_class_metadata_assertions,
+    _related_condition_assertions,
+)
+from .operation_field_dependencies import _apply_reference_activation_dependencies
+from .operation_field_metadata import (
+    _compound_platform_guid,
+    _is_finite_waapi_number,
+    _metadata_is_reference,
+    _non_empty_string,
+    _read_property_info,
+    _read_property_info_cached,
+    _require_object_property_value,
+    _require_object_reference_metadata,
+    _require_platform_field_enabled,
+    OBJECT_IS_PROPERTY_ENABLED_URI,
+    PLATFORM_ARGUMENT_SCHEMA,
+)
+from .operation_field_values import (
+    _has_field,
+    _native_snapshot_equal,
+    _REFERENCE_ACTIVATION_FIELD_NAME,
+    _reference_requirement_matches,
+    _reference_value_is_null,
+    _reference_value_is_observed,
+    _require_stored_reference_clear_observation,
+    _stored_reference_clear_observation as _stored_reference_clear_observation,
+    _typed_value_equal,
+)
 from .operation_identity import (
     _require_exact_keys,
     _resolve_identity,
@@ -80,23 +106,41 @@ from .operation_identity import (
     IDENTITY_ARGUMENT_SCHEMA,
     IDENTITY_RETURN_FIELDS,
 )
+from .operation_languages import (
+    _bounded_language_choice_details,
+    _localize_waapi_file_path,
+    _read_import_language_inventory,
+    _select_construction_language,
+    GET_PROJECT_INFO_URI,
+)
+from . import operation_limits
 from .operation_object_reads import (
     _bounded_multi_identity_read,
     _dedupe_fields,
     _import_object_get_options,
+    _object_class_matches,
+    _object_type_matches,
     _object_type_token,
     _ordinary_object_type_matches,
     _PLUGIN_GUID,
     _prove_omitted_object_list_empty,
     _read_direct_children,
     _read_object_id_rows,
+    _read_object_list,
+    _read_object_list_rows_with_evidence,
     _read_object_path_rows,
+    _read_object_type_catalog,
+    _require_object_class_id,
     _valid_object_id,
+    OBJECT_GET_TYPES_URI,
+    OBJECT_LIST_SNAPSHOT_FIELDS,
 )
-from .operation_object_text import (
-    _inner_name_scope_assertion,
-    _reject_non_intrinsic_object_name_operation,
+from .operation_object_text import _reject_non_intrinsic_object_name_operation
+from .operation_reference_targets import (
+    _read_shared_reference_target,
+    _require_reference_target_allowed,
 )
+from .operation_verification import _verification, VERIFICATION_RESULT_CONTRACT, VerificationResult
 from . import operation_switch_assignment as switch_assignment
 from .operation_switch_assignment import SWITCH_GROUP_REFERENCE
 from .switch_assignment_business_contracts import SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS
@@ -122,7 +166,6 @@ from .host_paths import (
     HostPathError,
     HostPathKey,
     host_path_comparison_key,
-    localize_waapi_host_path,
     parse_absolute_host_path,
     parse_relative_host_path,
 )
@@ -133,9 +176,7 @@ from .condition_limits import MAX_CONDITION_CONTROLLERS, MAX_CONDITION_PATH_FIEL
 from .metadata_restrictions import (
     MetadataRestrictionError,
     condition_values_equal,
-    is_terminal_override_dependency,
     is_master_bus_visibility_dependency,
-    reference_allowed_types,
     reference_type_token,
 )
 from .operation_import import (
@@ -262,7 +303,6 @@ from .owned_control_inputs import OwnedControlInputDescriptor, CONTROL_INPUT_CLA
 
 OPERATION_REQUEST_CONTRACT = "waapi-skill.operation-request/v1"
 PREPARED_OPERATION_CONTRACT = "waapi-skill.prepared-operation/v1"
-VERIFICATION_RESULT_CONTRACT = "waapi-skill.operation-verification/v1"
 ROLE_VALIDATION_CONTRACT = "waapi-skill.role-validation/v1"
 INTERNAL_CANONICAL_INPUT_MODE = "internal_canonical"
 COMPOSER_INPUT_MODE = "composer"
@@ -276,12 +316,9 @@ SUPPORTED_OPERATION_INPUT_MODES = frozenset(
         INLINE_TYPED_INPUT_MODE,
     }
 )
-OBJECT_GET_TYPES_URI = "ak.wwise.core.object.getTypes"
 OBJECT_IS_LINKED_URI = "ak.wwise.core.object.isLinked"
-OBJECT_IS_PROPERTY_ENABLED_URI = "ak.wwise.core.object.isPropertyEnabled"
 OBJECT_SET_LINKED_URI = "ak.wwise.core.object.setLinked"
 OBJECT_SET_URI = "ak.wwise.core.object.set"
-GET_PROJECT_INFO_URI = "ak.wwise.core.getProjectInfo"
 SOUNDBANK_GET_INCLUSIONS_URI = "ak.wwise.core.soundbank.getInclusions"
 REMOTE_GET_CONNECTION_STATUS_URI = "ak.wwise.core.remote.getConnectionStatus"
 REMOTE_GET_AVAILABLE_CONSOLES_URI = "ak.wwise.core.remote.getAvailableConsoles"
@@ -409,16 +446,6 @@ UNDO_GROUP_INNER_URIS_BY_VERSION: Mapping[str, frozenset[str]] = {
 }
 OBJECT_REPLACE_SNAPSHOT_FIELDS = ("id", "path")
 OBJECT_REPLACE_MAX_SUBTREE_NODES = 128
-OBJECT_LIST_SNAPSHOT_FIELDS = (
-    "id",
-    "name",
-    "type",
-    "path",
-    "parent",
-    "owner",
-    "notes",
-)
-OBJECT_LIST_MAX_SUBTREE_NODES = 128
 OBJECT_DEDICATED_LIST_NAMES = frozenset({"effects", "rtpc"})
 RTPC_SNAPSHOT_FIELDS = (
     "id",
@@ -440,10 +467,6 @@ RTPC_CONTROL_INPUT_TYPE_TOKENS = frozenset(
         "midiparameter",
     }
 )
-_REFERENCE_ACTIVATION_DEPENDENCY_FIELDS = frozenset(
-    {"action", "context", "property", "type"}
-)
-_REFERENCE_ACTIVATION_FIELD_NAME = re.compile(r"^[:_a-zA-Z0-9]+$")
 INCLUSION_FILTERS = frozenset({"events", "structures", "media"})
 IMPORT_WRITABLE_PARENT_TYPES = frozenset(
     {
@@ -519,12 +542,6 @@ FORBIDDEN_MODEL_AUTHORED_COMMAND_FIELDS: Mapping[str, frozenset[str]] = {
     ),
 }
 
-
-PLATFORM_ARGUMENT_SCHEMA: Mapping[str, Any] = {
-    "type": "string",
-    "minLength": 1,
-    "description": "Exact platform GUID or unique Wwise platform name.",
-}
 
 _OBJECT_PROPERTY_ARGUMENT_SCHEMA: Mapping[str, Any] = {
     "type": "object",
@@ -1701,44 +1718,8 @@ class PreparedOperation:
         }
 
 
-@dataclass(frozen=True, slots=True)
-class VerificationResult:
-    operation: str
-    status: str
-    assertions: tuple[Mapping[str, Any], ...]
-    readbacks: tuple[Mapping[str, Any], ...] = ()
-    message: str = ""
-    verification_strength: str = "operation_specific_readback"
-    business_state_verified: bool = True
-    verification_scope: Mapping[str, Any] | None = None
-
-    def __post_init__(self) -> None:
-        # Verifier strength is not a claim that a failed check verified state.
-        if self.status != "verified":
-            object.__setattr__(self, "business_state_verified", False)
-
-    @property
-    def ok(self) -> bool:
-        return self.status in {"verified", "result_schema_checked"}
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "contract": VERIFICATION_RESULT_CONTRACT,
-            "operation": self.operation,
-            "status": self.status,
-            "ok": self.ok,
-            "assertions": [_json_mapping(item) for item in self.assertions],
-            "readbacks": [_json_mapping(item) for item in self.readbacks],
-            "message": self.message,
-            "verification_strength": self.verification_strength,
-            "business_state_verified": self.business_state_verified,
-            **({"verification_scope": _json_mapping(self.verification_scope)} if self.verification_scope is not None else {}),
-        }
-
-
 MAX_OBJECT_SET_BATCH_CHECK_READS = 512
 MAX_OBJECT_SET_BATCH_CHECK_MESSAGE_CHARS = 1024
-MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES = 32768
 
 # Positive contract for dedicated operations whose adapters bind paths on the
 # gateway machine. Generic ``waapi.call`` locality is derived separately from
@@ -2287,88 +2268,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
         ),
     ),
     **operation_object_text.operation_specs(OperationSpec),
-    "object.setProperty": OperationSpec(
-        "object.setProperty",
-        "ak.wwise.core.object.setProperty",
-        "property-reference",
-        "Set one property for the current or an explicit platform using live property metadata and typed readback; Effect Render also previews and verifies its source-proved owner-chain prefix and version-observed clearing suffix.",
-        ("object", "property", "value"),
-        ("platform", "switch_child_context"),
-        argument_contract=_object_contract(
-            ("object", "property", "value"),
-            {
-                "object": IDENTITY_ARGUMENT_SCHEMA,
-                "property": {"type": "string", "minLength": 1},
-                "value": {"description": "JSON scalar accepted only after live property metadata validation."},
-                "platform": PLATFORM_ARGUMENT_SCHEMA,
-                "switch_child_context": {"type": "object", "description": "Gateway-generated owner/child context binding; callers use the disclosed binding handles."},
-            },
-            optional=("platform", "switch_child_context"),
-        ),
-        identity_arguments=("object",),
-        selection_guidance=_selection_guidance(
-            use_when=("Exactly one existing object receives one scalar property value.",),
-            avoid_when=(
-                "Several properties, references, objects, children, or imports must change atomically.",
-                "The requested concept is platform link state or an RTPC curve rather than a scalar value.",
-            ),
-            preferred_over=(("object.set", "the request is one isolated scalar property edit"),),
-            choose_instead=(
-                ("object.set", "several ordinary changes must remain in one batch"),
-                ("object.setLinked", "the user asks to link or unlink a platform value"),
-                ("object.setRTPC", "the user asks for an RTPC curve"),
-            ),
-        ),
-    ),
-    "object.setReference": OperationSpec(
-        "object.setReference",
-        "ak.wwise.core.object.setReference",
-        "property-reference",
-        "Set one active reference or clear its directly stored value for the current or an explicit platform; an inherited reference may still apply after a stored clear.",
-        ("object", "reference", "target"),
-        ("platform",),
-        argument_contract=_object_contract(
-            ("object", "reference", "target"),
-            {
-                "object": IDENTITY_ARGUMENT_SCHEMA,
-                "reference": {"type": "string", "minLength": 1},
-                "target": {
-                    "oneOf": [
-                        IDENTITY_ARGUMENT_SCHEMA,
-                        {
-                            "type": "null",
-                            "description": (
-                                "Explicitly clear the directly stored reference; an inherited reference may still apply. Omitted target is "
-                                "never interpreted as a clear request."
-                            ),
-                        },
-                    ]
-                },
-                "platform": PLATFORM_ARGUMENT_SCHEMA,
-            },
-            optional=("platform",),
-        ),
-        identity_arguments=("object", "target"),
-        constraints=(
-            "target=null is an explicit closed clear operation and is rejected when live metadata contains a notNull restriction",
-            "a non-null target is live-resolved and checked against live reference type restrictions",
-            "non-null references require their live activation prerequisites already satisfied; use separate Field Handle Previews, or explicit object.set declarations on 2022.1+",
-            "childOfReference binds the chosen target parent to the exact controlling reference; explicit atomic reference changes use the declared future parent and both relationships are revalidated and verified",
-            "when a prior successful Gateway read returned an exact id for object or target, copy that id exactly; do not retype its path or name",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=("Exactly one existing object receives one reference set or clear.",),
-            avoid_when=(
-                "Several references, fields, objects, or children must change atomically.",
-                "The request changes platform link state instead of the reference target.",
-            ),
-            preferred_over=(("object.set", "the request is one isolated reference edit"),),
-            choose_instead=(
-                ("object.set", "several ordinary changes must remain in one batch"),
-                ("object.setLinked", "the user asks to link or unlink the reference for a platform"),
-            ),
-        ),
-    ),
+    **operation_object_fields.operation_specs(OperationSpec),
     "object.setLinked": OperationSpec(
         "object.setLinked",
         OBJECT_SET_LINKED_URI,
@@ -6615,7 +6515,7 @@ def _prepare_object_set(
                 list_name=descriptor.name,
             )
             if (any(member.anonymous for member in descriptor.objects)
-                    and len(descriptor.objects) + (len(before_rows) if row_list_mode == "append" else 0) > OBJECT_LIST_MAX_SUBTREE_NODES):
+                    and len(descriptor.objects) + (len(before_rows) if row_list_mode == "append" else 0) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES):
                 raise OperationContractError("LIST_SNAPSHOT_LIMIT_EXCEEDED", "Anonymous construction exceeds the Gateway complete ordered membership bound before dispatch")
             list_snapshot = {
                 "object_id": target.object,
@@ -6898,7 +6798,7 @@ def _prepare_object_set(
                                           platform=owner_spec.get("platform"), version=request.version), owner_id=owner_id, list_name=descriptor.name,
                     )
                 if (any(member.anonymous for member in descriptor.objects)
-                        and len(descriptor.objects) + (len(before_rows) if row_list_mode == "append" else 0) > OBJECT_LIST_MAX_SUBTREE_NODES):
+                        and len(descriptor.objects) + (len(before_rows) if row_list_mode == "append" else 0) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES):
                     raise OperationContractError("LIST_SNAPSHOT_LIMIT_EXCEEDED", "Anonymous construction exceeds the Gateway complete ordered membership bound before dispatch")
                 snapshot = {"object_id": owner_id, "list": descriptor.name, "fields": list(OBJECT_LIST_SNAPSHOT_FIELDS),
                             "platform": owner_spec.get("platform"), "rows": before_rows}
@@ -7350,7 +7250,7 @@ def _prepare_object_set(
             reference["expected_roster"] = [
                 *([row["id"] for row in guards[0]["members"]] if spec["list_mode"] == "append" else []),
                 *reference["target_id"]]
-            if len(reference["expected_roster"]) > OBJECT_LIST_MAX_SUBTREE_NODES:
+            if len(reference["expected_roster"]) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
                 raise OperationContractError("LIST_SNAPSHOT_LIMIT_EXCEEDED", "The complete reference List result exceeds the Gateway roster bound before dispatch")
     if result_context or stage_new_graphs:
         from .owned_result_stages import prepare as prepare_owned_stages
@@ -8275,17 +8175,6 @@ def _is_rtpc_control_input(value: Any) -> bool:
     return token in RTPC_CONTROL_INPUT_TYPE_TOKENS
 
 
-def _read_object_type_catalog(read: ReadCall) -> tuple[ObjectTypeMetadataRecord, ...]:
-    result = read(OBJECT_GET_TYPES_URI, {}, {})
-    try:
-        records = parse_get_types_result(result)
-    except SemanticValidationError as exc:
-        raise OperationContractError("INVALID_READBACK", str(exc), details=exc.as_dict()) from exc
-    if not records:
-        raise OperationContractError("INVALID_READBACK", "object.getTypes returned no object types.")
-    return records
-
-
 def _resolve_object_type(
     requested: str,
     *,
@@ -9070,7 +8959,7 @@ def _prepare_object_node_specs(
                         reference_guard["reference_list_guard"] = owner_guard
                         before = [row["id"] for row in owner_guard["members"]]
                     spec_reference_roster = [*(before if playlist_mode == "append" else []), *identities]
-                    if len(spec_reference_roster) > OBJECT_LIST_MAX_SUBTREE_NODES:
+                    if len(spec_reference_roster) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
                         raise OperationContractError("LIST_SNAPSHOT_LIMIT_EXCEEDED", "The complete reference List result exceeds the Gateway roster bound before dispatch")
                 else:
                     spec_reference_roster = None
@@ -9497,1108 +9386,6 @@ def _prepare_object_set_import(
     }
 
 
-def _read_property_info(
-    read: ReadCall,
-    *,
-    name: str,
-    object_id: Any | None = None,
-    class_id: int | None = None,
-    reference_kind_version: str | None = None,
-) -> PropertyInfoMetadataRecord:
-    args: dict[str, Any] = {"property": name}
-    if object_id is not None:
-        args["object"] = object_id
-    elif class_id is not None:
-        args["classId"] = class_id
-    else:  # pragma: no cover - internal invariant
-        raise AssertionError("object_id or class_id is required")
-    try:
-        result = read(GET_PROPERTY_INFO_URI, args, {})
-        if isinstance(result, Mapping) and ("name" not in result or "type" not in result):
-            names = parse_property_and_reference_names_result(read(
-                GET_PROPERTY_AND_REFERENCE_NAMES_URI, ({"object": object_id} if object_id is not None else {"classId": class_id}), {},
-            ))
-            info = bind_get_property_info_result(result, field_token=name, available_names=tuple(row.name for row in names))
-        else:
-            info = parse_get_property_info_result(result)
-    except SemanticValidationError as exc:
-        raise OperationContractError("INVALID_METADATA", str(exc), details=exc.as_dict()) from exc
-    if info.name != name:
-        raise OperationContractError(
-            "INVALID_METADATA",
-            "getPropertyInfo returned metadata for a different field.",
-            details={"requested": name, "actual": info.name},
-        )
-    if reference_kind_version is not None and object_id is not None:
-        from .reference_kind_evidence import certify
-        info = certify(info, version=reference_kind_version, object_id=object_id, read=read)
-    if reference_kind_version is not None and class_id is not None:
-        from .reference_kind_evidence import certify_class
-        info = certify_class(info, version=reference_kind_version, class_id=class_id, read=read)
-    if info.type is None and not info.is_reference:
-        raise OperationContractError("FIELD_TYPE_UNAVAILABLE", "Native metadata does not certify a scalar value type.", details={"property": name, "unavailable_facts": ["type"]})
-    return info
-
-
-def _read_property_info_cached(
-    read: ReadCall,
-    *,
-    cache: dict[tuple[str, str, str], PropertyInfoMetadataRecord],
-    name: str,
-    object_id: Any | None = None,
-    class_id: int | None = None,
-    reference_kind_version: str | None = None,
-) -> PropertyInfoMetadataRecord:
-    """Read property metadata once per exact prepare-local object/class scope."""
-
-    if (object_id is None) == (class_id is None):  # pragma: no cover - internal invariant.
-        raise AssertionError("object_id or class_id must be supplied exclusively")
-    if object_id is not None:
-        scope_kind = "object"
-        scope_value = _identity_key(object_id)
-    else:
-        if isinstance(class_id, bool) or not isinstance(class_id, int):
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "A class-scoped property metadata cache key requires one integer classId.",
-                details={"class_id": class_id, "property": name},
-            )
-        scope_kind = "class"
-        scope_value = str(class_id)
-    cache_key = (scope_kind, scope_value, name.casefold())
-    cached = cache.get(cache_key)
-    if cached is not None:
-        if cached.name != name:
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "Cached property metadata does not match the exact requested field token.",
-                details={"requested": name, "actual": cached.name},
-            )
-        return cached
-    info = _read_property_info(
-        read,
-        name=name,
-        object_id=object_id,
-        class_id=class_id,
-        reference_kind_version=reference_kind_version,
-    )
-    cache[cache_key] = info
-    return info
-
-
-def _require_platform_field_enabled(
-    read: ReadCall,
-    *,
-    object_id: Any,
-    field_name: str,
-    platform: str,
-) -> None:
-    result = read(
-        OBJECT_IS_PROPERTY_ENABLED_URI,
-        {"object": object_id, "property": field_name, "platform": platform},
-        {},
-    )
-    enabled = result.get("return") if isinstance(result, Mapping) else None
-    if not isinstance(enabled, bool):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "isPropertyEnabled must return one boolean for an explicit platform.",
-            details={"field": field_name, "platform": platform, "result": result},
-        )
-    if not enabled:
-        raise OperationContractError(
-            "PROPERTY_DISABLED_FOR_PLATFORM",
-            "The requested property or reference is disabled for the explicit platform.",
-            details={"field": field_name, "platform": platform},
-        )
-
-
-def _require_object_property_value(metadata: PropertyInfoMetadataRecord, value: Any) -> None:
-    if not isinstance(metadata.type, str):
-        raise OperationContractError("FIELD_TYPE_UNAVAILABLE", "Native metadata does not certify a scalar value type.", details={"property": metadata.name})
-    property_type = metadata.type.casefold()
-    if property_type in {"real32", "real64", "float", "double"}:
-        valid = _is_finite_waapi_number(value)
-    elif property_type in {"int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "integer"}:
-        valid = not isinstance(value, bool) and isinstance(value, int)
-    elif property_type in {"bool", "boolean"}:
-        valid = isinstance(value, bool)
-    elif property_type in {"string", "cstring"}:
-        valid = isinstance(value, str)
-    else:
-        valid = False
-    if not valid:
-        raise OperationContractError(
-            "INVALID_PROPERTY_VALUE",
-            "Property value does not match live getPropertyInfo metadata.",
-            details={"property": metadata.name, "metadata_type": metadata.type, "value": value},
-        )
-    restriction_type = metadata.restriction.get("type")
-    if restriction_type == "range" and isinstance(value, (int, float)) and not isinstance(value, bool):
-        minimum = metadata.restriction.get("min")
-        maximum = metadata.restriction.get("max")
-        if isinstance(minimum, (int, float)) and value < minimum or isinstance(maximum, (int, float)) and value > maximum:
-            raise OperationContractError(
-                "PROPERTY_VALUE_OUT_OF_RANGE",
-                "Property value is outside the live metadata range.",
-                details={"property": metadata.name, "value": value, "restriction": dict(metadata.restriction)},
-            )
-    if restriction_type == "enum":
-        rows = metadata.restriction.get("values")
-        allowed = [row.get("value") for row in rows if isinstance(row, Mapping)] if isinstance(rows, list) else []
-        if allowed and value not in allowed:
-            raise OperationContractError(
-                "PROPERTY_VALUE_NOT_ALLOWED",
-                "Property value is not one of the live metadata enum values.",
-                details={"property": metadata.name, "value": value, "allowed": allowed},
-            )
-
-
-def _is_finite_waapi_number(value: Any) -> bool:
-    """Return whether a JSON number has one finite WAAPI double representation."""
-
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    if isinstance(value, float):
-        return math.isfinite(value)
-    try:
-        converted = float(value)
-    except (OverflowError, ValueError):
-        return False
-    return math.isfinite(converted)
-
-
-def _require_object_reference_metadata(metadata: PropertyInfoMetadataRecord, *, allow_hierarchy=False) -> None:
-    reference = metadata.is_reference
-    if not reference:
-        raise OperationContractError(
-            "INVALID_REFERENCE",
-            "Requested reference name does not expose reference metadata.",
-            details={"reference": metadata.name, "metadata_type": metadata.type},
-        )
-    restrictions = metadata.restriction.get("restrictions")
-    if not allow_hierarchy and isinstance(restrictions, list) and any(
-        isinstance(row, Mapping) and row.get("childOfReference") is not None for row in restrictions
-    ):
-        raise OperationContractError(
-            "CONSTRAINED_REFERENCE_BOUNDARY",
-            "References constrained by another reference require a dedicated ordered operation.",
-            details={"reference": metadata.name, "restriction": dict(metadata.restriction)},
-        )
-
-
-def _prepare_association_parent_condition(*, object_id, property_name, restriction, read, requirements, activation_path, platform=None, context_binding=None):
-    """Bind the observed Switch association context to its exact native owner."""
-    from .metadata_restrictions import condition_matches
-    if object_id is None:
-        raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "AssocParent conditions require an existing context GUID.")
-    rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [object_id]}},
-                      {"return": ["id", "name", "type", "path", "owner"]}))
-    if (len(rows) != 1 or not _same_identity(rows[0].get("id"), object_id)
-            or (rows[0].get("type") != "ObjectSettingAssociation" and not (context_binding
-                and _same_identity(context_binding["context_id"], object_id)))):
-        raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "AssocParent needs the observed native association context identity.")
-    source = rows[0]
-    owner_id = _reference_identity(source.get("owner"))
-    if not isinstance(owner_id, str) or _PLUGIN_GUID.fullmatch(owner_id) is None:
-        raise OperationContractError("INVALID_READBACK", "Association context must expose its canonical owner GUID.")
-    owner = _resolve_identity({"kind": "id", "value": owner_id}, role="association_owner", read=read)
-    if owner.row.get("type") != "SwitchContainer":
-        raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Association owner must be the observed SwitchContainer context.")
-    info = _read_property_info(read, name=property_name, object_id=owner.object)
-    if info.name != property_name:
-        raise OperationContractError("INVALID_METADATA", "Association controller metadata names a different field.")
-    owner_specs: list[dict[str, Any]] = []
-    owner_metadata = {property_name.casefold(): info}
-    owner_references: dict[str, Any] = {}
-    try:
-        _apply_reference_activation_dependencies(
-            info, read=read, object_id=owner.object, property_specs=owner_specs,
-            property_info_by_name=owner_metadata, derived_properties={},
-            request_path="association_owner", related_conditions=requirements, platform=platform,
-            reference_requirements=owner_references,
-            _activation_path=tuple(f"{object_id}:{name}" for name in activation_path),
-        )
-    except OperationContractError as exc:
-        if exc.error_code != "REFERENCE_ACTIVATION_REQUIRED":
-            raise
-        raise OperationContractError(exc.error_code, str(exc), details={
-            **exc.details, "object_id": object_id, "owner_id": owner.object,
-        }) from exc
-    values = _rows(read(OBJECT_GET_URI, {"from": {"id": [owner.object]}}, {
-        "return": ["id", property_name], **({"platform": platform} if platform is not None else {}),
-    }))
-    if len(values) != 1 or not _same_identity(values[0].get("id"), owner.object) or not _has_field(values[0], property_name):
-        raise OperationContractError("INVALID_READBACK", "Association controller must resolve on its exact owner.")
-    value = _field_value(values[0], property_name)
-    _require_object_property_value(info, value)
-    if not condition_matches(restriction, value):
-        choices = restriction.get("values", [])
-        raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED", "Separately preview the prerequisite on this exact association owner.", details={
-            "object_id": object_id, "owner_id": owner.object, "mutation_dispatched": False,
-            "prerequisite_changes": [{"operation": "object.setProperty", "object_id": owner.object,
-                "discovery_meaning": property_name, "selection": "live_discovered_Field_Handle",
-                "restriction": restriction, **({"required_value": choices[0]["value"]} if len(choices) == 1 else {})}],
-        })
-    # The owner is a separate authorization boundary. Reuse the condition
-    # planner to resolve its closure, then require every planned value to be
-    # already present; never add the owner to this mutation.
-    owner_values = [(property_name, value)]
-    for spec in owner_specs:
-        name = spec["name"]
-        rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [owner.object]}}, {
-            "return": ["id", name], **({"platform": platform} if platform is not None else {}),
-        }))
-        if len(rows) != 1 or not _same_identity(rows[0].get("id"), owner.object) or not _has_field(rows[0], name):
-            raise OperationContractError("INVALID_READBACK", "Related prerequisite must resolve on the exact owner.")
-        current = _field_value(rows[0], name)
-        _require_object_property_value(owner_metadata[name.casefold()], current)
-        if not condition_values_equal(current, spec["value"]):
-            raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED", "Separately preview the prerequisite on this exact association owner.", details={
-                "object_id": object_id, "owner_id": owner.object, "mutation_dispatched": False,
-                "prerequisite_changes": [{"operation": "object.setProperty", "object_id": owner.object,
-                    "discovery_meaning": name, "selection": "live_discovered_Field_Handle", "required_value": spec["value"]}],
-            })
-        owner_values.append((name, current))
-    for name, current in owner_values:
-        _append_association_condition(requirements, source=source, owner=owner, property_name=name,
-                                      value=current, info=owner_metadata[name.casefold()], platform=platform)
-    for name, identity in owner_references.items():
-        _append_association_condition(requirements, source=source, owner=owner, property_name=name,
-                                      value=identity, info=owner_metadata[name.casefold()], platform=platform,
-                                      is_reference=True)
-
-
-def _append_association_condition(requirements, *, source, owner, property_name, value, info, platform, is_reference=False):
-    requirement = {"source_id": source["id"], "owner_id": owner.object, "property": property_name, "value": value,
-                   "source_identity": {key: source.get(key) for key in ("id", "name", "type", "path")},
-                   "owner_identity": {key: owner.row.get(key) for key in ("id", "name", "type", "path")},
-                   "metadata": info.as_dict()}
-    if is_reference:
-        requirement["is_reference"] = True
-    if platform is not None:
-        requirement["platform"] = platform
-    if requirement not in requirements:
-        requirements.append(requirement)
-    if len(requirements) > 16:
-        raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Related condition count exceeds 16.")
-
-
-def _new_object_class_metadata_assertions(pre_state, *, read, readbacks=None, after_write=False):
-    """Revalidate selected class identities and field/default facts once per phase."""
-    if not isinstance(pre_state, Mapping):
-        return []
-    nodes = [*pre_state.get("object_create_nodes", []), *pre_state.get("object_set_nodes", [])]
-    nodes.extend(guard for node in tuple(nodes) for key in ("owned_control_input", "owned_control_input_replacement")
-        for guard in node.get(key, {}).get("metadata_guards", []))
-    from .owned_control_inputs import constructor_authority_current
-    authority_proofs = {canonical_sha256(proof.get("constructor_authority")): proof.get("constructor_authority")
-        for node in nodes for proof in (node.get("owned_control_input"), node.get("owned_control_input_replacement"))
-        if isinstance(proof, Mapping)}
-    authority_assertions = [{"name": "constructor source authority unchanged", "passed": constructor_authority_current(proof),
-        "evidence": proof} for proof in authority_proofs.values()]
-    if isinstance(pre_state.get("plugin_creation_guard"), Mapping):
-        nodes.append(pre_state["plugin_creation_guard"])
-    assertions, seen = [], set()
-    class_bindings = [node["class_metadata"] for node in nodes if "class_metadata" in node]
-    class_bindings.extend(pre_state.get("import_guard", {}).get("class_metadata", []))
-    class_bindings.extend(pre_state.get("source_transfer_parent_guard", {}).get("class_metadata", []))
-    for node in nodes:
-        if isinstance(node.get("import"), Mapping):
-            class_bindings.extend(node["import"].get("class_metadata", []))
-    if class_bindings:
-        actual_classes = [row.as_dict() for row in _read_object_type_catalog(read)]
-        expected_classes = {canonical_json_bytes(row): row for row in class_bindings}
-        assertions.append({"name": "selected object classes still match live getTypes metadata",
-            "passed": all([actual for actual in actual_classes if actual.get("classId") == row.get("classId")] == [row]
-                for row in expected_classes.values()),
-            "evidence": {"expected": list(expected_classes.values()),
-                "actual": [row for row in actual_classes if row.get("classId") in
-                    {expected.get("classId") for expected in expected_classes.values()}]}})
-    if pre_state.get("control_surface_constructors"):
-        from .control_surface_construction import guard_assertions
-        assertions.extend(guard_assertions(pre_state["control_surface_constructors"], read=read, after_write=after_write))
-    for boundary in ([pre_state["saved_object_constructors"]] if pre_state.get("saved_object_constructors") else []) + pre_state.get("saved_object_constructor_batches", []):
-        from .saved_object_construction import guard_matches
-        assertions.append({"name": "saved constructor source and exact project owner remain bound",
-            "passed": guard_matches(boundary, read), "evidence": boundary})
-    from .constructor_inputs import authority as constructor_authority, complete as constructor_complete, public_requirements
-    for node in nodes:
-        if node.get('media_pool_database'):
-            from .media_pool_database import current
-            assertions.append({'name': 'Media Pool directory constructor source remains bound',
-                'passed': current(node['media_pool_database']), 'evidence': node['media_pool_database']})
-        if node.get('anonymous_list_mode_source'):
-            from .anonymous_list_construction import authority as list_mode_authority
-            proof = node['anonymous_list_mode_source']
-            assertions.append({'name': 'anonymous List population source remains bound',
-                'passed': list_mode_authority(proof['version']) == proof, 'evidence': proof})
-        if node.get('action_constructor'):
-            from .action_construction import authority
-            proof = node['action_constructor']
-            assertions.append({'name': 'Action constructor source remains bound',
-                'passed': authority(proof['version']) == proof, 'evidence': proof})
-            snapshot = node.get('action_parent_snapshot')
-            if snapshot is not None:
-                parents = _read_object_id_rows(snapshot['object_id'], fields=snapshot['parent_fields'], read=read)
-                actual = _read_direct_children(snapshot['object_id'], fields=snapshot['fields'], read=read)
-                before = {row['id'].casefold(): row for row in snapshot['rows']}
-                now = {row['id'].casefold(): row for row in actual}
-                retired = {identity.casefold() for identity in snapshot.get('retired_ids', [])} if after_write else set()
-                merged = snapshot.get('merged_id', '').casefold() if after_write else ''
-                def retained_action_matches(key, row):
-                    if key not in now: return False
-                    omitted = {'path', 'ActionType', '@ActionType', 'Target', '@Target'} if key == merged else set()
-                    return _native_snapshot_equal({field: value for field, value in now[key].items() if field not in omitted},
-                        {field: value for field, value in row.items() if field not in omitted})
-                retained = set(before) - retired
-                same = all(retained_action_matches(key, before[key]) for key in retained)
-                complete = (len(now) == len(actual) and retained <= set(now) and not retired & set(now)
-                    and (len(set(now) - retained) == snapshot['new_occurrences'] if after_write else set(now) == set(before)))
-                assertions.append({'name': 'Action Event retains its exact previous children and constructor occurrence count',
-                    'passed': bool(same and complete and _native_snapshot_equal(parents, [snapshot['parent']])),
-                    'evidence': {'before': snapshot, 'actual': actual, 'parents': parents, 'after_write': after_write}})
-
-        try:
-            required = constructor_authority(node)
-            valid = constructor_complete(node)
-        except (ValueError, OSError, KeyError, TypeError):
-            required, valid = True, False
-        if required or "constructor_inputs" in node:
-            assertions.append({"name": "source-certified constructor inputs remain complete",
-                "passed": valid, "evidence": {"request_path": node.get("request_path"),
-                    "constructor_inputs": public_requirements(required)}})
-        for evidence in node.get("new_object_default_evidence", []):
-            scope = evidence["class_scope"]
-            for field, expected in evidence["metadata"].items():
-                key = (scope.get("classId"), field)
-                if key in seen:
-                    continue
-                seen.add(key)
-                args = {**scope, "property": field}
-                result = read(GET_PROPERTY_INFO_URI, args, {})
-                actual_info = parse_get_property_info_result(result)
-                proof = expected.get('reference_kind_evidence', {})
-                if proof.get('kind') == 'documented-class-reference-kind':
-                    from .reference_kind_evidence import certify_class
-                    actual_info = certify_class(actual_info, version=proof['version'], class_id=scope['classId'], read=read)
-                actual = actual_info.as_dict()
-                if readbacks is not None:
-                    readbacks.append({"role": "new-object-class-default", "uri": GET_PROPERTY_INFO_URI,
-                        "args": args, "options": {}, "result": dict(result)})
-                assertions.append({"name": f"new object class metadata {field} unchanged",
-                    "passed": _native_snapshot_equal(actual, expected) and ("default" in result) == evidence["default_presence"][field],
-                    "evidence": {"expected": expected, "actual": actual,
-                        "expected_default_present": evidence["default_presence"][field], "actual_default_present": "default" in result}})
-    return [*authority_assertions, *assertions]
-
-
-def _condition_metadata_assertions(pre_state, *, read, after_write=False, deferred_render_chains=(), compound_path_context=None):
-    """Keep the exact selected condition metadata valid through verification."""
-    if pre_state is None:
-        pre_state = {}  # Historical prepared records predate condition metadata.
-    elif not isinstance(pre_state, Mapping):
-        raise OperationContractError("INVALID_PREVIEW", "Prepared condition metadata must be an object.")
-    assertions = _new_object_class_metadata_assertions(pre_state, read=read, after_write=True) if after_write else []
-    if pre_state.get("inner_name_scope") is not None:
-        assertions.append(_inner_name_scope_assertion(pre_state["inner_name_scope"], read=read, after_write=after_write))
-    declared_notes = {_identity_key(node["target_id"]): node["requested_notes"]
-        for node in pre_state.get("object_set_nodes", [])
-        if node.get("existing_target") is True and node.get("notes_supplied") is True} if after_write else {}
-    owned_proofs = ([pre_state["owned_identity"]] if isinstance(pre_state, Mapping) and pre_state.get("owned_identity") is not None else [])
-    for node in pre_state.get("object_set_nodes", []):
-        owned = node.get("owned_identity")
-        if owned is None:
-            continue
-        owned_proofs.append(owned)
-    for owned in owned_proofs:
-        if declared_notes:
-            owned = {**owned, "members": [
-                {**member, "notes": declared_notes[_identity_key(member["id"])]} if _identity_key(member["id"]) in declared_notes else member
-                for member in owned["members"]]}
-        from .documented_list_fields import capture_owned_empty_identity
-        try:
-            rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [owned["object_id"]]}},
-                {"return": ["id", "name", "type", "path", "classId"]}))
-            actual = capture_owned_empty_identity(owned['descriptor']['version'], rows[0], read=read) if len(rows) == 1 else None
-            passed = actual == owned
-        except (ValueError, TypeError, KeyError) as exc:
-            actual, passed = {"error": str(exc)}, False
-        assertions.append({"name": "retained owned identity source and complete typed List remain unchanged",
-            "passed": passed, "evidence": {"expected": owned, "actual": actual}})
-
-    from .switch_child_context import assertions as context_assertions
-    assertions.extend(context_assertions(pre_state, read=read))
-    transfer = pre_state.get("source_transfer_parent_guard") if isinstance(pre_state, Mapping) else None
-    if after_write and isinstance(transfer, Mapping):
-        expected = transfer["objects"]
-        batch = _bounded_multi_identity_read([row["id"] for row in expected], fields=("id", "type", "classId"),
-            read=read, context="Source transfer verified class identities")
-        assertions.append({"name": "Source and destination class identities unchanged", "passed": batch["exact"] and all(
-            batch["rows_by_key"].get(_identity_key(row["id"])) == [row] for row in expected),
-            "evidence": {"expected": expected, "actual": batch["result"]}})
-    for node in (pre_state.get("object_set_nodes", []) if isinstance(pre_state, Mapping) else ()):
-        owner = node.get("source_owner")
-        if owner is None:
-            continue
-        rows = _read_object_id_rows(node["target_id"], fields=["id", "classId", "IsVoice"], read=read, platform=node.get("platform"))
-        actual_metadata = _read_property_info(read, object_id=node["target_id"], name="IsVoice").as_dict()
-        assertions.append({"name": "existing Source owner Boolean Voice intent and metadata remain bound",
-            "passed": (len(rows) == 1 and _same_identity(rows[0].get("id"), node["target_id"])
-                and rows[0].get("classId") == node["class_id"]
-                and _field_value(rows[0], "IsVoice") is owner["is_voice"]
-                and _native_snapshot_equal(actual_metadata, owner["metadata"])),
-            "evidence": {"expected": owner, "actual": rows, "metadata": actual_metadata}})
-    from .voice_source_staging import assertions as staged_assertions
-    assertions.extend(staged_assertions(pre_state, read, after_write=after_write))
-    language_contexts = [node[key] for node in pre_state.get("object_set_nodes", [])
-        for key in ("construction_language", "source_language") if key in node] if isinstance(pre_state, Mapping) else []
-    if language_contexts:
-        try:
-            inventory = _read_import_language_inventory(language_contexts[0]["version"], read=read)
-            for context in language_contexts:
-                selected = _select_construction_language(inventory, context["requested"])
-                assertions.append({"name": "selected Voice/Source language binding remains valid", "passed":
-                    selected == context["selected"] and inventory["project"] == context["project"],
-                    "evidence": {"expected": context, "selected": selected, "project": inventory["project"]}})
-        except OperationContractError as exc:
-            assertions.append({"name": "selected Voice/Source language binding remains valid", "passed": False, "evidence": exc.as_dict()})
-    result_context = pre_state.get("planned_reference_context") if isinstance(pre_state, Mapping) else None
-    if result_context:
-        try:
-            types = _read_object_type_catalog(read)
-            valid_types = all(len([info for info in types if info.class_id == result_context["facts"][path]["class_id"]
-                and info.name == result_context["facts"][path].get("class_name", result_context["facts"][path]["type"])]) == 1 for path in result_context["target_paths"])
-            metadata_cache = {}
-            changed_fields = [binding["name"] for binding in result_context["metadata"]
-                if _read_property_info_cached(read, cache=metadata_cache,
-                    **({"object_id": binding["object_id"]} if "object_id" in binding else {"class_id": binding["class_id"]}),
-                    name=binding["name"]).as_dict() != binding["metadata"]]
-            collision_changes = []
-            for rename in result_context["renames"]:
-                for snapshot in rename["collision_state"]:
-                    expected = snapshot["rows"]
-                    if after_write and compound_path_context:
-                        from .object_graph_paths import project_compound_snapshot
-                        expected = [project_compound_snapshot(row, compound_path_context) for row in expected]
-                    identities = [row["id"] for row in expected]
-                    actual = _rows(read(OBJECT_GET_URI, {"from": {"id": identities}}, {"return": snapshot["fields"]}))
-                    normalized = [{key: row[key] for key in snapshot["fields"] if key in row} for row in actual]
-                    if sorted(normalized, key=lambda row: row.get("id", "")) != expected:
-                        collision_changes.append(rename["request_path"])
-            passed = valid_types and not changed_fields and not collision_changes
-            evidence = {"target_classes_match": valid_types, "changed_fields": changed_fields, "changed_rename_collisions": collision_changes}
-        except (OperationContractError, ValueError, KeyError, TypeError) as exc:
-            passed, evidence = False, {"error": str(exc)}
-        assertions.append({"name": "planned scalar reference target classes and field metadata remain bound", "passed": bool(passed), "evidence": evidence})
-    if isinstance(pre_state, Mapping) and pre_state.get("documented_list_guards"):
-        from .documented_list_fields import list_guard_assertions
-        assertions.extend(list_guard_assertions(pre_state["documented_list_guards"], read=read, after_write=after_write))
-    if isinstance(pre_state, Mapping) and pre_state.get("documented_planned_list_guards"):
-        from .documented_list_fields import planned_list_guard_assertions
-        assertions.extend(planned_list_guard_assertions(pre_state["documented_planned_list_guards"], read=read, after_write=after_write))
-    if isinstance(pre_state, Mapping) and pre_state.get("documented_list_reference_targets"):
-        from .documented_list_fields import slot_reference_preservation_assertions
-        assertions.extend(slot_reference_preservation_assertions(pre_state["documented_list_reference_targets"], read=read))
-    if isinstance(pre_state, Mapping) and pre_state.get("documented_planned_reference_guards"):
-        from .documented_list_fields import planned_reference_guard_assertions
-        assertions.extend(planned_reference_guard_assertions(pre_state["documented_planned_reference_guards"], read=read, after_write=after_write))
-    if isinstance(pre_state, Mapping) and pre_state.get("effect_render_chains"):
-        from .effect_render_conditions import chain_assertions
-        assertions.extend(chain_assertions([chain for chain in pre_state["effect_render_chains"]
-            if chain not in deferred_render_chains], read=read, after_write=after_write,
-            edits=pre_state.get("object_set_nodes", pre_state.get("object_create_nodes", [])),
-            compound_path_context=compound_path_context))
-    condition_metadata = pre_state.get("condition_metadata") if isinstance(pre_state, Mapping) else None
-    condition_metadata_groups = list(pre_state.get("condition_metadata_guards", [])) if isinstance(pre_state, Mapping) else []
-    if isinstance(condition_metadata, Mapping):
-        condition_metadata_groups.append(condition_metadata)
-    observed_fields = {}
-    def observed_field(object_id, name, kind_version=None):
-        key = (object_id, name, kind_version)
-        if key not in observed_fields:
-            observed_fields[key] = _read_property_info(read, object_id=object_id, name=name, reference_kind_version=kind_version)
-        return observed_fields[key]
-    for condition_metadata in condition_metadata_groups:
-        for proof in condition_metadata.get("override_applicability", []):
-            from .override_applicability import proof_current
-            try:
-                passed = proof_current(proof, read=read, after_write=after_write,
-                    edits=pre_state.get("object_set_nodes", pre_state.get("object_create_nodes", [])) if after_write else ())
-                evidence = proof
-            except (ValueError, OSError, KeyError, TypeError, OperationContractError) as exc:
-                passed, evidence = False, {"error": str(exc), "proof": proof}
-            assertions.append({"name": "existing user-send class/actual placement applicability remains bound",
-                "passed": bool(passed), "evidence": evidence})
-        for expected in condition_metadata["fields"]:
-            name = expected.get("field_binding", {}).get("token", expected["name"])
-            kind_version = expected.get("reference_kind_evidence", {}).get("version")
-            observed = observed_field(condition_metadata["object_id"], name, kind_version).as_dict()
-            proof = expected.get('reference_kind_evidence', {})
-            if after_write and proof.get('kind') == 'documented-reference-kind' and proof.get('identity', {}).get('type') == 'Action':
-                edits = pre_state.get('object_set_nodes', pre_state.get('object_create_nodes', []))
-                values = [prop['value'] for node in edits
-                    if node.get('class_id') == 327696 and _same_identity(node.get('target_id', node.get('preexisting_id')), condition_metadata['object_id'])
-                    for prop in node.get('properties', []) if prop['name'] == 'ActionType']
-                if len(values) == 1:
-                    expected = {**expected, 'reference_kind_evidence': {**proof,
-                        'identity': {**proof['identity'], 'ActionType': values[0]}}}
-            assertions.append({"name": f"condition metadata {name} unchanged",
-                               "passed": _native_snapshot_equal(observed, expected),
-                               "evidence": {"expected": expected, "actual": observed}})
-            if any(is_master_bus_visibility_dependency(item) and item["value"] is True
-                   for item in expected.get("dependencies", [])):
-                from .reference_applicability import is_reference, proof_current
-                observed_info = observed_field(condition_metadata["object_id"], name)
-                if is_reference(expected):
-                    proofs = [proof for proof in condition_metadata.get("structural_applicability", [])
-                        if proof.get("field") == name and _same_identity(proof.get("object_id"), condition_metadata["object_id"])]
-                    try:
-                        passed = len(proofs) == 1 and proof_current(proofs[0], read=read, info=observed_info,
-                            after_write=after_write, edits=pre_state.get("object_set_nodes", []) if after_write else ())
-                        evidence = proofs
-                    except (ValueError, OSError, KeyError, TypeError, OperationContractError) as exc:
-                        passed, evidence = False, {"error": str(exc)}
-                    assertions.append({"name": f"reference {name} structural visibility remains bound; missing legacy proof requires fresh Preview",
-                        "passed": bool(passed), "evidence": evidence})
-                    continue
-                args = {"object": condition_metadata["object_id"], "property": name,
-                        "platform": condition_metadata.get("platform") or "{00000000-0000-0000-0000-000000000000}"}
-                result = read(OBJECT_IS_PROPERTY_ENABLED_URI, args, {})
-                assertions.append({"name": f"structurally visible field {name} remains enabled",
-                    "passed": isinstance(result, Mapping) and result.get("return") is True,
-                    "evidence": {"uri": OBJECT_IS_PROPERTY_ENABLED_URI, "args": args, "result": result}})
-        for selected in condition_metadata.get("native_fields", []):
-            name = selected["token"]
-            expected = next((item for item in condition_metadata["fields"]
-                if item.get("field_binding", {}).get("token", item.get("name")) == name), {})
-            observed = dict(observed_field(condition_metadata["object_id"], name,
-                expected.get("reference_kind_evidence", {}).get("version")).raw)
-            assertions.append({"name": f"selected native metadata {name} unchanged",
-                               "passed": _native_snapshot_equal(observed, selected["metadata"]),
-                               "evidence": {"expected": selected["metadata"], "actual": observed}})
-    assertions.extend(_reference_target_condition_assertions(pre_state, read=read, after_write=after_write))
-    if isinstance(pre_state, Mapping):
-        for key in ("object_create_nodes", "object_set_nodes"):
-            for node in pre_state.get(key, []):
-                assertions.extend(_reference_target_condition_assertions(node, read=read, after_write=after_write))
-    return assertions
-
-
-def _related_condition_assertions(requirements, *, read):
-    assertions = []
-
-    readbacks = []
-    for requirement in requirements:
-        source_id, owner_id, name = requirement["source_id"], requirement["owner_id"], requirement["property"]
-        args = {"from": {"id": [source_id, owner_id]}}
-        options = {"return": ["id", "name", "type", "path", "owner", name]}
-        if requirement.get("platform") is not None:
-            options["platform"] = requirement["platform"]
-        result = read(OBJECT_GET_URI, args, options)
-        readbacks.append({"uri": OBJECT_GET_URI, "args": args, "options": options, "result": result})
-        rows = _rows(result)
-        source_rows = [row for row in rows if _same_identity(row.get("id"), source_id)]
-        owner_rows = [row for row in rows if _same_identity(row.get("id"), owner_id)]
-        exact = (len(rows) == 2 and len(source_rows) == 1 and len(owner_rows) == 1)
-        if exact:
-            source, owner = source_rows[0], owner_rows[0]
-            exact = (all(source.get(key) == value for key, value in requirement["source_identity"].items())
-                     and all(owner.get(key) == value for key, value in requirement["owner_identity"].items())
-                     and _same_identity(_reference_identity(source.get("owner")), owner_id)
-                     and _has_field(owner, name) and (
-                         _reference_requirement_matches(owner, name, requirement["value"])
-                         if requirement.get("is_reference") else
-                         condition_values_equal(_field_value(owner, name), requirement["value"])))
-        args = {"object": owner_id, "property": name}
-        metadata = _read_property_info(read, object_id=owner_id, name=name).as_dict()
-        assertions.append({"name": f"association owner condition {name} unchanged", "passed": exact and _native_snapshot_equal(metadata, requirement["metadata"]),
-                           "evidence": {"rows": rows, "metadata": metadata, "expected": requirement}})
-    return assertions, readbacks
-
-
-def _existing_override_applicability(info, dependency, *, read, object_id, version, proofs):
-    if object_id is None or version is None or proofs is None:
-        return None
-    from .override_applicability import prove_existing_absent_override, DEPENDENCY
-    if dependency != DEPENDENCY:
-        return None
-    key = (info.name, canonical_sha256(dependency))
-    if key not in proofs:
-        try:
-            proofs[key] = prove_existing_absent_override(version=version, object_id=object_id,
-                info=info, dependency=dependency, read=read)
-        except (ValueError, OSError, KeyError, TypeError) as exc:
-            raise OperationContractError("OVERRIDE_APPLICABILITY_INVALID", str(exc)) from exc
-    return proofs[key]
-
-
-def _collect_existing_condition_closure(
-    sources, *, read, object_id, property_info_by_name, property_info_cache,
-    wwise_version=None, override_applicability=None,
-):
-    """Acquire the complete bounded Self graph before selecting prerequisites.
-
-    A controller can be reached through several fields. Choosing its value
-    while following the first path loses restrictions disclosed by later paths.
-    Collection only acquires metadata; the ordinary planner still validates
-    each native shape, checks live values and owns every prospective write.
-    """
-    collected = {info.name.casefold(): info for info in sources}
-    controllers: set[str] = set()
-    visited: set[str] = set()
-
-    def visit(info, path):
-        key = info.name.casefold()
-        if key in path:
-            raise OperationContractError("REFERENCE_DEPENDENCY_CYCLE", "Reference activation dependencies contain a cycle.")
-        if key in visited:
-            return
-        if len(path) >= MAX_CONDITION_PATH_FIELDS:
-            raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Condition path exceeds the finite unique-field budget.")
-        for dependency in info.dependencies:
-            if is_terminal_override_dependency(info.name, info.type, dependency):
-                continue
-            if (dependency.get("action") != "Enable" or dependency.get("context") != "Self"
-                    or dependency.get("type") not in {"property", "override", "reference"}):
-                continue
-            name = dependency.get("property")
-            if not isinstance(name, str) or _REFERENCE_ACTIVATION_FIELD_NAME.fullmatch(name) is None:
-                continue  # The ordinary planner reports the malformed shape.
-            if _existing_override_applicability(info, dependency, read=read, object_id=object_id,
-                    version=wwise_version, proofs=override_applicability) is not None:
-                continue
-            controller = name.casefold()
-            controllers.add(controller)
-            if len(controllers) > MAX_CONDITION_CONTROLLERS:
-                raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Reference activation dependency count exceeds the finite unique-field budget.")
-            child = collected.get(controller) or property_info_by_name.get(controller)
-            if child is None:
-                try:
-                    child = (_read_property_info_cached(read, cache=property_info_cache, name=name, object_id=object_id)
-                             if property_info_cache is not None else _read_property_info(read, name=name, object_id=object_id))
-                except OperationContractError as exc:
-                    raise OperationContractError(exc.error_code,
-                        "Required condition controller metadata is unavailable; this field change cannot be prepared.",
-                        details={"reason": "required_controller_metadata_unavailable", "field": info.name,
-                            "controller": name, "cause": {"error_code": exc.error_code,
-                                "message": str(exc), "details": exc.details}}) from exc
-            if child.name != name:
-                raise OperationContractError("INVALID_METADATA", "Condition controller metadata names a different field.")
-            collected[controller] = child
-            property_info_by_name[controller] = child
-            visit(child, (*path, key))
-        visited.add(key)
-
-    for info in tuple(collected.values()):
-        visit(info, ())
-    return tuple(collected.values())
-
-
-def _apply_reference_activation_dependencies(
-    metadata: PropertyInfoMetadataRecord,
-    *,
-    read: ReadCall,
-    property_specs: list[dict[str, Any]],
-    property_info_by_name: dict[str, PropertyInfoMetadataRecord],
-    derived_properties: dict[str, Any],
-    request_path: str,
-    object_id: Any | None = None,
-    class_id: int | None = None,
-    property_info_cache: dict[
-        tuple[str, str, str],
-        PropertyInfoMetadataRecord,
-    ] | None = None,
-    _activation_path: tuple[str, ...] = (),
-    _activation_fields: set[str] | None = None,
-    _condition_sources: tuple[PropertyInfoMetadataRecord, ...] = (),
-    reference_requirements: dict[str, Any] | None = None,
-    desired_references: Mapping[str, Any] | None = None,
-    related_conditions: list[dict[str, Any]] | None = None,
-    context_binding=None,
-    platform: str | None = None,
-    _closure_collected: bool = False,
-    wwise_version: str | None = None,
-    override_applicability: dict | None = None,
-    structural_applicability: dict | None = None,
-) -> tuple[str, ...]:
-    """Compile bounded scalar and reference-presence activation requirements.
-
-    Wwise references such as ``OutputBus`` can be accepted syntactically while
-    remaining inherited unless a same-object Boolean override is enabled.  The
-    dependency is therefore part of the reviewed dispatch, field snapshot, and
-    operation-specific verification rather than a hidden follow-up call.
-    """
-
-    if (object_id is None) == (class_id is None):  # pragma: no cover - internal invariant.
-        raise AssertionError("object_id or class_id must be supplied exclusively")
-
-    if object_id is not None and not _closure_collected:
-        _condition_sources = _collect_existing_condition_closure(
-            (metadata, *_condition_sources), read=read, object_id=object_id,
-            property_info_by_name=property_info_by_name, property_info_cache=property_info_cache,
-            wwise_version=wwise_version, override_applicability=override_applicability,
-        )
-        _closure_collected = True
-
-    if len(_activation_path) >= MAX_CONDITION_PATH_FIELDS:
-        raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Condition path exceeds the finite unique-field budget.",
-            details={"maximum_path_fields": MAX_CONDITION_PATH_FIELDS, "maximum_controller_fields": MAX_CONDITION_CONTROLLERS})
-    path = (*_activation_path, metadata.name.casefold())
-    all_fields = set() if _activation_fields is None else _activation_fields
-    activation_names: list[str] = []
-    seen_dependencies: set[str] = set()
-    for index, dependency in enumerate(metadata.dependencies):
-        if is_terminal_override_dependency(metadata.name, metadata.type, dependency):
-            continue
-        if _existing_override_applicability(metadata, dependency, read=read, object_id=object_id,
-                version=wwise_version, proofs=override_applicability) is not None:
-            continue
-        # Reflected attenuation metadata also describes UI visibility. This
-        # exact Show rule is not an activation requirement or an implied write.
-        if is_master_bus_visibility_dependency(dependency):
-            if dependency["value"] is True:
-                if object_id is None:
-                    raise OperationContractError("FIELD_OBJECT_SCOPE_REQUIRED", "Master-bus visibility needs fresh object-scoped applicability proof on the selected existing object.")
-                from .reference_applicability import is_reference, prove
-                if is_reference(metadata):
-                    try:
-                        proof = prove(version=wwise_version, object_id=object_id, info=metadata, read=read, platform=platform)
-                    except (ValueError, KeyError, TypeError, OSError) as exc:
-                        raise OperationContractError("REFERENCE_APPLICABILITY_UNPROVEN", str(exc)) from exc
-                    if structural_applicability is not None:
-                        structural_applicability[metadata.name] = proof
-                else:
-                    _require_platform_field_enabled(read, object_id=object_id, field_name=metadata.name,
-                        platform=platform or "{00000000-0000-0000-0000-000000000000}")
-            continue
-        if dependency.get("type") == "reference" and reference_requirements is not None:
-            expected_fields = {"type", "action", "context", "property", "conditions"}
-            conditions = dependency.get("conditions")
-            name = dependency.get("property")
-            if (set(dependency) != expected_fields or not isinstance(name, str)
-                    or _REFERENCE_ACTIVATION_FIELD_NAME.fullmatch(name) is None
-                    or not all(isinstance(dependency.get(key), str) for key in ("action", "context"))):
-                raise OperationContractError("INVALID_METADATA", "Reference-presence dependency metadata is malformed.")
-            from .metadata_restrictions import reference_presence_condition, MetadataRestrictionError
-            try:
-                required_presence = reference_presence_condition(conditions)
-                if dependency["action"] == "Enable":
-                    accumulated = {
-                        reference_presence_condition(item.get("conditions"))
-                        for source in (metadata, *_condition_sources) for item in source.dependencies
-                        if item.get("type") == "reference" and item.get("action") == dependency["action"]
-                        and item.get("context") == dependency["context"]
-                        and isinstance(item.get("property"), str) and item["property"].casefold() == name.casefold()
-                    }
-                    if len(accumulated) != 1:
-                        raise OperationContractError("REFERENCE_DEPENDENCY_CONFLICT", "Reference-presence conditions require incompatible states.")
-            except MetadataRestrictionError as exc:
-                raise OperationContractError("INVALID_METADATA", str(exc)) from exc
-            if dependency["action"] == "Show" and dependency["context"] in {"Self", "Parent", "AssocParent"}:
-                continue
-            if dependency["action"] != "Enable" or dependency["context"] != "Self":
-                raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Reference-presence activation needs its exact object context.")
-            if name.casefold() in path:
-                raise OperationContractError("REFERENCE_DEPENDENCY_CYCLE", "Reference activation dependencies contain a cycle.")
-            all_fields.add(name.casefold())
-            if len(all_fields) > MAX_CONDITION_CONTROLLERS:
-                raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Reference activation dependency count exceeds the finite unique-field budget.")
-            if object_id is None:
-                raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED", "A reference prerequisite needs an explicit target or a staged object-scoped Preview.")
-            reference_info = property_info_by_name.get(name.casefold())
-            if reference_info is None:
-                reference_info = _read_property_info_cached(read, cache=property_info_cache, name=name, object_id=object_id) if property_info_cache is not None else _read_property_info(read, name=name, object_id=object_id)
-                property_info_by_name[name.casefold()] = reference_info
-            if reference_info.name != name:
-                raise OperationContractError("INVALID_METADATA", "Reference prerequisite metadata names a different field.")
-            _require_object_reference_metadata(reference_info)
-            rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [object_id]}}, {
-                "return": ["id", name], **({"platform": platform} if platform is not None else {}),
-            }))
-            if len(rows) != 1 or not _same_identity(rows[0].get("id"), object_id) or not _has_field(rows[0], name):
-                raise OperationContractError("INVALID_READBACK", "Reference prerequisite must resolve on the exact object.")
-            value = _field_value(rows[0], name)
-            identity = None if _reference_value_is_null(value) else _reference_identity(value)
-            if not _reference_value_is_null(value) and (not isinstance(identity, str) or _PLUGIN_GUID.fullmatch(identity) is None):
-                raise OperationContractError("INVALID_READBACK", "Reference prerequisite must expose a canonical GUID or native null.")
-            if desired_references is not None and name.casefold() in desired_references:
-                identity = desired_references[name.casefold()]
-            if (identity is not None) != required_presence:
-                raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED", "Choose and separately preview the required reference state before editing this field.", details={
-                    "object_id": object_id, "property": metadata.name, "mutation_dispatched": False,
-                    "prerequisite_changes": [{"operation": "object.setReference", "discovery_meaning": name,
-                        "selection": "live_discovered_Field_Handle", "required_presence": required_presence,
-                        "target_selection": "user_chosen_exact_object" if required_presence else "clear_reference"}],
-                })
-            reference_requirements[name] = identity
-            activation_names.extend(_apply_reference_activation_dependencies(
-                reference_info, read=read, object_id=object_id,
-                property_specs=property_specs, property_info_by_name=property_info_by_name,
-                derived_properties=derived_properties, request_path=request_path,
-                property_info_cache=property_info_cache, _activation_path=path,
-                _activation_fields=all_fields, _condition_sources=_condition_sources,
-                reference_requirements=reference_requirements,
-                desired_references=desired_references,
-                related_conditions=related_conditions, context_binding=context_binding,
-                platform=platform,
-                _closure_collected=_closure_collected,
-                wwise_version=wwise_version, override_applicability=override_applicability,
-                structural_applicability=structural_applicability,
-            ))
-            continue
-        fields = set(dependency)
-        expected_fields = (_REFERENCE_ACTIVATION_DEPENDENCY_FIELDS | {"conditions"}
-                           if dependency.get("type") == "property"
-                           else _REFERENCE_ACTIVATION_DEPENDENCY_FIELDS)
-        if fields != expected_fields:
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "Reference dependency metadata does not match the closed activation shape.",
-                details={
-                    "reference": metadata.name,
-                    "request_path": request_path,
-                    "dependency_index": index,
-                    "fields": sorted(str(field) for field in fields),
-                    "expected_fields": sorted(expected_fields),
-                },
-            )
-
-        action = dependency.get("action")
-        context = dependency.get("context")
-        property_name = dependency.get("property")
-        dependency_type = dependency.get("type")
-        if not all(
-            isinstance(value, str)
-            for value in (action, context, property_name, dependency_type)
-        ):
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "Reference dependency metadata fields must all be strings.",
-                details={
-                    "reference": metadata.name,
-                    "request_path": request_path,
-                    "dependency_index": index,
-                },
-            )
-        if (
-            not property_name
-            or property_name.startswith("@")
-            or _REFERENCE_ACTIVATION_FIELD_NAME.fullmatch(property_name) is None
-            or property_name.casefold() == metadata.name.casefold()
-        ):
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "Reference dependency metadata names an invalid activation property.",
-                details={
-                    "reference": metadata.name,
-                    "request_path": request_path,
-                    "dependency_index": index,
-                    "property": property_name,
-                },
-            )
-        required_value = True
-        if dependency_type == "property":
-            from .metadata_restrictions import condition_restriction, condition_matches, intersect_condition_restrictions, MetadataRestrictionError
-            try:
-                if action == "Show" and context in {"Self", "Parent", "AssocParent"}:
-                    condition_restriction(dependency.get("conditions"))
-                    continue
-                restriction = intersect_condition_restrictions([
-                    condition_restriction(item.get("conditions"))
-                    for source in (metadata, *_condition_sources)
-                    for item in source.dependencies
-                    if item.get("type") == "property"
-                    and item.get("action") == action and item.get("context") == context
-                    and isinstance(item.get("property"), str)
-                    and item["property"].casefold() == property_name.casefold()
-                ])
-            except MetadataRestrictionError as exc:
-                code = "REFERENCE_DEPENDENCY_CONFLICT" if exc.error_code == "CONDITION_CONFLICT" else "CONSTRAINED_REFERENCE_BOUNDARY"
-                raise OperationContractError(code, str(exc),
-                    details={"reference": metadata.name, "property": property_name}) from exc
-            if action == "Enable" and context == "AssocParent" and related_conditions is not None:
-                _prepare_association_parent_condition(
-                    object_id=object_id, property_name=property_name, restriction=restriction,
-                    read=read, requirements=related_conditions, activation_path=path,
-                    platform=platform, context_binding=context_binding,
-                )
-                continue
-            supplied = next((spec for spec in property_specs
-                             if str(spec.get("name", "")).casefold() == property_name.casefold()), None)
-            if supplied is not None:
-                required_value = supplied["value"]
-                if not condition_matches(restriction, required_value):
-                    raise OperationContractError("REFERENCE_DEPENDENCY_CONFLICT",
-                        "An explicit property value conflicts with the activation condition.",
-                        details={"property": property_name, "value": required_value, "restriction": restriction})
-            else:
-                choices = restriction.get("values", [])
-                if object_id is not None:
-                    rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [object_id]}},
-                                      {"return": ["id", property_name], **({"platform": platform} if platform is not None else {})}))
-                    if len(rows) != 1 or not _same_identity(rows[0].get("id"), object_id) or not _has_field(rows[0], property_name):
-                        raise OperationContractError("INVALID_READBACK", "Condition value must resolve on the exact object.")
-                    required_value = _field_value(rows[0], property_name)
-                    if not condition_matches(restriction, required_value) and len(choices) == 1:
-                        required_value = choices[0]["value"]
-                    elif not condition_matches(restriction, required_value):
-                        raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED",
-                            "Choose an explicit prerequisite value satisfying the live condition.",
-                            details={"property": property_name, "current_value": required_value,
-                                     "restriction": restriction, "mutation_dispatched": False,
-                                     "prerequisite_changes": [{
-                                         "operation": "object.setProperty", "discovery_meaning": property_name,
-                                         "object_id": object_id, "selection": "live_discovered_Field_Handle",
-                                         "restriction": restriction,
-                                     }]})
-                elif len(choices) == 1:
-                    required_value = choices[0]["value"]
-                else:
-                    raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED",
-                        "A new object needs an explicit prerequisite value satisfying the live condition.",
-                        details={"property": property_name, "restriction": restriction, "mutation_dispatched": False})
-        if not (
-            dependency_type in {"override", "property"}
-            and action == "Enable"
-            and context == "Self"
-        ):
-            raise OperationContractError(
-                "CONSTRAINED_REFERENCE_BOUNDARY",
-                "This context requires a supported same-object Enable scalar or override dependency.",
-                details={
-                    "reference": metadata.name,
-                    "request_path": request_path,
-                    "dependency_index": index,
-                    "dependency": {
-                        "type": dependency_type,
-                        "action": action,
-                        "context": context,
-                        "property": property_name,
-                    },
-                },
-            )
-
-        property_key = property_name.casefold()
-        if property_key in path:
-            raise OperationContractError("REFERENCE_DEPENDENCY_CYCLE", "Reference activation dependencies contain a cycle.", details={"property": property_name})
-        all_fields.add(property_key)
-        if len(all_fields) > MAX_CONDITION_CONTROLLERS:
-            raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Reference activation dependency count exceeds the finite unique-field budget.")
-        if property_key in seen_dependencies:
-            prior = next(spec for spec in property_specs if str(spec["name"]).casefold() == property_key)
-            if not condition_values_equal(prior["value"], required_value):
-                raise OperationContractError("REFERENCE_DEPENDENCY_CONFLICT", "Reference activation conditions conflict.", details={"property": property_name})
-            continue
-        seen_dependencies.add(property_key)
-
-        property_info = property_info_by_name.get(property_key)
-        if property_info is None:
-            property_info = (
-                _read_property_info_cached(
-                    read,
-                    cache=property_info_cache,
-                    name=property_name,
-                    object_id=object_id,
-                    class_id=class_id,
-                )
-                if property_info_cache is not None
-                else _read_property_info(
-                    read,
-                    name=property_name,
-                    object_id=object_id,
-                    class_id=class_id,
-                )
-            )
-            property_info_by_name[property_key] = property_info
-        if (
-            property_info.name != property_name
-            or (dependency_type == "override" and property_info.type.casefold() not in {"bool", "boolean"})
-        ):
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "A reference activation dependency must resolve to the exact Boolean property.",
-                details={
-                    "reference": metadata.name,
-                    "request_path": request_path,
-                    "property": property_name,
-                    "metadata_name": property_info.name,
-                    "metadata_type": property_info.type,
-                },
-            )
-        if (dependency_type == "property" and supplied is None
-                and property_info.type.casefold().startswith(("int", "uint"))
-                and isinstance(required_value, float) and math.isfinite(required_value)
-                and required_value.is_integer()):
-            required_value = int(required_value)
-        _require_object_property_value(property_info, required_value)
-        activation_names.extend(_apply_reference_activation_dependencies(
-            property_info, read=read, property_specs=property_specs,
-            property_info_by_name=property_info_by_name,
-            derived_properties=derived_properties, request_path=request_path,
-            object_id=object_id, class_id=class_id, property_info_cache=property_info_cache,
-            _activation_path=path, _activation_fields=all_fields,
-            _condition_sources=_condition_sources,
-            reference_requirements=reference_requirements,
-            desired_references=desired_references,
-            related_conditions=related_conditions, context_binding=context_binding,
-            platform=platform,
-            _closure_collected=_closure_collected,
-            wwise_version=wwise_version, override_applicability=override_applicability,
-                structural_applicability=structural_applicability,
-        ))
-
-        matching_specs = [
-            spec
-            for spec in property_specs
-            if isinstance(spec.get("name"), str)
-            and str(spec["name"]).casefold() == property_key
-        ]
-        if len(matching_specs) > 1:  # pragma: no cover - normalized descriptors are unique.
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Reference activation property specifications are not unique.",
-                details={"request_path": request_path, "property": property_name},
-            )
-        if matching_specs:
-            property_spec = matching_specs[0]
-            if not condition_values_equal(property_spec.get("value"), required_value):
-                raise OperationContractError(
-                    "REFERENCE_DEPENDENCY_CONFLICT",
-                    "An explicit property value conflicts with the reference activation requirement.",
-                    details={
-                        "reference": metadata.name,
-                        "request_path": request_path,
-                        "property": property_name,
-                        "value": property_spec.get("value"),
-                    },
-                )
-        else:
-            property_spec = {
-                "name": property_info.name,
-                "value": required_value,
-                "metadata_type": property_info.type,
-                "derived": True,
-            }
-            if dependency_type == "property":
-                property_spec["condition_restriction"] = restriction
-            property_specs.append(property_spec)
-            derived_properties[property_info.name] = required_value
-
-        activators = property_spec.setdefault("activates_references", [])
-        if not isinstance(activators, list):  # pragma: no cover - internal invariant.
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Reference activation provenance is malformed.",
-                details={"request_path": request_path, "property": property_name},
-            )
-        if metadata.name not in activators:
-            activators.append(metadata.name)
-        activation_names.append(property_info.name)
-
-    return tuple(dict.fromkeys(activation_names))
-
-
 def _materialize_canonical_object_node(
     node: ObjectNodeDescriptor,
     *,
@@ -10709,32 +9496,6 @@ def _materialize_canonical_object_node(
     return payload
 
 
-def _require_object_class_id(value: Any) -> None:
-    if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:
-        raise OperationContractError("INVALID_READBACK", "Object class identity must be a live unsigned 32-bit integer.")
-
-
-def _object_class_matches(actual: Any, expected: Any) -> bool:
-    return (type(actual) is int and type(expected) is int
-        and 0 <= expected <= 0xFFFFFFFF and actual == expected)
-
-
-def _object_type_matches(actual: Any, spec: Mapping[str, Any], *, actual_class_id: Any = None) -> bool:
-    class_proof = spec.get("documented_list_element_class", spec.get("documented_list_owner_class", spec.get("planned_reference_target_class", spec.get("structural_class_id"))))
-    expected_class = class_proof if class_proof is not None else spec.get("class_id")
-    if not (_object_class_matches(actual_class_id, expected_class)
-            and isinstance(actual, str) and bool(actual)):
-        return False
-    inner = spec.get("inner_identity")
-    if inner is not None:
-        return (inner.get("kind") == "source-certified-owned-inner/v1"
-            and _object_class_matches(actual_class_id, inner.get("element_class_id"))
-            and actual == inner.get("native_type"))
-    if class_proof is not None:
-        return True
-    return _ordinary_object_type_matches(actual, spec)
-
-
 def _object_spec_row_matches(row: Mapping[str, Any], spec: Mapping[str, Any], object_id: str) -> bool:
     return (_same_identity(row.get("id"), object_id)
         and _object_type_matches(row.get("type"), spec, actual_class_id=row.get("classId")))
@@ -10796,239 +9557,20 @@ def _localized_import_read_language(value: Any) -> str | None:
     return None
 
 
-def _read_object_list_rows_with_evidence(
-    object_id: Any,
-    list_name: str,
-    *,
-    fields: Sequence[str],
-    read: ReadCall,
-    platform: str | None = None,
-    context: str,
-    allow_missing_empty: bool = False,
-    version: str | None = None,
-    documented_list: Mapping[str, Any] | None = None,
-) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Resolve one object list without using an invalid transform selector.
-
-    Legacy ``object.get.transform.select`` supports hierarchy relationships,
-    not dynamic object-list accessors.  Read the owner's ``@List`` accessor,
-    validate its complete bounded GUID set, then resolve those GUIDs in one
-    ordinary multi-ID read.
-    """
-
-    try:
-        canonical_name = normalize_object_list_name(
-            list_name,
-            request_path="object_list.name",
-        )
-    except ObjectOperationContractError as exc:
-        raise OperationContractError(
-            exc.error_code,
-            str(exc),
-            details=exc.details,
-        ) from exc
-
-    list_field = f"@{canonical_name}"
-    owner_args = {"from": {"id": [object_id]}}
-    owner_options = _import_object_get_options(
-        ("id", list_field),
-        platform=platform,
-    )
-    owner_result = read(OBJECT_GET_URI, owner_args, owner_options)
-    if not isinstance(owner_result, Mapping):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"{context} owner readback must be a JSON object.",
-        )
-    owner_rows = _rows(owner_result)
-    if (
-        len(owner_rows) != 1
-        or not _same_identity(owner_rows[0].get("id"), object_id)
-    ):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"{context} owner must resolve exactly once by canonical ID.",
-            details={"object_id": object_id, "rows": owner_rows},
-        )
-    owner_row = owner_rows[0]
-    compatibility_normalization: dict[str, Any] | None = None
-    if list_field not in owner_row:
-        if canonical_name == "Metadata" and documented_list is not None:
-            from .documented_list_fields import prove_source_owned_empty_list
-            try:
-                compatibility_normalization = prove_source_owned_empty_list(documented_list, owner_row, read=read, platform=platform)
-            except (ValueError, KeyError, TypeError) as exc:
-                raise OperationContractError("INVALID_READBACK", str(exc)) from exc
-            raw_references = []
-        elif (version in {"2021.1", "2022.1", "2023.1", "2024.1", "2025.1"} and canonical_name in {"RTPC", "Effects"}
-                or version in {"2023.1", "2024.1", "2025.1"} and canonical_name == "Markers"
-                or version == "2025.1" and canonical_name == "Playlist"):
-            from .documented_list_fields import resolve_live_list_evidence, prove_source_owned_empty_list
-            try:
-                source = resolve_live_list_evidence(version, object_id, canonical_name, read=read)
-                compatibility_normalization = prove_source_owned_empty_list(source, owner_row, read=read, platform=platform)
-            except (ValueError, KeyError, TypeError) as exc:
-                raise OperationContractError("INVALID_READBACK", str(exc)) from exc
-            raw_references = []
-        elif allow_missing_empty and set(owner_row) == {"id"}:
-            emptiness_readback = _prove_omitted_object_list_empty(
-                object_id, canonical_name, read=read, platform=platform,
-            )
-            raw_references: Any = []
-            compatibility_normalization = {
-                "kind": "missing-empty-object-list",
-                "field": list_field,
-                "observed_row_keys": ["id"],
-                "normalized_value": [],
-                "emptiness_readback": emptiness_readback,
-            }
-        else:
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"{context} owner readback must contain a {list_field} array.",
-                details={"object_id": object_id, "row": owner_row},
-            )
-    else:
-        raw_references = owner_row[list_field]
-    if not isinstance(raw_references, list):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"{context} owner readback must contain a {list_field} array.",
-            details={"object_id": object_id, "row": owner_row},
-        )
-    if len(raw_references) > OBJECT_LIST_MAX_SUBTREE_NODES:
-        raise OperationContractError(
-            "LIST_SNAPSHOT_LIMIT_EXCEEDED",
-            f"{context} exceeds the complete object-list snapshot limit.",
-            details={
-                "list": canonical_name,
-                "count": len(raw_references),
-                "limit": OBJECT_LIST_MAX_SUBTREE_NODES,
-            },
-        )
-
-    reference_ids: list[str] = []
-    reference_keys: set[str] = set()
-    for index, reference in enumerate(raw_references):
-        reference_id = (
-            reference.get("id") if isinstance(reference, Mapping) else None
-        )
-        if (
-            not isinstance(reference_id, str)
-            or not _PLUGIN_GUID.fullmatch(reference_id)
-        ):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"Every {list_field} member must expose a canonical Wwise GUID.",
-                details={"index": index, "entry": reference},
-            )
-        key = _identity_key(reference_id)
-        if key in reference_keys:
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"{context} contains a duplicate member GUID.",
-                details={"list": canonical_name, "index": index, "id": reference_id},
-            )
-        reference_keys.add(key)
-        reference_ids.append(reference_id)
-
-    owner_readback: dict[str, Any] = {
-        "role": f"{context}-owner",
-        "uri": OBJECT_GET_URI,
-        "args": owner_args,
-        "options": owner_options,
-        "result": dict(owner_result),
-    }
-    if compatibility_normalization is not None:
-        owner_readback["compatibility_normalization"] = (
-            compatibility_normalization
-        )
-    readbacks = [owner_readback]
-    if not reference_ids:
-        return [], readbacks
-
-    detail_read = _bounded_multi_identity_read(
-        reference_ids,
-        fields=fields,
-        read=read,
-        context=f"{context} detail",
-        platform=platform,
-    )
-    readbacks.append(
-        {
-            "role": f"{context}-members",
-            "uri": OBJECT_GET_URI,
-            "args": detail_read["args"],
-            "options": detail_read["options"],
-            "result": detail_read["result"],
-        }
-    )
-    if not detail_read["exact"]:
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"{context} detail readback does not exactly match the owner's complete GUID list.",
-            details={
-                "list": canonical_name,
-                "owner_ids": reference_ids,
-                "missing_ids": detail_read["missing_ids"],
-                "duplicate_ids": detail_read["duplicate_ids"],
-                "extra_rows": detail_read["extra_rows"],
-                "malformed_rows": detail_read["malformed_rows"],
-            },
-        )
-    rows_by_key = detail_read["rows_by_key"]
-    rows = [
-        rows_by_key[_identity_key(reference_id)][0]
-        for reference_id in reference_ids
-    ]
-    if not all(
-        isinstance(row.get("id"), str)
-        and _PLUGIN_GUID.fullmatch(row["id"])
-        for row in rows
-    ):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            f"Every {list_field} detail row must expose a canonical Wwise GUID.",
-            details={"rows": rows},
-        )
-    return rows, readbacks
-
-
-def _read_object_list(
-    object_id: Any,
-    list_name: str,
-    *,
-    fields: Sequence[str],
-    read: ReadCall,
-    platform: str | None = None,
-    version: str | None = None,
-) -> list[dict[str, Any]]:
-    rows, _readbacks = _read_object_list_rows_with_evidence(
-        object_id,
-        list_name,
-        fields=fields,
-        read=read,
-        platform=platform,
-        context="object-list snapshot",
-        version=version,
-    )
-    return rows
-
-
 def _normalize_object_list_snapshot(
     rows: Sequence[Mapping[str, Any]],
     *,
     owner_id: Any,
     list_name: str,
 ) -> list[dict[str, Any]]:
-    if len(rows) > OBJECT_LIST_MAX_SUBTREE_NODES:
+    if len(rows) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
         raise OperationContractError(
             "LIST_SNAPSHOT_LIMIT_EXCEEDED",
             "The existing object list exceeds the complete snapshot limit.",
             details={
                 "list": list_name,
                 "count": len(rows),
-                "limit": OBJECT_LIST_MAX_SUBTREE_NODES,
+                "limit": operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES,
             },
         )
     normalized: list[dict[str, Any]] = []
@@ -11098,14 +9640,14 @@ def _normalize_object_identity_subtree(
             },
         )
     rows = [dict(root_rows[0]), *(dict(row) for row in descendant_rows)]
-    if len(rows) > OBJECT_LIST_MAX_SUBTREE_NODES:
+    if len(rows) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
         raise OperationContractError(
             "LIST_SUBTREE_LIMIT_EXCEEDED",
             "An existing object-list member subtree exceeds the complete GUID snapshot limit.",
             details={
                 "root_id": expected_root_id,
                 "count": len(rows),
-                "limit": OBJECT_LIST_MAX_SUBTREE_NODES,
+                "limit": operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES,
             },
         )
     identity_keys: list[str] = []
@@ -11155,14 +9697,14 @@ def _capture_object_list_replace_subtrees(
             expected_root_id=root_id,
         )
         total_nodes += len(subtree)
-        if total_nodes > OBJECT_LIST_MAX_SUBTREE_NODES:
+        if total_nodes > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
             raise OperationContractError(
                 "LIST_SUBTREE_LIMIT_EXCEEDED",
                 "The combined object-list replacement forest exceeds the complete GUID snapshot limit.",
                 details={
                     "member_index": index,
                     "count": total_nodes,
-                    "limit": OBJECT_LIST_MAX_SUBTREE_NODES,
+                    "limit": operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES,
                 },
             )
         snapshots.append(
@@ -11346,10 +9888,6 @@ def _require_compound_ordinary_creation(prepared: PreparedOperation) -> None:
             parent=prepared.resolved_roles.get("parent", {}).get("row"), max_observations=MAX_OBSERVATIONS)
     except ValueError as exc:
         raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED", str(exc)) from exc
-
-
-def _compound_platform_guid(value: Any) -> bool:
-    return isinstance(value, str) and _PLUGIN_GUID.fullmatch(value) is not None
 
 
 def _compound_project_platform(context: Any, platform: Any) -> bool:
@@ -12426,231 +10964,9 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             request, arguments=arguments, read=read,
         )
     elif request.operation in {"object.setProperty", "object.setReference"}:
-        source = _resolve_identity(arguments["object"], role="object", read=read)
-        context_binding = arguments.get("switch_child_context")
-        if context_binding is not None:
-            from .switch_child_context import validate as validate_context
-            try:
-                if request.operation != "object.setProperty" or context_binding.get("version") != request.version:
-                    raise ValueError("Context binding operation/version differs")
-                context_binding = validate_context(context_binding, read=read)
-                if not _same_identity(context_binding["context_id"], source.object):
-                    raise ValueError("Context binding names another target")
-            except (ValueError, TypeError, KeyError, StopIteration) as exc:
-                raise OperationContractError("SWITCH_CHILD_CONTEXT_INVALID", str(exc)) from exc
-            source = ResolvedObject(identity=source.identity, object=source.object, resolution="switch-child-context", row=context_binding["rows"]["context"])
-            metadata["switch_child_context"] = context_binding
-        roles["object"] = source
-        field_name = "property" if request.operation == "object.setProperty" else "reference"
-        field_value = _non_empty_string(arguments[field_name], field=field_name)
-        platform = (
-            _non_empty_string(arguments.get("platform"), field="platform")
-            if "platform" in arguments
-            else None
+        preview, roles, metadata, verification, cleanup = operation_object_fields.prepare(
+            request, arguments=arguments, read=read,
         )
-        observation_platform = platform
-        if platform is None or not _compound_platform_guid(platform):
-            from .edit_history_business import capture_field_read_platform
-            metadata["field_read_platform"] = capture_field_read_platform(request.version, platform, read=read)
-            if metadata["field_read_platform"]["status"] == "certified":
-                observation_platform = metadata["field_read_platform"]["platform_id"]
-        info = _read_property_info(read, object_id=source.object, name=field_value,
-            reference_kind_version=request.version if request.operation == "object.setReference" else None)
-        metadata["field_info"] = info.as_dict()
-        if (request.operation == "object.setReference" and request.version == "2025.1" and field_value == "Metadata"
-                and source.row.get("type") == "PluginInnerObject" and source.row.get("name") == ""):
-            from .documented_list_fields import capture_owned_empty_identity
-            typed_rows = _read_object_id_rows(source.object, fields=(*IDENTITY_RETURN_FIELDS, "classId", "owner"), read=read)
-            if (len(typed_rows) != 1 or any(typed_rows[0].get(key) != source.row.get(key)
-                    for key in ("id", "name", "type", "path"))):
-                raise OperationContractError("INVALID_READBACK", "Retained reference source changed its exact identity")
-            owned = capture_owned_empty_identity(request.version, typed_rows[0], read=read)
-            if owned is not None:
-                metadata["owned_identity"] = owned
-        # Every exact selected field stays bound through prewrite and verify,
-        # including dependency-free fields and cleared references. Raw facts
-        # distinguish native omission from explicit null/default containers.
-        metadata["condition_metadata"] = {
-            "object_id": source.object, "platform": platform,
-            "fields": [info.as_dict()],
-            "native_fields": [{"token": field_value, "metadata": dict(info.raw)}],
-        }
-        if platform is not None and request.operation == "object.setProperty":
-            _require_platform_field_enabled(
-                read,
-                object_id=source.object,
-                field_name=field_value,
-                platform=platform,
-            )
-        activation_requirements: dict[str, Any] = {}
-        activation_reference_requirements: dict[str, Any] = {}
-        related_conditions: list[dict[str, Any]] = []
-        activation_metadata: dict[str, PropertyInfoMetadataRecord] = {}
-        override_applicability = {}
-        structural_applicability = {}
-        if request.operation == "object.setProperty" or arguments["target"] is not None:
-            activation_specs: list[dict[str, Any]] = []
-            _apply_reference_activation_dependencies(
-                info, read=read, object_id=source.object,
-                property_specs=activation_specs, property_info_by_name=activation_metadata,
-                derived_properties={}, request_path="$.reference",
-                wwise_version=request.version, override_applicability=override_applicability,
-                structural_applicability=structural_applicability,
-                reference_requirements=activation_reference_requirements,
-                related_conditions=related_conditions, context_binding=context_binding,
-                platform=platform,
-            )
-            activation_requirements = {spec["name"]: spec["value"] for spec in activation_specs}
-            if related_conditions:
-                metadata["related_conditions"] = related_conditions
-            if info.dependencies:
-                metadata["condition_metadata"]["fields"].extend(item.as_dict() for item in activation_metadata.values())
-        metadata["condition_metadata"]["override_applicability"] = [proof for proof in override_applicability.values() if proof is not None]
-        if request.operation == "object.setReference" and arguments["target"] is None:
-            from .reference_applicability import needs_structural_proof, prove
-            if needs_structural_proof(info):
-                try:
-                    structural_applicability[info.name] = prove(version=request.version, object_id=source.object,
-                        info=info, read=read, platform=platform)
-                except (ValueError, KeyError, TypeError, OSError) as exc:
-                    raise OperationContractError("REFERENCE_APPLICABILITY_UNPROVEN", str(exc)) from exc
-        metadata["condition_metadata"]["structural_applicability"] = list(structural_applicability.values())
-        clearing_reference = request.operation == "object.setReference" and arguments["target"] is None
-        from .constructor_inputs import local_reference_field
-        observed_field = (f"@{field_value}" if clearing_reference else
-            local_reference_field({"owned_identity": metadata.get("owned_identity")}, field_value))
-        from .derived_reference_history import applies as derived_reference, FIELDS as derived_reference_fields, capture_before
-        derived_fields = derived_reference_fields if request.operation == "object.setReference" and derived_reference(source.row.get("type"), field_value) else ()
-        field_before_result = read(
-            OBJECT_GET_URI,
-            {"from": {"id": [source.object]}},
-            {
-                "return": ["id", "path", *derived_fields, observed_field, *([field_value] if clearing_reference else []),
-                    *activation_requirements, *activation_reference_requirements],
-                **({"platform": observation_platform} if observation_platform is not None else {}),
-            },
-        )
-        field_before_rows = _rows(field_before_result)
-        if (
-            len(field_before_rows) != 1
-            or not _same_identity(field_before_rows[0].get("id"), source.object)
-            or (clearing_reference and (
-                observed_field not in field_before_rows[0] or field_value not in field_before_rows[0]
-                or not _reference_value_is_observed(field_before_rows[0].get(observed_field))
-                or not _reference_value_is_observed(field_before_rows[0].get(field_value))))
-            or (not clearing_reference and not _has_field(field_before_rows[0], field_value))
-        ):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "Property/reference pre-state must return the exact source and requested field.",
-                details={"field": field_value, "rows": field_before_rows},
-            )
-        if derived_fields:
-            try:
-                metadata["derived_reference_context"] = capture_before(field_before_rows[0], source.row)
-            except (ValueError, TypeError) as exc:
-                raise OperationContractError("INVALID_READBACK", str(exc)) from exc
-        missing_activators = [
-            name for name, value in activation_requirements.items()
-            if not _has_field(field_before_rows[0], name)
-            or not condition_values_equal(_field_value(field_before_rows[0], name), value)
-        ]
-        if missing_activators:
-            raise OperationContractError(
-                "REFERENCE_ACTIVATION_REQUIRED",
-                "The reference requires separately previewed positioning changes before this single-call reference operation.",
-                details={
-                    "object_id": source.object, "reference": field_value,
-                    "prerequisite_changes": [
-                        {"operation": "object.setProperty", "discovery_meaning": name,
-                         "required_value": activation_requirements[name],
-                         "selection": "live_discovered_Field_Handle",
-                         **({"platform": platform} if platform is not None else {})}
-                        for name in missing_activators
-                    ],
-                    "recovery": "For each prerequisite, open operation-schema object.setProperty, bind this exact object, discover the stated meaning and copy its Field Handle; Preview, authorize, execute and verify each change. Then create a fresh reference Preview.",
-                    "atomic_batch_alternative": "object.set" if request.version != "2021.1" else None,
-                    "mutation_dispatched": False,
-                },
-            )
-        metadata["field_before"] = {
-            "field": field_value,
-            "value": field_before_rows[0][observed_field] if clearing_reference else _field_value(field_before_rows[0], field_value),
-            "platform": platform,
-            "row": field_before_rows[0],
-            "observation_platform": observation_platform,
-            **({"activation_requirements": activation_requirements} if activation_requirements else {}),
-            **({"activation_reference_requirements": activation_reference_requirements} if activation_reference_requirements else {}),
-        }
-        if clearing_reference:
-            metadata["field_before"]["reference_observation"] = _stored_reference_clear_observation(field_value)
-            metadata["field_before"]["resolved_value"] = field_before_rows[0][field_value]
-        if request.operation == "object.setProperty":
-            from .effect_render_conditions import prepare_property, EffectRenderConditionError
-            try:
-                render_chains = prepare_property(object_id=source.object, field=field_value,
-                    value=arguments["value"], version=request.version, platform=observation_platform, read=read)
-                if render_chains:
-                    metadata["effect_render_chains"] = render_chains
-            except EffectRenderConditionError as exc:
-                raise OperationContractError(exc.code, str(exc), details=exc.details) from exc
-            preview = PropertyReferenceBuilder(version=request.version).set_property(
-                object=source,
-                property=field_value,
-                value=arguments["value"],
-                property_info=info,
-                property_enabled=None,
-                platform=platform,
-            )
-            verification = {
-                "kind": "same-guid-property",
-                **({"activation_requirements": activation_requirements} if activation_requirements else {}),
-                **({"activation_reference_requirements": activation_reference_requirements} if activation_reference_requirements else {}),
-                "object_id": source.object,
-                "field": field_value,
-                "expected_value": arguments["value"],
-                "metadata_type": info.type,
-                "platform": platform,
-                "observation_platform": observation_platform,
-            }
-        else:
-            target_payload = arguments["target"]
-            target = (
-                _resolve_identity(target_payload, role="target", read=read)
-                if target_payload is not None
-                else None
-            )
-            if target is None:
-                _require_reference_clear_allowed(info)
-            else:
-                roles["target"] = target
-                reference_conditions = []
-                _require_reference_target_allowed(info, target, source_id=source.object, read=read,
-                    platform=platform, conditions=reference_conditions, wwise_version=request.version, allow_playlist_slot=True)
-                if reference_conditions:
-                    metadata["reference_target_conditions"] = reference_conditions
-            preview = PropertyReferenceBuilder(version=request.version).set_reference(
-                object=source,
-                reference=field_value,
-                target=target,
-                reference_info=info,
-                platform=platform,
-            )
-            verification = {
-                "kind": "same-guid-reference",
-                **({"activation_requirements": activation_requirements} if activation_requirements else {}),
-                **({"activation_reference_requirements": activation_reference_requirements} if activation_reference_requirements else {}),
-                "object_id": source.object,
-                "field": field_value,
-                "expected_target_id": (
-                    target.object if target is not None else None
-                ),
-                "expected_clear": target is None,
-                **({"reference_observation": _stored_reference_clear_observation(field_value)} if target is None else {}),
-                "platform": platform,
-                "observation_platform": observation_platform,
-            }
-        cleanup = {"kind": "restore-pre-state", "snapshot": dict(source.row), "field_metadata": info.as_dict()}
     elif request.operation == "audio.import":
         preview, workflow_roles, workflow_state, verification, cleanup = _prepare_audio_import(
             request,
@@ -12802,7 +11118,7 @@ def prepare_object_set_batch_check(
         if key != "objects"
     }
     issues: list[dict[str, Any]] = []
-    repair_bytes_remaining = MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES
+    repair_bytes_remaining = operation_limits.MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES
     for row_index, row in enumerate(raw_objects):
         row_request = OperationRequest(
             contract=request.contract,
@@ -12840,7 +11156,7 @@ def prepare_object_set_batch_check(
                     issue["details"] = {
                         "mutation_dispatched": False,
                         "repair_details": "exceeds_batch_check_budget_use_separate_exact_field_preview",
-                        "limit_bytes": MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES,
+                        "limit_bytes": operation_limits.MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES,
                         **{key: exc.details[key] for key in ("object_id", "owner_id")
                            if isinstance(exc.details.get(key), str) and _PLUGIN_GUID.fullmatch(exc.details[key])},
                     }
@@ -13445,135 +11761,6 @@ def _prepare_audio_import_tab_delimited(
     preview, roles, state, verification, cleanup = prepared
     roles = {"import_location": location, **guid_roles, **roles}
     return preview, roles, state, verification, cleanup
-
-
-def _normalize_import_language_rows(value: Any, *, authority: str) -> list[dict[str, str]]:
-    if not isinstance(value, list) or not value or len(value) > 64:
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            "The live Project language inventory must be a non-empty bounded array.",
-            details={"authority": authority, "count": len(value) if isinstance(value, list) else None},
-        )
-    rows: list[dict[str, str]] = []
-    seen_names: set[str] = set()
-    seen_ids: set[str] = set()
-    for index, raw in enumerate(value):
-        if not isinstance(raw, Mapping):
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "Every live Project language row must be an object.",
-                details={"authority": authority, "index": index},
-            )
-        name = raw.get("name")
-        language_id = raw.get("id")
-        if (
-            not isinstance(name, str)
-            or not name
-            or name != name.strip()
-            or not isinstance(language_id, str)
-            or not language_id
-        ):
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "Every live Project language row requires an exact non-empty name and ID.",
-                details={"authority": authority, "index": index, "row": dict(raw)},
-            )
-        name_key = name.casefold()
-        id_key = language_id.casefold()
-        if name_key in seen_names or id_key in seen_ids:
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "Live Project language names and IDs must be unique.",
-                details={"authority": authority, "index": index, "row": dict(raw)},
-            )
-        seen_names.add(name_key)
-        seen_ids.add(id_key)
-        rows.append({"id": language_id, "name": name})
-    return sorted(rows, key=lambda row: (row["name"].casefold(), row["id"].casefold()))
-
-
-def _bounded_language_choice_details(details, *, byte_budget):
-    bounded = {**details, "available": list(details["available"])}
-    while True:
-        bounded["available_returned"] = len(bounded["available"])
-        bounded["available_truncated"] = bounded["available_returned"] < bounded["available_total"]
-        if bounded["available_truncated"]:
-            # Exact live Language type selections disclose bounded query/result
-            # continuations; status deliberately omits this inventory.
-            bounded["language_discovery"] = {"available": True, "source": "metadata_types_exact_Language", "membership_bound": 1000, "follow": "query_command_then_result_detail_next_command"}
-        if len(canonical_json_bytes(bounded)) <= byte_budget:
-            return bounded
-        if not bounded["available"]:
-            return None
-        bounded["available"].pop()
-
-
-def _select_construction_language(inventory, requested):
-    rows = [row for row in inventory["languages"]
-            if row["name"] == requested or (_valid_object_id(requested) and _same_identity(row["id"], requested))]
-    if len(rows) != 1 or not _valid_object_id(rows[0]["id"]):
-        details = _bounded_language_choice_details({"field": "language", "requested": requested, "matches": rows,
-            "available": inventory["languages"], "available_total": len(inventory["languages"])},
-            byte_budget=MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES)
-        raise OperationContractError("UNKNOWN_PROJECT_LANGUAGE", "Requested language must select one live Project Language by exact name or GUID.",
-            details=details)
-    return dict(rows[0])
-
-
-def _read_import_language_inventory(version: str, *, read: ReadCall) -> dict[str, Any]:
-    if version == "2021.1":
-        query = "from type Project take 2"
-        options = {"return": ["id", "name", "type", "path", "filePath", "workunitIsDirty"]}
-        result = read(OBJECT_GET_URI, {"waql": query}, options)
-        rows = _rows(result)
-        if len(rows) != 1 or rows[0].get("type") != "Project" or rows[0].get("path") != "\\":
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "Wwise 2021.1 import language validation requires the unique live Project root.",
-                details={"query": query, "rows": rows},
-            )
-        row = rows[0]
-        project_file = _localize_waapi_file_path(row.get("filePath"))
-        try:
-            inventory = parse_wwise_2021_language_inventory(
-                project_file,
-                live_project_id=row.get("id"),
-                live_project_name=row.get("name"),
-                workunit_is_dirty=row.get("workunitIsDirty"),
-            )
-        except SoundBankContractError as exc:
-            raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        languages = _normalize_import_language_rows(
-            inventory.get("languages"),
-            authority="waapi_object_get_filePath_plus_hashed_wproj_language_list",
-        )
-        return {
-            "authority": "waapi_object_get_filePath_plus_hashed_wproj_language_list",
-            "project": {"id": row.get("id"), "name": row.get("name"), "path": row.get("path")},
-            "languages": languages,
-            "wproj_inventory": _json_mapping(inventory),
-        }
-
-    result = read(GET_PROJECT_INFO_URI, {}, {})
-    try:
-        validate_semantic_result(GET_PROJECT_INFO_URI, result, version=version)
-    except SemanticValidationError as exc:
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            "core.getProjectInfo did not match the packaged versioned result schema.",
-            details=exc.as_dict(),
-        ) from exc
-    languages = _normalize_import_language_rows(result.get("languages"), authority="waapi_getProjectInfo")
-    project = {
-        key: result.get(key)
-        for key in ("id", "name", "path")
-        if result.get(key) is not None
-    }
-    return {
-        "authority": "waapi_getProjectInfo",
-        "project": project,
-        "languages": languages,
-    }
 
 
 def _import_project_directory_candidate(
@@ -14310,10 +12497,10 @@ def _localized_source_snapshot(owner_id: str, *, read: ReadCall,
         fields.extend(["notes", "originalWavFilePath" if preserve_media_version == "2021.1" else "originalFilePath"])
     rows = _rows(read(
         OBJECT_GET_URI,
-        {"waql": f'from object "{owner_id}" select children take {OBJECT_LIST_MAX_SUBTREE_NODES + 1}'},
+        {"waql": f'from object "{owner_id}" select children take {operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES + 1}'},
         {"return": fields},
     ))
-    if len(rows) > OBJECT_LIST_MAX_SUBTREE_NODES:
+    if len(rows) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
         raise OperationContractError("LOCALIZED_SOURCE_LIMIT_EXCEEDED", "Voice source discovery exceeded its bounded child limit.")
     seen: set[str] = set()
     for row in rows:
@@ -14495,11 +12682,11 @@ def _existing_sfx_source_snapshot(owner_id: str, *, version: str, read: ReadCall
         raise OperationContractError("INVALID_PREVIEW", "Existing SFX source snapshot lacks a canonical owner and supported version.")
     rows = _rows(read(
         OBJECT_GET_URI,
-        {"waql": f'from object "{owner_id}" select children take {OBJECT_LIST_MAX_SUBTREE_NODES + 1}'},
+        {"waql": f'from object "{owner_id}" select children take {operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES + 1}'},
         {"return": ["id", "name", "type", "classId", "path", "parent",
                     "originalWavFilePath" if version == "2021.1" else "originalFilePath", "audioSource:language"]},
     ))
-    if len(rows) > OBJECT_LIST_MAX_SUBTREE_NODES:
+    if len(rows) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
         raise OperationContractError("SFX_SOURCE_LIMIT_EXCEEDED", "SFX source discovery exceeded its bounded child limit.")
     seen: set[str] = set()
     for row in rows:
@@ -14913,13 +13100,6 @@ def _materialize_audio_import_dynamic_rows(
             },
         )
     return {**dict(dispatch_args), "imports": native_rows}, mapping
-
-
-def _metadata_is_reference(info: PropertyInfoMetadataRecord) -> bool:
-    return (
-        (isinstance(info.type, str) and info.type.casefold() in {"reference", "objectreference"})
-        or info.restriction.get("type") == "reference"
-    )
 
 
 def _import_metadata_object_type(value: str, *, version: str) -> str:
@@ -17147,23 +15327,6 @@ def _path_is_within(path: Path, root: Path) -> bool:
     return True
 
 
-def _localize_waapi_file_path(
-    value: Any,
-    *,
-    field: str = "live Project filePath",
-) -> str:
-    try:
-        return localize_waapi_host_path(value)
-    except HostPathError as exc:
-        details: dict[str, Any] = {field: value, "reason": str(exc)}
-        details.update(exc.details)
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            f"{field} is not a safe local filesystem path: {exc}",
-            details=details,
-        ) from exc
-
-
 def _normalize_generate_arguments(
     arguments: Mapping[str, Any],
     *,
@@ -18538,71 +16701,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             actual = {"error": str(exc)}
         assertions.append({"name": "inline curve field and class evidence unchanged", "passed": _native_snapshot_equal(actual, expected),
                            "evidence": {"expected": expected, "actual": actual}})
-    field_before = pre_state.get("field_before") if isinstance(pre_state, Mapping) else None
-    source = roles.get("object") if isinstance(roles, Mapping) else None
-    if isinstance(field_before, Mapping) and isinstance(source, Mapping):
-        field_name = field_before.get("field")
-        object_id = source.get("object")
-        if isinstance(field_name, str) and object_id is not None:
-            args = {"from": {"id": [object_id]}}
-            activation_requirements = field_before.get("activation_requirements", {})
-            activation_reference_requirements = field_before.get("activation_reference_requirements", {})
-            from .constructor_inputs import local_reference_field
-            observed_field = (f"@{field_name}" if clear_field is not None else
-                local_reference_field({"owned_identity": pre_state.get("owned_identity")}, field_name))
-            from .derived_reference_history import applies as derived_reference, FIELDS as derived_reference_fields, matches as derived_reference_matches
-            derived_fields = derived_reference_fields if derived_reference(source.get("row", {}).get("type"), field_name) else ()
-            options = {"return": ["id", "path", *derived_fields, observed_field, *([field_name] if clear_field is not None else []),
-                *activation_requirements, *activation_reference_requirements]}
-            platform = field_before.get("observation_platform", field_before.get("platform"))
-            if platform is not None:
-                if not isinstance(platform, str) or not platform:
-                    raise OperationContractError(
-                        "INVALID_PREVIEW",
-                        "Field precondition platform is malformed.",
-                    )
-                options["platform"] = platform
-            result = read_call(OBJECT_GET_URI, args, options)
-            if not isinstance(result, Mapping):
-                raise OperationContractError("INVALID_READBACK", "Field precondition readback must be an object.")
-            rows = _rows(result)
-            readbacks.append({"role": "object-field", "uri": OBJECT_GET_URI, "args": args, "options": options, "result": dict(result)})
-            actual = (rows[0].get(observed_field) if clear_field is not None else _field_value(rows[0], field_name)) if len(rows) == 1 else None
-            assertions.append(
-                {
-                    "name": f"object.{field_name} pre-state unchanged",
-                    "passed": len(rows) == 1 and _same_identity(rows[0].get("id"), object_id)
-                        and (observed_field in rows[0] if clear_field is not None else _has_field(rows[0], field_name))
-                        and (_native_snapshot_equal(actual, field_before.get("value"))
-                            if clear_field is not None else actual == field_before.get("value")),
-                    "evidence": {"expected": field_before.get("value"), "actual": actual, "rows": rows},
-                }
-            )
-            if derived_fields:
-                context = pre_state.get("derived_reference_context")
-                assertions.append({"name": "derived reference identity/controller frame unchanged; legacy Preview requires refresh",
-                    "passed": isinstance(context, Mapping) and len(rows) == 1 and derived_reference_matches(context, rows[0]),
-                    "evidence": {"expected": context, "rows": rows}})
-            if clear_field is not None:
-                assertions.append({"name": "reference clear inherited context unchanged",
-                    "passed": len(rows) == 1 and field_name in rows[0]
-                        and _native_snapshot_equal(rows[0][field_name], field_before["resolved_value"]),
-                    "evidence": {"expected": field_before["resolved_value"], "rows": rows}})
-
-            for name, expected in activation_requirements.items():
-                actual = _field_value(rows[0], name) if len(rows) == 1 else None
-                assertions.append({
-                    "name": f"reference activation {name} unchanged",
-                    "passed": len(rows) == 1 and _same_identity(rows[0].get("id"), object_id)
-                              and _has_field(rows[0], name) and condition_values_equal(actual, expected),
-                    "evidence": {"expected": expected, "actual": actual},
-                })
-            for name, expected in activation_reference_requirements.items():
-                assertions.append({"name": f"reference prerequisite {name} unchanged",
-                    "passed": len(rows) == 1 and _same_identity(rows[0].get("id"), object_id)
-                              and _reference_requirement_matches(rows[0], name, expected),
-                    "evidence": {"expected": expected, "rows": rows}})
-
+    operation_object_fields.guard(
+        pre_state=pre_state, roles=roles, clear_field=clear_field, read_call=read_call,
+        readbacks=readbacks, assertions=assertions,
+    )
     copy_move_collision_guard = (
         pre_state.get("copy_move_collision_guard")
         if isinstance(pre_state, Mapping)
@@ -22425,7 +20527,7 @@ def verify_prepared_operation(
                         prefix = [] if replacement else old_ids
                         rows = read_object(object_id=owner_id, fields=("id", "@" + collection), platform=owner_spec.get("platform"))
                         members = rows[0].get("@" + collection) if len(rows) == 1 and _same_identity(rows[0].get("id"), owner_id) else None
-                        ids = [_reference_identity(member) for member in members] if isinstance(members, list) and len(members) <= OBJECT_LIST_MAX_SUBTREE_NODES else []
+                        ids = [_reference_identity(member) for member in members] if isinstance(members, list) and len(members) <= operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES else []
                         reviewed = [child for child in children if child.get("collection") == collection]
                         if (len(ids) != len(prefix) + len(reviewed) or any(not _valid_object_id(identity) for identity in ids)
                                 or len({_identity_key(identity) for identity in ids}) != len(ids)
@@ -24172,95 +22274,14 @@ def verify_prepared_operation(
     elif kind == "same-guid-notes":
         operation_object_text.verify_notes(plan=plan, check=check, read_object=read_object)
     elif kind == "same-guid-property":
-        field_name = str(plan.get("field"))
-        platform = plan.get("observation_platform", plan.get("platform"))
-        activation_requirements = plan.get("activation_requirements", {})
-        activation_reference_requirements = plan.get("activation_reference_requirements", {})
-        rows = read_object(
-            object_id=plan.get("object_id"),
-            fields=("id", "path", field_name, *activation_requirements, *activation_reference_requirements),
-            platform=platform if isinstance(platform, str) else None,
-        )
-        check("property target resolves exactly once", len(rows) == 1, rows)
-        if len(rows) == 1:
-            actual = _field_value(rows[0], field_name)
-            expected = plan.get("expected_value")
-            check(
-                "property value matches metadata type",
-                _same_identity(rows[0].get("id"), plan.get("object_id"))
-                and _has_field(rows[0], field_name)
-                and _typed_value_equal(actual, expected, str(plan.get("metadata_type", ""))),
-                {"actual": actual, "expected": expected, "metadata_type": plan.get("metadata_type")},
-            )
-            for name, expected_value in activation_requirements.items():
-                check(f"property activation {name} remains satisfied",
-                      _has_field(rows[0], name) and condition_values_equal(_field_value(rows[0], name), expected_value),
-                      {"expected": expected_value, "actual": _field_value(rows[0], name)})
-            for name, expected_value in activation_reference_requirements.items():
-                check(f"reference prerequisite {name} remains satisfied",
-                      _reference_requirement_matches(rows[0], name, expected_value),
-                      {"expected": expected_value, "actual": _field_value(rows[0], name)})
+        operation_object_fields.verify_property(plan=plan, read_object=read_object, check=check)
     elif kind == "same-guid-reference":
-        field_name = str(plan.get("field"))
-        from .constructor_inputs import local_reference_field, local_reference_value
-        observed_field = (f"@{field_name}" if clear_field is not None else
-            local_reference_field({"owned_identity": pre_state.get("owned_identity")}, field_name))
-        platform = plan.get("observation_platform", plan.get("platform"))
-        activation_requirements = plan.get("activation_requirements", {})
-        activation_reference_requirements = plan.get("activation_reference_requirements", {})
-        from .derived_reference_history import applies as derived_reference, FIELDS as derived_reference_fields, witness as derived_reference_witness
-        derived_fields = derived_reference_fields if derived_reference(pre_state.get("object", {}).get("type"), field_name) else ()
-        rows = read_object(
-            object_id=plan.get("object_id"),
-            fields=("id", "path", *derived_fields, observed_field, *([field_name] if clear_field is not None else []),
-                *activation_requirements, *activation_reference_requirements),
-            platform=platform if isinstance(platform, str) else None,
+        terminal = operation_object_fields.verify_reference(
+            plan=plan, operation=operation, pre_state=pre_state, read_object=read_object,
+            check=check, clear_field=clear_field, assertions=assertions, readbacks=readbacks,
         )
-        check("reference source resolves exactly once", len(rows) == 1, rows)
-        if derived_fields and len(rows) == 1:
-            try:
-                assertions.append(derived_reference_witness(rows[0], pre_state))
-            except (ValueError, TypeError) as exc:
-                check("derived reference actual identity/controller frame is observed", False, {"error": str(exc)})
-        if len(rows) == 1:
-            raw_actual = rows[0].get(observed_field) if clear_field is not None else _field_value(rows[0], field_name)
-            projection_matches = (
-                _same_identity(rows[0].get("id"), plan.get("object_id"))
-                and (observed_field in rows[0] if clear_field is not None else _has_field(rows[0], field_name))
-            )
-            actual = _reference_identity(local_reference_value({"owned_identity": pre_state.get("owned_identity")}, field_name, raw_actual))
-            expected = plan.get("expected_target_id")
-            expected_clear = plan.get("expected_clear") is True
-            if expected_clear:
-                check(
-                    "stored reference is cleared; an inherited reference may still apply",
-                    projection_matches and _reference_value_is_null(raw_actual),
-                    {"actual": raw_actual, "expected": None, "value_source": "local_stored",
-                        "resolved_reference": rows[0].get(field_name), "resolved_reference_present": field_name in rows[0]},
-                )
-            elif actual is None:
-                return VerificationResult(
-                    operation,
-                    "indeterminate",
-                    tuple(assertions),
-                    tuple(readbacks),
-                    "Wwise did not expose a canonical target identity for the reference readback.",
-                )
-            else:
-                check(
-                    "reference target matches",
-                    projection_matches and _same_identity(actual, expected),
-                    {"actual": actual, "expected": expected},
-                )
-        if len(rows) == 1:
-            for name, expected_value in activation_requirements.items():
-                check(f"reference activation {name} remains satisfied",
-                      _has_field(rows[0], name) and condition_values_equal(_field_value(rows[0], name), expected_value),
-                      {"expected": expected_value, "actual": _field_value(rows[0], name)})
-            for name, expected_value in activation_reference_requirements.items():
-                check(f"reference prerequisite {name} remains satisfied",
-                      _reference_requirement_matches(rows[0], name, expected_value),
-                      {"expected": expected_value, "actual": _field_value(rows[0], name)})
+        if terminal is not None:
+            return terminal
     elif kind == "ui-capture-screen-result":
         success_status = "result_schema_checked"
         verification_strength = "result_schema_only"
@@ -26433,54 +24454,6 @@ def _artifact_candidate_evidence(
     }
 
 
-def _verification(
-    operation: str,
-    assertions: Sequence[Mapping[str, Any]],
-    readbacks: Sequence[Mapping[str, Any]],
-    *,
-    success_status: str = "verified",
-    verification_strength: str = "operation_specific_readback",
-    business_state_verified: bool = True,
-    verification_scope: Mapping[str, Any] | None = None,
-) -> VerificationResult:
-    passed = bool(assertions) and all(item.get("passed") is True for item in assertions)
-    status = success_status if passed else "verification_failed"
-    if operation == "waapi.call" and business_state_verified and readbacks:
-        message = (
-            "The WAAPI result schema and operation-specific business-state readbacks passed."
-            if passed
-            else "The WAAPI result schema or an operation-specific business-state readback failed."
-        )
-    elif operation in {"waapi.call", "waapi.undoGroup"} and not business_state_verified:
-        message = (
-            "The returned WAAPI payload matches the packaged reflected result schema."
-            if passed
-            else "The WAAPI result schema or an operation-specific verification assertion failed."
-        )
-    elif readbacks:
-        message = (
-            "All operation-specific readbacks passed."
-            if passed
-            else "One or more operation-specific readbacks failed."
-        )
-    else:
-        message = (
-            "All operation-specific verification assertions passed."
-            if passed
-            else "One or more operation-specific verification assertions failed."
-        )
-    return VerificationResult(
-        operation,
-        status,
-        tuple(assertions),
-        tuple(readbacks),
-        message,
-        verification_strength,
-        business_state_verified,
-        verification_scope,
-    )
-
-
 def _mapping_sequence(value: Any, *, field: str) -> list[Mapping[str, Any]]:
     if not isinstance(value, list):
         raise OperationContractError("INVALID_ARGUMENT", f"{field} must be a JSON array.")
@@ -27651,445 +25624,6 @@ def _import_file_path_key(value: Any) -> HostPathKey | None:
         return None
 
 
-def _require_reference_target_allowed(
-    metadata: PropertyInfoMetadataRecord,
-    target: ResolvedObject,
-    *, source_id=None, read=None, platform=None, conditions=None,
-    desired_references=None, property_info_cache=None, _restriction_path=(),
-    _restriction_context=None,
-    wwise_version=None,
-    allow_playlist_slot=False,
-) -> None:
-    if read is not None and conditions is not None:
-        from .reference_applicability import master_sink_target
-        try:
-            sink_condition = master_sink_target(version=wwise_version, source_id=source_id,
-                target_id=target.object, info=metadata, read=read)
-        except (ValueError, KeyError, TypeError, OSError) as exc:
-            raise OperationContractError("REFERENCE_APPLICABILITY_UNPROVEN", str(exc)) from exc
-        if sink_condition is not None:
-            if sink_condition["CanBeMasterSink"] is False:
-                raise OperationContractError("INVALID_REFERENCE_TARGET",
-                    "The selected Audio Device class explicitly cannot be a Master Sink.",
-                    details={**sink_condition, "mutation_dispatched": False})
-            if sink_condition not in conditions:
-                conditions.append(sink_condition)
-    if "mustChildOf" in (metadata.restriction.get("restrictions") or []):
-        if not allow_playlist_slot or source_id is None or read is None or conditions is None:
-            raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "PlaylistSlot hierarchy requires the existing object.setReference business path.")
-        from .playlist_reference_conditions import observe
-        try:
-            condition = observe(version=wwise_version, source_id=source_id, target_id=target.object,
-                name=metadata.name, restriction=metadata.restriction, read=read)
-        except ValueError as exc:
-            raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", str(exc)) from exc
-        conditions.append(condition)
-        return
-    try:
-        allowed_types = set(reference_allowed_types(metadata.restriction,
-            allow_target_classifiers=read is not None and conditions is not None))
-    except MetadataRestrictionError as exc:
-        raise OperationContractError(
-            exc.error_code,
-            str(exc),
-            details={"reference": metadata.name, "restriction": dict(metadata.restriction)},
-        ) from exc
-    target_type = target.row.get("type")
-    restrictions = metadata.restriction.get("restrictions") or []
-    category_rows = [row for row in restrictions if isinstance(row, Mapping) and "category" in row]
-    ambiguous_categories = len(category_rows) > 1 or bool(category_rows) and any(
-        isinstance(row, Mapping) and "type" in row for row in restrictions)
-    if allowed_types and not ambiguous_categories and (not isinstance(target_type, str) or not target_type):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "Reference target readback must expose a type when live restrictions are present.",
-            details={"reference": metadata.name, "target": target.as_dict()},
-        )
-    target_token = reference_type_token(target_type) if isinstance(target_type, str) else None
-    allowed_tokens = {reference_type_token(value) for value in allowed_types}
-    if allowed_types and not ambiguous_categories and target_token not in allowed_tokens:
-        raise OperationContractError(
-            "INVALID_REFERENCE_TARGET",
-            "Reference target type is not allowed by live getPropertyInfo restrictions.",
-            details={
-                "reference": metadata.name,
-                "target_type": target_type,
-                "allowed_types": sorted(allowed_types),
-            },
-        )
-    requires_shared = False
-    for row in metadata.restriction.get("restrictions", []):
-        if not isinstance(row, Mapping):
-            continue  # String flags and malformed entries are handled by reference_allowed_types.
-        if "type" in row:
-            if set(row) - {"type", "sharedOnlyTypes"}:
-                raise OperationContractError("INVALID_METADATA", "Reference type restriction has unknown fields.")
-            types = row["type"]
-            if not isinstance(types, list) or not all(isinstance(value, str) and value for value in types):
-                raise OperationContractError("INVALID_METADATA", "Reference type restriction must be a string array.")
-            shared = row.get("sharedOnlyTypes", [])
-            if (not isinstance(shared, list) or not all(isinstance(value, str) and value for value in shared)
-                    or {reference_type_token(value) for value in shared} - {reference_type_token(value) for value in types}):
-                raise OperationContractError("INVALID_METADATA", "Shared-only reference types must be a subset of the allowed type array.")
-            if target_token in {reference_type_token(value) for value in shared}:
-                requires_shared = True
-        elif "category" in row:
-            if set(row) != {"category"} or not isinstance(row["category"], list) or not all(isinstance(value, str) for value in row["category"]):
-                raise OperationContractError("INVALID_METADATA", "Reference category restriction must be an exact string array.")
-        elif set(row) != {"childOfReference"}:
-            raise OperationContractError("INVALID_METADATA", "Reference restriction has an unknown object shape.")
-    type_rows = [row for row in restrictions if isinstance(row, Mapping) and "type" in row]
-    classifier_fields = (["type"] if ambiguous_categories and type_rows else []) + (
-        ["category"] if category_rows else []) + (["isPlayable"] if "playable" in restrictions else [])
-    if classifier_fields:
-        if read is None or conditions is None:
-            raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Target classifiers require an exact existing scoped Preview.")
-        facts = _read_reference_target_classifiers(target.object, classifier_fields, read=read, platform=platform)
-        if "isPlayable" in facts and facts["isPlayable"] is not True:
-            raise OperationContractError("INVALID_REFERENCE_TARGET", "Fresh native target classification does not satisfy live reference restrictions.",
-                details={"reference": metadata.name, "target_id": target.object, "classifiers": facts})
-        if ambiguous_categories:
-            if "type" in facts and not _native_snapshot_equal(facts["type"], target_type):
-                raise OperationContractError("INVALID_READBACK", "Selected target type changed between exact identity and classifier observations.")
-            # Every disclosed row is independently satisfied. This sufficient
-            # proof does not assign AND/OR semantics to partial native matches.
-            all_satisfied = all(facts["category"] in row["category"] for row in category_rows) and all(
-                reference_type_token(facts["type"]) in {reference_type_token(value) for value in row["type"]}
-                for row in type_rows)
-            if not all_satisfied:
-                raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY",
-                    "Partially satisfied combined type/category rows require separately established native admission semantics.",
-                    details={"reference": metadata.name, "target_id": target.object, "classifiers": facts})
-        elif category_rows and facts["category"] not in category_rows[0]["category"]:
-            raise OperationContractError("INVALID_REFERENCE_TARGET", "Fresh native target classification does not satisfy live reference restrictions.",
-                details={"reference": metadata.name, "target_id": target.object, "classifiers": facts})
-        classifier_condition = {"kind": "target_classifier", "target_id": target.object,
-            "reference": metadata.name, "classifiers": facts, "platform": platform}
-        if classifier_condition not in conditions:
-            conditions.append(classifier_condition)
-    if requires_shared:
-        if read is None or conditions is None or wwise_version not in {"2022.1", "2023.1", "2024.1", "2025.1"}:
-            raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Shared-only classification requires its pinned existing-object scope.")
-        facts = _read_shared_reference_target(target.object, read=read, platform=platform, version=wwise_version)
-        condition = {"kind": "shared_target", "target_id": target.object, "reference": metadata.name,
-            "classification": facts, "version": wwise_version, "platform": platform}
-        if condition not in conditions:
-            conditions.append(condition)
-    parent_fields = []
-    for row in metadata.restriction.get("restrictions", []):
-        if not isinstance(row, Mapping) or "childOfReference" not in row:
-            continue
-        name = row["childOfReference"]
-        if set(row) != {"childOfReference"} or not isinstance(name, str) or _REFERENCE_ACTIVATION_FIELD_NAME.fullmatch(name) is None:
-            raise OperationContractError("INVALID_METADATA", "Reference parent restriction must name one exact reference field.")
-        if name not in parent_fields:
-            parent_fields.append(name)
-    if not parent_fields:
-        return
-    if source_id is None or read is None or conditions is None:
-        raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED",
-            "Reference hierarchy constraints need an exact existing object and a separately scoped field Preview.",
-            details={"reference": metadata.name, "parent_references": parent_fields, "mutation_dispatched": False})
-    if _restriction_context is None:
-        _restriction_context = {"fields": set(), "values": {}, "identities": {}, "validated": set()}
-    if property_info_cache is None:
-        property_info_cache = {}
-    validation_key = (metadata.name.casefold(), _identity_key(target.object))
-    if validation_key in _restriction_context["validated"]:
-        return
-    path = (*_restriction_path, metadata.name.casefold())
-    for name in parent_fields:
-        if name.casefold() in path:
-            raise OperationContractError("REFERENCE_DEPENDENCY_CYCLE", "Reference hierarchy constraints contain a cycle.")
-        _restriction_context["fields"].add(name.casefold())
-        if len(_restriction_context["fields"]) > MAX_CONDITION_CONTROLLERS:
-            raise OperationContractError("REFERENCE_DEPENDENCY_LIMIT", "Reference hierarchy exceeds the finite controller budget.")
-        info = (_read_property_info_cached(read, cache=property_info_cache, name=name, object_id=source_id)
-                if property_info_cache is not None else _read_property_info(read, name=name, object_id=source_id))
-        _require_object_reference_metadata(info, allow_hierarchy=True)
-        if info.name != name:
-            raise OperationContractError("INVALID_METADATA", "Reference parent metadata names a different field.")
-        if name.casefold() not in _restriction_context["values"]:
-            _restriction_context["values"][name.casefold()] = _rows(read(OBJECT_GET_URI, {"from": {"id": [source_id]}}, {
-                "return": ["id", name], **({"platform": platform} if platform is not None else {})}))
-        rows = _restriction_context["values"][name.casefold()]
-        if len(rows) != 1 or not _same_identity(rows[0].get("id"), source_id) or not _has_field(rows[0], name):
-            raise OperationContractError("INVALID_READBACK", "Reference parent field must resolve on the exact source object.")
-        current = _field_value(rows[0], name)
-        before = None if _reference_value_is_null(current) else _reference_identity(current)
-        expected = desired_references.get(name.casefold(), before) if desired_references is not None else before
-        if expected is None:
-            raise OperationContractError("REFERENCE_ACTIVATION_REQUIRED", "Choose and separately preview the controlling reference first.", details={
-                "object_id": source_id, "reference": metadata.name, "mutation_dispatched": False,
-                "prerequisite_changes": [{"operation": "object.setReference", "object_id": source_id,
-                    "discovery_meaning": name, "selection": "live_discovered_Field_Handle", "required_presence": True,
-                    "target_selection": "user_chosen_exact_object", **({"platform": platform} if platform is not None else {})}]})
-        if (not isinstance(expected, str) or _PLUGIN_GUID.fullmatch(expected) is None
-                or (before is not None and (not isinstance(before, str) or _PLUGIN_GUID.fullmatch(before) is None))):
-            raise OperationContractError("INVALID_READBACK", "Reference parent must expose a canonical GUID or native null.")
-        actual_parent = _reference_identity(target.row.get("parent"))
-        if not isinstance(actual_parent, str) or _PLUGIN_GUID.fullmatch(actual_parent) is None:
-            raise OperationContractError("INVALID_READBACK", "Chosen reference target must expose its exact parent GUID.")
-        if not _same_identity(actual_parent, expected):
-            raise OperationContractError("INVALID_REFERENCE_TARGET", "Chosen reference target is not a child of the controlling reference.", details={
-                "reference": metadata.name, "target_id": target.object, "parent_reference": name,
-                "required_parent_id": expected, "actual_parent_id": actual_parent})
-        parent = _resolve_identity({"kind": "id", "value": expected}, role="reference_parent", read=read,
-            identity_cache=_restriction_context["identities"])
-        _require_reference_target_allowed(info, parent, source_id=source_id, read=read, platform=platform,
-            conditions=conditions, desired_references=desired_references, property_info_cache=property_info_cache,
-            _restriction_path=path, _restriction_context=_restriction_context, wwise_version=wwise_version)
-        condition = {"source_id": source_id, "target_id": target.object, "reference": metadata.name,
-            "parent_reference": name, "before_parent_id": before, "parent_id": expected,
-            "controller_metadata": info.as_dict(), "controller_native_metadata": dict(info.raw), "platform": platform}
-        if condition not in conditions:
-            conditions.append(condition)
-    _restriction_context["validated"].add(validation_key)
-
-
-def _read_shared_reference_target(target_id, *, read, platform, version, require_match=True):
-    """Prove SDK ShareSet relations without interpreting an omitted owner field.
-
-    The pinned 2022 SDK documents select-this/owner object projection. Its
-    owner=null comparison returned no match for an independently created Game
-    Parameter, so use the relationship projection in that version only. Keeping
-    this in the projection proves the exact source still exists in that read.
-    """
-    from .builders.query import WaqlQueryBuilder, STRUCTURED_QUERY_CONTRACT
-    options = {"return": ["id", "parent"]}
-    if platform is not None:
-        options["platform"] = platform
-    rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [target_id]}}, options))
-    if len(rows) != 1 or not _same_identity(rows[0].get("id"), target_id):
-        raise OperationContractError("INVALID_READBACK", "Shared-only target must resolve exactly the chosen GUID.")
-    parent = rows[0].get("parent")
-    if "parent" not in rows[0] or isinstance(parent, Mapping) and "id" not in parent:
-        raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Shared-only target needs a fresh canonical parent relationship.")
-    if parent is None:
-        parent_id = None
-    else:
-        parent_id = _reference_identity(parent)
-        if not isinstance(parent, Mapping) or not isinstance(parent_id, str) or _PLUGIN_GUID.fullmatch(parent_id) is None:
-            raise OperationContractError("INVALID_READBACK", "Shared-only target parent must expose a canonical GUID.")
-        if _reference_value_is_null(parent_id):
-            parent_id = None
-    if parent_id is None and require_match:
-        raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Shared-only target needs a non-null parent relationship.")
-    preview = WaqlQueryBuilder(version=version).build({
-        "contract": STRUCTURED_QUERY_CONTRACT,
-        "source": {"kind": "object", "objects": [{"kind": "id", "value": target_id}]},
-        "transforms": ([
-            {"kind": "select", "expressions": [["this"], ["owner"]]},
-            {"kind": "take", "value": 3}] if version == "2022.1" else [
-            {"kind": "where", "predicate": {"kind": "compare", "path": ["owner"], "operator": "=", "value": None}},
-            {"kind": "take", "value": 1}]),
-        "return": ["id"],
-    })
-    query_options = dict(preview.envelope.options)
-    if platform is not None:
-        query_options["platform"] = platform
-    query = {"version": version, "args": dict(preview.envelope.args), "options": query_options}
-    result = read(OBJECT_GET_URI, query["args"], query_options)
-    if version == "2022.1":
-        if not isinstance(result, Mapping) or set(result) != {"return"}:
-            raise OperationContractError("INVALID_READBACK", "Owner projection needs a complete native object.get envelope.")
-        rows = _rows(result)
-        ids = [row.get("id") for row in rows]
-        if (not 1 <= len(ids) <= 2
-                or any(not _valid_object_id(value) or _reference_value_is_null(value) for value in ids)
-                or len({_identity_key(value) for value in ids}) != len(ids)
-                or sum(_same_identity(value, target_id) for value in ids) != 1):
-            raise OperationContractError("INVALID_READBACK", "Owner projection must contain the exact source once and at most one distinct owner.")
-        owner_absent = len(ids) == 1
-        if not owner_absent and require_match:
-            raise OperationContractError("INVALID_REFERENCE_TARGET", "The selected target has a native projected owner and is not a ShareSet.")
-        return {"parent_id": parent_id, "owner_absent": owner_absent, "native_query": query,
-            "native_result": dict(result)}
-    matches = _rows(result)
-    if not matches and require_match:
-        raise OperationContractError("INVALID_REFERENCE_TARGET", "The selected target does not satisfy the native owner-null ShareSet predicate.")
-    if matches and (len(matches) != 1 or not _same_identity(matches[0].get("id"), target_id)):
-        raise OperationContractError("INVALID_READBACK", "Owner-null predicate must return exactly the selected target GUID.")
-    return {"parent_id": parent_id, "owner_absent": bool(matches), "native_query": query}
-
-
-def _read_reference_target_classifiers(target_id, fields, *, read, platform):
-    options = {"return": ["id", *fields]}
-    if platform is not None:
-        options["platform"] = platform
-    rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [target_id]}}, options))
-    if len(rows) != 1 or not _same_identity(rows[0].get("id"), target_id):
-        raise OperationContractError("INVALID_READBACK", "Native target classifier must resolve exactly the selected GUID.")
-    facts = {}
-    for field in fields:
-        if field not in rows[0]:
-            raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY", "Native target classifier is unavailable for this exact object.",
-                details={"target_id": target_id, "classifier": field})
-        value = rows[0][field]
-        if not (isinstance(value, str) and value if field in {"category", "type"} else isinstance(value, bool)):
-            raise OperationContractError("INVALID_READBACK", "Native target classifier has an invalid value.",
-                details={"target_id": target_id, "classifier": field})
-        facts[field] = value
-    return facts
-
-
-def _reference_target_condition_assertions(pre_state, *, read, after_write):
-    conditions = pre_state.get("reference_target_conditions", []) if isinstance(pre_state, Mapping) else []
-    assertions = []
-    for condition in conditions:
-        if condition.get("kind") == "master_sink_target":
-            from .reference_applicability import master_sink_target
-            info = _read_property_info(read, object_id=condition["source_id"], name=condition["reference"])
-            try:
-                actual = master_sink_target(version=condition["version"], source_id=condition["source_id"],
-                    target_id=condition["target_id"], info=info, read=read)
-                valid = _native_snapshot_equal(actual, condition)
-            except (ValueError, KeyError, TypeError, OSError) as exc:
-                actual, valid = {"error": str(exc)}, False
-            assertions.append({"name": "Audio Device retains its source-bound Master Sink target class",
-                "passed": valid, "evidence": {"expected": condition, "actual": actual}})
-            continue
-        if condition.get("kind") == "prospective_playlist_slot_direct_child":
-            from .playlist_reference_conditions import prospective_assertion
-            assertions.append(prospective_assertion(condition, read=read, after_write=after_write))
-            continue
-        if condition.get("kind") == "playlist_slot_direct_child":
-            from .playlist_reference_conditions import assertion
-            assertions.append(assertion(condition, read=read, after_write=after_write))
-            continue
-        source_metadata = condition.get("source_class_metadata")
-        if source_metadata is not None:
-            expected_class = source_metadata["class"]
-            types = [row for row in _read_object_type_catalog(read) if row.class_id == expected_class["classId"]]
-            info = _read_property_info(read, class_id=expected_class["classId"], name=source_metadata["field"])
-            valid = (source_metadata["version"] == condition.get("version")
-                and expected_class["name"] == "RTPC" and source_metadata["field"] == "ControlInput"
-                and len(types) == 1 and types[0].as_dict(include_raw=True) == expected_class
-                and _native_snapshot_equal(info.as_dict(), source_metadata["normalized"])
-                and _native_snapshot_equal(dict(info.raw), source_metadata["native"]))
-            assertions.append({"name": "prospective RTPC ControlInput class and full metadata remain bound",
-                "passed": valid, "evidence": {"expected": source_metadata,
-                    "actual_class": [row.as_dict(include_raw=True) for row in types],
-                    "actual_metadata": info.as_dict(), "actual_native_metadata": dict(info.raw)}})
-        if condition.get("kind") == "prospective_reference_metadata":
-            continue
-        if condition.get("kind") == "planned_reference_parent":
-            valid = all(_native_snapshot_equal(_read_property_info(read, class_id=condition["class_id"], name=name).as_dict(), expected["normalized"])
-                for name, expected in condition["metadata"].items())
-            assertions.append({"name": "planned reference parent metadata remains bound", "passed": valid,
-                "evidence": {"actual_parent_verification": "deferred_to_independent_graph_GUIDs"}})
-            continue
-        if condition.get("kind") == "prospective_reference_parent":
-            target = condition["target_id"]
-            options = {"return": ["id", "parent"]}
-            rows = _rows(read(OBJECT_GET_URI, {"from": {"id": [target]}}, options))
-            valid = (len(rows) == 1 and _same_identity(rows[0].get("id"), target)
-                     and _same_identity(_reference_identity(rows[0].get("parent")), condition["parent_id"]))
-            for name, expected in condition["metadata"].items():
-                info = _read_property_info(read, class_id=condition["class_id"], name=name)
-                valid = (valid and _native_snapshot_equal(info.as_dict(), expected["normalized"])
-                         and _native_snapshot_equal(dict(info.raw), expected["native"]))
-            assertions.append({"name": f"new reference {condition['reference']} retains its declared {condition['parent_reference']} parent",
-                "passed": valid, "evidence": {"target_id": target, "required_parent_id": condition["parent_id"], "rows": rows}})
-            continue
-        if condition.get("kind") == "shared_target":
-            facts = _read_shared_reference_target(condition["target_id"], read=read,
-                platform=condition.get("platform"), version=condition["version"], require_match=False)
-            assertions.append({"name": f"reference {condition['reference']} retains native ShareSet classification",
-                "passed": _native_snapshot_equal(facts, condition["classification"]),
-                "evidence": {"target_id": condition["target_id"], "expected": condition["classification"], "actual": facts}})
-            continue
-        if condition.get("kind") == "target_classifier":
-            facts = _read_reference_target_classifiers(condition["target_id"], condition["classifiers"],
-                read=read, platform=condition.get("platform"))
-            assertions.append({"name": f"reference {condition['reference']} retains native target classification",
-                "passed": _native_snapshot_equal(facts, condition["classifiers"]),
-                "evidence": {"target_id": condition["target_id"], "expected": condition["classifiers"], "actual": facts}})
-            continue
-        source, target, name = condition["source_id"], condition["target_id"], condition["parent_reference"]
-        options = {"return": ["id", "parent", name]}
-        if condition.get("platform") is not None:
-            options["platform"] = condition["platform"]
-        identities = [source] if _same_identity(source, target) else [source, target]
-        rows = _rows(read(OBJECT_GET_URI, {"from": {"id": identities}}, options))
-        owners = [row for row in rows if _same_identity(row.get("id"), source)]
-        targets = [row for row in rows if _same_identity(row.get("id"), target)]
-        expected = condition["parent_id"] if after_write else condition["before_parent_id"]
-        actual = None
-        valid = len(rows) == len(identities) and len(owners) == len(targets) == 1 and _has_field(owners[0], name)
-        if valid:
-            value = _field_value(owners[0], name)
-            actual = None if _reference_value_is_null(value) else _reference_identity(value)
-            valid = ((actual is None and expected is None) or _same_identity(actual, expected)) and _same_identity(
-                _reference_identity(targets[0].get("parent")), condition["parent_id"])
-        info = _read_property_info(read, object_id=source, name=name)
-        valid = valid and _native_snapshot_equal(info.as_dict(), condition["controller_metadata"]) and _native_snapshot_equal(
-            dict(info.raw), condition["controller_native_metadata"])
-        assertions.append({"name": f"reference {condition['reference']} retains exact {name} parent scope", "passed": valid,
-            "evidence": {"expected_source_reference": expected, "actual_source_reference": actual,
-                "required_parent_id": condition["parent_id"], "rows": rows}})
-    return assertions
-
-
-def _require_reference_clear_allowed(
-    metadata: PropertyInfoMetadataRecord,
-) -> None:
-    """Reject an explicit clear when live metadata proves the reference non-null."""
-
-    restrictions = metadata.restriction.get("restrictions")
-    if restrictions is None:
-        return
-    if not isinstance(restrictions, list):
-        raise OperationContractError(
-            "INVALID_METADATA",
-            "Reference restriction metadata must be an array when present.",
-            details={
-                "reference": metadata.name,
-                "restriction": dict(metadata.restriction),
-            },
-        )
-    if "notNull" in restrictions:
-        raise OperationContractError("REFERENCE_NOT_CLEARABLE",
-            "Live getPropertyInfo metadata marks this reference as non-null.",
-            details={"reference": metadata.name, "restriction": dict(metadata.restriction)})
-    for item in restrictions:
-        if isinstance(item, str):
-            if item == "notNull":
-                raise OperationContractError(
-                    "REFERENCE_NOT_CLEARABLE",
-                    "Live getPropertyInfo metadata marks this reference as non-null.",
-                    details={
-                        "reference": metadata.name,
-                        "restriction": dict(metadata.restriction),
-                    },
-                )
-            if item == "playable":
-                # A target classifier is unnecessary when no target remains.
-                continue
-            if item == "mustChildOf":
-                raise OperationContractError("CONSTRAINED_REFERENCE_BOUNDARY",
-                    "The native mustChildOf flag has no proven clear-operation semantics.",
-                    details={"reference": metadata.name, "restriction": dict(metadata.restriction)})
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "Reference restriction metadata contains an unknown string flag.",
-                details={
-                    "reference": metadata.name,
-                    "restriction": dict(metadata.restriction),
-                    "flag": item,
-                },
-            )
-        if not isinstance(item, Mapping):
-            raise OperationContractError(
-                "INVALID_METADATA",
-                "Reference restriction entries must be objects or supported string flags.",
-                details={
-                    "reference": metadata.name,
-                    "restriction": dict(metadata.restriction),
-                },
-            )
-
-
 def _valid_transport_id(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= 0xFFFFFFFF
 
@@ -28276,117 +25810,6 @@ def _execution_result_id(result: Mapping[str, Any]) -> Any:
             continue
         break
     return None
-
-
-def _non_empty_string(value: Any, *, field: str) -> str:
-    if not isinstance(value, str) or not value.strip():
-        raise OperationContractError("INVALID_ARGUMENT", f"{field} must be a non-empty string.")
-    return value
-
-
-def _stored_reference_clear_observation(field_name: str) -> dict[str, str]:
-    return {"contract": "waapi-skill.stored-reference-clear/v1", "value_source": "local_stored",
-        "field": field_name, "outcome": "stored reference cleared; an inherited reference may still apply"}
-
-
-def _require_stored_reference_clear_observation(prepared: Mapping[str, Any]) -> str | None:
-    plan = prepared.get("verification_plan", {})
-    if not isinstance(plan, Mapping):
-        return None
-    if prepared.get("operation") != "object.setReference" or plan.get("expected_clear") is not True:
-        return None
-    field_name = plan.get("field")
-    state = prepared.get("pre_state", {})
-    before = state.get("field_before", {}) if isinstance(state, Mapping) else {}
-    row = before.get("row", {}) if isinstance(before, Mapping) else {}
-    if (not isinstance(field_name, str) or _REFERENCE_ACTIVATION_FIELD_NAME.fullmatch(field_name) is None
-            or plan.get("reference_observation") != _stored_reference_clear_observation(field_name)
-            or not isinstance(before, Mapping) or not isinstance(row, Mapping)
-            or before.get("reference_observation") != plan["reference_observation"]
-            or before.get("field") != field_name or "value" not in before or "resolved_value" not in before
-            or f"@{field_name}" not in row or field_name not in row
-            or not _reference_value_is_observed(before.get("value"))
-            or not _reference_value_is_observed(before["resolved_value"])
-            or not _native_snapshot_equal(before.get("value"), row[f"@{field_name}"])
-            or not _native_snapshot_equal(before["resolved_value"], row[field_name])):
-        raise OperationContractError("REFERENCE_CLEAR_REPREVIEW_REQUIRED",
-            "A clear requires a fresh Preview with its directly stored reference bound; legacy resolved values cannot be reinterpreted as stored values.",
-            details={"automatic_retry": False, "stored_reference_observation_required": True})
-    return field_name
-
-
-def _has_field(row: Mapping[str, Any], field_name: str) -> bool:
-    return any(key in row for key in (field_name, f"@{field_name}", f"@@{field_name}"))
-
-
-def _reference_value_is_observed(value: Any) -> bool:
-    if value is None:
-        return True
-    if isinstance(value, Mapping):
-        if "id" not in value:
-            return False
-        if any(key in value and not isinstance(value[key], str) for key in ("id", "name", "type", "path")):
-            return False
-        # Pinned objectReturn reference objects permit additional properties.
-        # Keep their JSON values intact inside the already bounded native read.
-        try:
-            canonical_json_bytes(dict(value))
-        except (TypeError, ValueError, OverflowError, RecursionError):
-            return False
-        value = value["id"]
-    return isinstance(value, str) and _PLUGIN_GUID.fullmatch(value) is not None
-
-
-def _reference_value_is_null(value: Any) -> bool:
-    if value is None:
-        return True
-    if not _reference_value_is_observed(value):
-        return False
-    identity = value["id"] if isinstance(value, Mapping) else value
-    return (
-        isinstance(identity, str)
-        and identity.casefold()
-        == "{00000000-0000-0000-0000-000000000000}"
-    )
-
-
-def _reference_requirement_matches(row: Mapping[str, Any], name: str, expected: Any) -> bool:
-    if not _has_field(row, name):
-        return False
-    value = _field_value(row, name)
-    if expected is None:
-        return _reference_value_is_null(value)
-    if isinstance(expected, list):
-        return isinstance(value, list) and len(value) == len(expected) and all(
-            isinstance(_reference_identity(actual), str) and _same_identity(_reference_identity(actual), identity)
-            for actual, identity in zip(value, expected)
-        )
-    actual = _reference_identity(value)
-    return isinstance(actual, str) and _PLUGIN_GUID.fullmatch(actual) is not None and _same_identity(actual, expected)
-
-
-def _native_snapshot_equal(actual: Any, expected: Any) -> bool:
-    """Keep native snapshot values exact while distinguishing Boolean scalars."""
-    if isinstance(actual, Mapping) and isinstance(expected, Mapping):
-        return actual.keys() == expected.keys() and all(
-            _native_snapshot_equal(actual[key], expected[key]) for key in actual
-        )
-    if isinstance(actual, list) and isinstance(expected, list):
-        return len(actual) == len(expected) and all(
-            _native_snapshot_equal(left, right) for left, right in zip(actual, expected)
-        )
-    return condition_values_equal(actual, expected)
-
-
-def _typed_value_equal(actual: Any, expected: Any, metadata_type: str) -> bool:
-    if metadata_type.lower() in {"bool", "boolean"} or isinstance(actual, bool) or isinstance(expected, bool):
-        return type(actual) is bool and type(expected) is bool and actual is expected
-    if metadata_type.lower() in {"real32", "real64", "float", "double"}:
-        if isinstance(actual, bool) or isinstance(expected, bool):
-            return False
-        if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
-            return math.isclose(float(actual), float(expected), rel_tol=1e-6, abs_tol=1e-5)
-    return actual == expected
 
 
 _UNAVAILABLE_VERSION_SCHEMA = object()

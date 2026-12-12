@@ -57,7 +57,7 @@ def direct_metadata_list_authority(evidence):
 
 def _observe_direct_metadata(version, target_id, target_type, source, *, read):
     from .operation_object_reads import _ordinary_object_type_matches
-    from .operation_registry import _read_object_list_rows_with_evidence
+    from .operation_object_reads import _read_object_list_rows_with_evidence
     from .builders.metadata import parse_get_types_result
     owner_rows = [row for row in load_catalog(version)["classes"] if row["class_id"] == source["scope"]["class_id"]]
     if (len(owner_rows) != 1 or not _ordinary_object_type_matches(target_type, {"canonical_type": owner_rows[0]["name"]})
@@ -118,7 +118,7 @@ def observe_metadata_placement(version, target_id, target_type, *, read):
     if inner is None or constructor is None:
         raise ValueError("Custom Metadata lost its matching slot/constructor authority")
     spec["constructor_inputs"] = constructor
-    from .operation_registry import _read_property_info, _require_object_reference_metadata
+    from .operation_field_metadata import _read_property_info, _require_object_reference_metadata
     from .metadata_restrictions import reference_allowed_types
     reference = _read_property_info(read, class_id=5570560, name="Metadata")
     _require_object_reference_metadata(reference)

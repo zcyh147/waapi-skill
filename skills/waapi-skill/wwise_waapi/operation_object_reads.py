@@ -5,10 +5,18 @@ from __future__ import annotations
 import re
 from typing import Any, Mapping, Sequence
 
+from .builders.common import SemanticValidationError
 from .builders.identity import OBJECT_GET_URI
+from .builders.metadata import ObjectTypeMetadataRecord, parse_get_types_result
 from .identity_limits import MULTI_IDENTITY_READ_MAX_IDS
 from .operation_contracts import OperationContractError, ReadCall
-from .operation_readbacks import identity_key as _identity_key, object_rows as _rows
+from . import operation_limits
+from .operation_object import normalize_object_list_name, ObjectOperationContractError
+from .operation_readbacks import (
+    identity_key as _identity_key,
+    object_rows as _rows,
+    same_identity as _same_identity,
+)
 
 
 _PLUGIN_GUID = re.compile(
@@ -252,3 +260,269 @@ def _dedupe_fields(fields: Sequence[Any]) -> list[str]:
 
 def _valid_object_id(value: Any) -> bool:
     return not isinstance(value, bool) and isinstance(value, (str, int)) and value != ""
+OBJECT_GET_TYPES_URI = "ak.wwise.core.object.getTypes"
+OBJECT_LIST_SNAPSHOT_FIELDS = (
+    "id",
+    "name",
+    "type",
+    "path",
+    "parent",
+    "owner",
+    "notes",
+)
+
+
+def _read_object_type_catalog(read: ReadCall) -> tuple[ObjectTypeMetadataRecord, ...]:
+    result = read(OBJECT_GET_TYPES_URI, {}, {})
+    try:
+        records = parse_get_types_result(result)
+    except SemanticValidationError as exc:
+        raise OperationContractError("INVALID_READBACK", str(exc), details=exc.as_dict()) from exc
+    if not records:
+        raise OperationContractError("INVALID_READBACK", "object.getTypes returned no object types.")
+    return records
+
+
+def _require_object_class_id(value: Any) -> None:
+    if type(value) is not int or not 0 <= value <= 0xFFFFFFFF:
+        raise OperationContractError("INVALID_READBACK", "Object class identity must be a live unsigned 32-bit integer.")
+
+
+def _object_class_matches(actual: Any, expected: Any) -> bool:
+    return (type(actual) is int and type(expected) is int
+        and 0 <= expected <= 0xFFFFFFFF and actual == expected)
+
+
+def _object_type_matches(actual: Any, spec: Mapping[str, Any], *, actual_class_id: Any = None) -> bool:
+    class_proof = spec.get("documented_list_element_class", spec.get("documented_list_owner_class", spec.get("planned_reference_target_class", spec.get("structural_class_id"))))
+    expected_class = class_proof if class_proof is not None else spec.get("class_id")
+    if not (_object_class_matches(actual_class_id, expected_class)
+            and isinstance(actual, str) and bool(actual)):
+        return False
+    inner = spec.get("inner_identity")
+    if inner is not None:
+        return (inner.get("kind") == "source-certified-owned-inner/v1"
+            and _object_class_matches(actual_class_id, inner.get("element_class_id"))
+            and actual == inner.get("native_type"))
+    if class_proof is not None:
+        return True
+    return _ordinary_object_type_matches(actual, spec)
+
+
+def _read_object_list_rows_with_evidence(
+    object_id: Any,
+    list_name: str,
+    *,
+    fields: Sequence[str],
+    read: ReadCall,
+    platform: str | None = None,
+    context: str,
+    allow_missing_empty: bool = False,
+    version: str | None = None,
+    documented_list: Mapping[str, Any] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Resolve one object list without using an invalid transform selector.
+
+    Legacy ``object.get.transform.select`` supports hierarchy relationships,
+    not dynamic object-list accessors.  Read the owner's ``@List`` accessor,
+    validate its complete bounded GUID set, then resolve those GUIDs in one
+    ordinary multi-ID read.
+    """
+
+    try:
+        canonical_name = normalize_object_list_name(
+            list_name,
+            request_path="object_list.name",
+        )
+    except ObjectOperationContractError as exc:
+        raise OperationContractError(
+            exc.error_code,
+            str(exc),
+            details=exc.details,
+        ) from exc
+
+    list_field = f"@{canonical_name}"
+    owner_args = {"from": {"id": [object_id]}}
+    owner_options = _import_object_get_options(
+        ("id", list_field),
+        platform=platform,
+    )
+    owner_result = read(OBJECT_GET_URI, owner_args, owner_options)
+    if not isinstance(owner_result, Mapping):
+        raise OperationContractError(
+            "INVALID_READBACK",
+            f"{context} owner readback must be a JSON object.",
+        )
+    owner_rows = _rows(owner_result)
+    if (
+        len(owner_rows) != 1
+        or not _same_identity(owner_rows[0].get("id"), object_id)
+    ):
+        raise OperationContractError(
+            "INVALID_READBACK",
+            f"{context} owner must resolve exactly once by canonical ID.",
+            details={"object_id": object_id, "rows": owner_rows},
+        )
+    owner_row = owner_rows[0]
+    compatibility_normalization: dict[str, Any] | None = None
+    if list_field not in owner_row:
+        if canonical_name == "Metadata" and documented_list is not None:
+            from .documented_list_fields import prove_source_owned_empty_list
+            try:
+                compatibility_normalization = prove_source_owned_empty_list(documented_list, owner_row, read=read, platform=platform)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise OperationContractError("INVALID_READBACK", str(exc)) from exc
+            raw_references = []
+        elif (version in {"2021.1", "2022.1", "2023.1", "2024.1", "2025.1"} and canonical_name in {"RTPC", "Effects"}
+                or version in {"2023.1", "2024.1", "2025.1"} and canonical_name == "Markers"
+                or version == "2025.1" and canonical_name == "Playlist"):
+            from .documented_list_fields import resolve_live_list_evidence, prove_source_owned_empty_list
+            try:
+                source = resolve_live_list_evidence(version, object_id, canonical_name, read=read)
+                compatibility_normalization = prove_source_owned_empty_list(source, owner_row, read=read, platform=platform)
+            except (ValueError, KeyError, TypeError) as exc:
+                raise OperationContractError("INVALID_READBACK", str(exc)) from exc
+            raw_references = []
+        elif allow_missing_empty and set(owner_row) == {"id"}:
+            emptiness_readback = _prove_omitted_object_list_empty(
+                object_id, canonical_name, read=read, platform=platform,
+            )
+            raw_references: Any = []
+            compatibility_normalization = {
+                "kind": "missing-empty-object-list",
+                "field": list_field,
+                "observed_row_keys": ["id"],
+                "normalized_value": [],
+                "emptiness_readback": emptiness_readback,
+            }
+        else:
+            raise OperationContractError(
+                "INVALID_READBACK",
+                f"{context} owner readback must contain a {list_field} array.",
+                details={"object_id": object_id, "row": owner_row},
+            )
+    else:
+        raw_references = owner_row[list_field]
+    if not isinstance(raw_references, list):
+        raise OperationContractError(
+            "INVALID_READBACK",
+            f"{context} owner readback must contain a {list_field} array.",
+            details={"object_id": object_id, "row": owner_row},
+        )
+    if len(raw_references) > operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES:
+        raise OperationContractError(
+            "LIST_SNAPSHOT_LIMIT_EXCEEDED",
+            f"{context} exceeds the complete object-list snapshot limit.",
+            details={
+                "list": canonical_name,
+                "count": len(raw_references),
+                "limit": operation_limits.OBJECT_LIST_MAX_SUBTREE_NODES,
+            },
+        )
+
+    reference_ids: list[str] = []
+    reference_keys: set[str] = set()
+    for index, reference in enumerate(raw_references):
+        reference_id = (
+            reference.get("id") if isinstance(reference, Mapping) else None
+        )
+        if (
+            not isinstance(reference_id, str)
+            or not _PLUGIN_GUID.fullmatch(reference_id)
+        ):
+            raise OperationContractError(
+                "INVALID_READBACK",
+                f"Every {list_field} member must expose a canonical Wwise GUID.",
+                details={"index": index, "entry": reference},
+            )
+        key = _identity_key(reference_id)
+        if key in reference_keys:
+            raise OperationContractError(
+                "INVALID_READBACK",
+                f"{context} contains a duplicate member GUID.",
+                details={"list": canonical_name, "index": index, "id": reference_id},
+            )
+        reference_keys.add(key)
+        reference_ids.append(reference_id)
+
+    owner_readback: dict[str, Any] = {
+        "role": f"{context}-owner",
+        "uri": OBJECT_GET_URI,
+        "args": owner_args,
+        "options": owner_options,
+        "result": dict(owner_result),
+    }
+    if compatibility_normalization is not None:
+        owner_readback["compatibility_normalization"] = (
+            compatibility_normalization
+        )
+    readbacks = [owner_readback]
+    if not reference_ids:
+        return [], readbacks
+
+    detail_read = _bounded_multi_identity_read(
+        reference_ids,
+        fields=fields,
+        read=read,
+        context=f"{context} detail",
+        platform=platform,
+    )
+    readbacks.append(
+        {
+            "role": f"{context}-members",
+            "uri": OBJECT_GET_URI,
+            "args": detail_read["args"],
+            "options": detail_read["options"],
+            "result": detail_read["result"],
+        }
+    )
+    if not detail_read["exact"]:
+        raise OperationContractError(
+            "INVALID_READBACK",
+            f"{context} detail readback does not exactly match the owner's complete GUID list.",
+            details={
+                "list": canonical_name,
+                "owner_ids": reference_ids,
+                "missing_ids": detail_read["missing_ids"],
+                "duplicate_ids": detail_read["duplicate_ids"],
+                "extra_rows": detail_read["extra_rows"],
+                "malformed_rows": detail_read["malformed_rows"],
+            },
+        )
+    rows_by_key = detail_read["rows_by_key"]
+    rows = [
+        rows_by_key[_identity_key(reference_id)][0]
+        for reference_id in reference_ids
+    ]
+    if not all(
+        isinstance(row.get("id"), str)
+        and _PLUGIN_GUID.fullmatch(row["id"])
+        for row in rows
+    ):
+        raise OperationContractError(
+            "INVALID_READBACK",
+            f"Every {list_field} detail row must expose a canonical Wwise GUID.",
+            details={"rows": rows},
+        )
+    return rows, readbacks
+
+
+def _read_object_list(
+    object_id: Any,
+    list_name: str,
+    *,
+    fields: Sequence[str],
+    read: ReadCall,
+    platform: str | None = None,
+    version: str | None = None,
+) -> list[dict[str, Any]]:
+    rows, _readbacks = _read_object_list_rows_with_evidence(
+        object_id,
+        list_name,
+        fields=fields,
+        read=read,
+        platform=platform,
+        context="object-list snapshot",
+        version=version,
+    )
+    return rows

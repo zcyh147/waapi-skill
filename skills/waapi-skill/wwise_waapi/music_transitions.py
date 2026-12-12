@@ -58,7 +58,7 @@ def declaration_contract(version):
 
 
 def fail(code, message):
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     raise OperationContractError(code, message, details={'tracking_issue': 195})
 
 

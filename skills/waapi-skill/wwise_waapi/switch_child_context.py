@@ -103,7 +103,7 @@ def capture(version, owner_id, child_id, *, read, context_id=None):
 
 
 def validate(proof, *, read):
-    from .operation_registry import _native_snapshot_equal
+    from .operation_field_values import _native_snapshot_equal
     if not isinstance(proof, Mapping) or proof.get("contract") != CONTRACT:
         raise ValueError("Missing immutable Switch-child context proof; bind and Preview again")
     actual = capture(proof["version"], proof["owner_id"], proof["child_id"], read=read, context_id=proof["context_id"])
