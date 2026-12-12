@@ -310,6 +310,27 @@ never leave a final PASS.
 
 ### SoundBank file-operation fixtures
 
+In `tests/destructive/test_gateway_workflow_transaction_matrix.py`,
+`test_closed_gateway_workflows_across_selected_version` covers ordinary audio
+import, SoundBank inclusions and generation, and Switch assignments on all
+five versions. Only 2022.1–2025.1 prepare and convert external audio.
+For the separate Definition TSV diagnostic on those four versions, select
+`tests/destructive/test_gateway_workflow_transaction_matrix.py::test_soundbank_definition_file_diagnostic`.
+It saves its own empty bank and Event and requires exact inclusion readback.
+
+[Table import acceptance](semantic/TEST_ACCEPTANCE.md) stays in Program,
+including the observed Console 2025.1.7 build 9143 duplicate-Source guard.
+Select native table combinations only as explicit diagnostics. The generic
+`test_soundbank_audio_sandbox.py` retains the historical 2022.1 Task 8 cases
+and Task 6 XML probe for reproducing native observations and blockers.
+The versioned audio and inclusion tests exercise separate native routes.
+Neither path gives the Gateway Definition diagnostic credit.
+
+On 2023.1–2025.1, the separate `test_host_ui_debug_business_generates_exact_tone_wav`
+checks invocation and creation at the requested path. Select the stationary,
+waveform-envelope and anonymous-count characterization nodes only for their
+scoped signal observations. Their original blocked findings remain unchanged.
+
 Keep the file-authority sequence explicit in real SoundBank workflows. The
 operation I/O root must own both the active sandbox project and every exact
 input/output artifact, and the sandbox project must be saved and non-dirty

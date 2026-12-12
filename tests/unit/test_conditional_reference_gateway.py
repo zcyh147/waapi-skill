@@ -981,10 +981,18 @@ def test_final_preview_snapshot_preserves_a_satisfied_condition_and_never_reuses
     assert task.objects[FIRST]["LfoWaveform"] == 2
 
 
-@pytest.mark.parametrize("drift", ["none", "owner-before", "value-before", "value-after", "metadata-before"])
-@pytest.mark.parametrize("operation", ["object.setProperty", "object.set"])
-@pytest.mark.parametrize("enabled", [True, False])
-@pytest.mark.parametrize("platform", [None, PlatformConditionTask.platform])
+@pytest.mark.parametrize(
+    "platform,enabled,operation,drift",
+    [
+        (platform, enabled, operation, drift)
+        for platform in (None, PlatformConditionTask.platform)
+        for enabled in (True, False)
+        for operation in ("object.setProperty", "object.set")
+        for drift in ("none", "owner-before", "value-before", "value-after", "metadata-before")
+        # A disabled property on an explicit platform is rejected before drift can be introduced.
+        if platform is None or enabled or drift == "none"
+    ],
+)
 def test_association_parent_condition_uses_exact_owner_and_guards_it(tmp_path, drift, operation, enabled, platform):
     task = (PlatformConditionTask if platform is not None else ScalarPropertyTask)(tmp_path, "2025.1", operation=operation)
     task.enabled = enabled

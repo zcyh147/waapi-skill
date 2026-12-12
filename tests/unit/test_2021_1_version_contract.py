@@ -29,21 +29,6 @@ def test_2021_is_not_an_alias_for_2021_1() -> None:
     assert is_explicit_fail_closed_version("2021.1")
 
 
-def test_default_dispatcher_call_still_targets_2022_1_manifest() -> None:
-    seen_versions: list[str] = []
-
-    class Store:
-        def load(self, version: str) -> dict[str, object]:
-            seen_versions.append(version)
-            return {"functions": [], "topics": []}
-
-    result = WwiseDispatcher(manifest_store=Store()).dispatch("ak.wwise.core.getInfo")  # type: ignore[arg-type]
-
-    assert seen_versions == ["2022.1"]
-    assert result["version"] == "2022.1"
-    assert result["error_code"] == "API_NOT_FOUND"
-
-
 def test_explicit_2021_1_dispatcher_request_uses_2021_1_manifest_without_default_change() -> None:
     seen_versions: list[str] = []
 

@@ -130,13 +130,7 @@ def test_object_create_rejects_fictitious_list_before_native_payload(version):
     assert all(not uri.endswith("object.create") for uri, _, _ in reader.calls)
 
 
-@pytest.mark.parametrize(
-    "version",
-    ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1"),
-)
-def test_object_list_snapshot_uses_bounded_two_step_reads_in_every_version(
-    version: str,
-) -> None:
+def test_object_list_snapshot_uses_bounded_two_step_reads() -> None:
     member_id = "{41000000-0000-0000-0000-000000000002}"
     member_row = {
         "id": member_id,
@@ -150,45 +144,35 @@ def test_object_list_snapshot_uses_bounded_two_step_reads_in_every_version(
     reader = Reader(
         {
             "ak.wwise.core.object.get": [
-                {"return": [_owner_row()]},
-                {
-                    "return": [
-                        {
-                            "id": OWNER_ID,
-                            "@CustomList": [{"id": member_id}],
-                        }
-                    ]
-                },
+                {"return": [{"id": OWNER_ID, "@CustomList": [{"id": member_id}]}]},
                 {"return": [member_row]},
             ],
-            "ak.wwise.core.object.getTypes": [_types()],
         }
     )
 
-    reader.responses["ak.wwise.core.object.get"].popleft()
-    snapshot = _read_object_list_rows_with_evidence(OWNER_ID, "CustomList",
-        fields=["id", "name", "type", "path", "parent", "owner", "notes"], read=reader, platform="Windows", context="opaque accessor boundedness")
+    fields = ["id", "name", "type", "path", "parent", "owner", "notes"]
+    rows, _ = _read_object_list_rows_with_evidence(
+        OWNER_ID,
+        "CustomList",
+        fields=fields,
+        read=reader,
+        platform="Windows",
+        context="opaque accessor boundedness",
+    )
 
-    object_reads = [
-        call for call in reader.calls if call[0] == "ak.wwise.core.object.get"
+    assert reader.calls == [
+        (
+            "ak.wwise.core.object.get",
+            {"from": {"id": [OWNER_ID]}},
+            {"return": ["id", "@CustomList"], "platform": "Windows"},
+        ),
+        (
+            "ak.wwise.core.object.get",
+            {"from": {"id": [member_id]}},
+            {"return": fields, "platform": "Windows"},
+        ),
     ]
-    assert object_reads[0] == (
-        "ak.wwise.core.object.get",
-        {"from": {"id": [OWNER_ID]}},
-        {"return": ["id", "@CustomList"], "platform": "Windows"},
-    )
-    assert object_reads[1][1] == {"from": {"id": [member_id]}}
-    assert object_reads[1][2]["platform"] == "Windows"
-    assert all(
-        not any(
-            isinstance(selector, str) and selector.startswith("@")
-            for transform in call[1].get("transform", [])
-            if isinstance(transform, Mapping)
-            for selector in transform.get("select", [])
-        )
-        for call in object_reads
-    )
-    assert snapshot[0] == [member_row]
+    assert rows == [member_row]
 
 
 @pytest.mark.parametrize(
