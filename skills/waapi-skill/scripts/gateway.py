@@ -24,6 +24,22 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_debug_reads import (  # noqa: E402
+    dispatch_debug_validate_call,
+    dispatch_debug_wal_tree,
+    preflight_debug_read_input,
+)
+from wwise_waapi.gateway_object_lists import dispatch_buses, dispatch_selected  # noqa: E402
+from wwise_waapi.gateway_profiler_reads import (  # noqa: E402
+    PROFILER_PIPELINE_IDENTITY_RETURN_FIELDS,
+    dispatch_profiler_game_objects,
+    dispatch_profiler_voice_contributions,
+    preflight_stable_read_input,
+)
+from wwise_waapi.gateway_wal_peak_pages import (  # noqa: E402
+    _wal_peak_next_command,
+    _wal_peak_observation_store,
+)
 from wwise_waapi.gateway_transaction_evidence import (  # noqa: E402
     execution_success_persistence_failure_payload,
     transaction_agent_result,
@@ -70,7 +86,6 @@ from wwise_waapi.gateway_draft_selector import (  # noqa: E402
     preflight_business_object_binding_input,
 )
 from wwise_waapi.gateway_json_input import (  # noqa: E402
-    MAX_GATEWAY_JSON_INPUT_BYTES,
     parse_json_object,
 )
 from wwise_waapi.gateway_project_guard import (  # noqa: E402
@@ -177,7 +192,6 @@ from wwise_waapi.gateway_identity import (  # noqa: E402
     normalize_exact_object_absence,
 )
 from wwise_waapi.gateway_reads import (  # noqa: E402
-    _opening_project_timeout_allows_read,
     _retained_read_get_info,
     _retained_read_has_session,
     _retained_read_host_scope,
@@ -232,7 +246,6 @@ from wwise_waapi.gateway_contracts import (  # noqa: E402
     GATEWAY_RESULT_CONTRACT,
     GET_INFO_URI,
     GET_PROJECT_INFO_URI,
-    GET_SELECTED_URI,
     MAX_GATEWAY_RESULT_JSON_BYTES,
     MAX_METADATA_DISCOVERY_GATEWAY_RESULT_BYTES,
     OBJECT_GET_URI,
@@ -288,9 +301,7 @@ from wwise_waapi.builders.common import (  # noqa: E402  # pyright: ignore[repor
 )
 from wwise_waapi.manifest import command_manifest_resources  # noqa: E402
 from wwise_waapi.builders.debug_lua import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    DebugLuaContractError,
     MAX_WAL_TREE_NODES,
-    normalize_wal_tree_result,
 )
 from wwise_waapi.builders.metadata import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     parse_get_types_result,
@@ -315,7 +326,6 @@ from wwise_waapi.platform_commands import (  # noqa: E402  # pyright: ignore[rep
 )
 from wwise_waapi.builders.query import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     MAX_QUERY_TAKE,
-    build_object_get_query,
 )
 from wwise_waapi.object_query_outputs import (  # noqa: E402
     QUERY_BUSINESS_OUTPUTS,
@@ -331,23 +341,15 @@ from wwise_waapi.object_query_schema import (  # noqa: E402
     QUERY_BUSINESS_RELATIONSHIPS,
     QUERY_BUSINESS_VIEWS,
     QUERY_SCHEMA_SECTIONS,
-    SELECTED_REQUIRED_RETURN_FIELDS,
     query_business_schema_payload,
 )
 from wwise_waapi.builders.stable_reads import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    MAX_BUS_PIPELINE_IDS,
     STABLE_READ_RESULT_LIMIT_BYTES,
-    build_profiler_game_objects_request,
-    build_profiler_voice_contributions_request,
     build_project_default_work_units_request,
-    normalize_profiler_game_objects_result,
-    normalize_profiler_time,
-    normalize_profiler_voice_contributions_result,
     normalize_project_default_work_units_result,
 )
 from wwise_waapi.typed_requests import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     MAX_TYPED_ARRAY_ITEMS,
-    TYPED_REQUEST_COMPLEX_TRACER_URI,
     TypedRequestError,
     TypedRequestFact,
     dynamic_array_item_choices,
@@ -505,7 +507,6 @@ from wwise_waapi.runtime_inspection_business import (  # noqa: E402  # pyright: 
     materialize_runtime_inspection_business_request,
     normalize_runtime_inspection_result,
     rtpc_validated_name_compatibility,
-    profiler_pipeline_id_from_handle,
 )
 from wwise_waapi.runtime_transport_handles import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     RuntimeTransportHandleError,
@@ -681,14 +682,6 @@ MAX_MEDIA_POOL_RETURN_FIELDS = 32
 MAX_MEDIA_POOL_SEARCH_TEXT_CHARS = 1024
 MAX_MEDIA_POOL_FILTER_TOKEN_CHARS = 256
 MAX_MEDIA_POOL_FILTER_VALUE_CHARS = 4096
-PROFILER_PIPELINE_IDENTITY_RETURN_FIELDS = (
-    "pipelineID",
-    "gameObjectID",
-    "objectGUID",
-    "objectName",
-    "gameObjectName",
-)
-MAX_PROFILER_PIPELINE_IDENTITY_ROWS = 4096
 MEDIA_POOL_FLOAT_FILTER_FIELDS_BY_VERSION: Mapping[str, frozenset[str]] = {
     "2025.1": frozenset({"WAV/Duration"}),
 }
@@ -3721,192 +3714,6 @@ def preflight_typed_zero_input(
     )
 
 
-def preflight_stable_read_input(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> None:
-    """Compile profiler capture and object intent before opening WAAPI."""
-
-    (version,) = resolve_catalog_versions(args, env=env)
-    capture = getattr(args, "capture", None)
-    capture_ms = getattr(args, "capture_ms", None)
-    args.time = (
-        "capture"
-        if capture == "latest"
-        else "user"
-        if capture == "user-cursor"
-        else capture_ms
-    )
-    if args.command == "profiler-game-objects":
-        build_profiler_game_objects_request(
-            version=version,
-            time=args.time,
-        )
-        return
-    from wwise_waapi.runtime_inspection_observations import RuntimeInspectionObservationStore, resolve_pipeline, validate_pipeline_handle
-    args.profiler_pipeline_bindings = {}
-    def resolve_handle(value, kind):
-        try:
-            validate_pipeline_handle(value)
-            binding = resolve_pipeline(RuntimeInspectionObservationStore(resolve_transaction_state_directory(args, env=env)),
-                value, kind=kind, configuration=selected_connection_binding(env))
-            args.profiler_pipeline_bindings[value] = binding
-            return profiler_pipeline_id_from_handle(value, kind=kind, binding=binding)
-        except ValueError as exc:
-            raise GatewayInputError(str(exc)) from exc
-    if args.voice_instance_handle is not None:
-        try:
-            args.voice_pipeline_id = resolve_handle(args.voice_instance_handle, "voice")
-        except RuntimeInspectionBusinessError as exc:
-            raise GatewayInputError(str(exc)) from exc
-        if args.game_object_id is not None:
-            raise GatewayInputError(
-                "--game-object-id is only used with --voice-object-id; a voice "
-                "instance handle is already exact"
-            )
-    elif not _canonical_guid(args.voice_object_id):
-        raise GatewayInputError(
-            "profiler-voice-contributions --voice-object-id must be a canonical GUID"
-        )
-    bus_object_ids = tuple(args.bus_object_id)
-    bus_instance_handles = tuple(args.bus_instance_handle)
-    if args.bus_path is not None and (bus_object_ids or bus_instance_handles):
-        raise GatewayInputError("--bus-path conflicts with explicit Bus object identities or instance handles")
-    if bus_object_ids and bus_instance_handles:
-        raise GatewayInputError(
-            "profiler-voice-contributions accepts either Bus object identities or "
-            "Gateway Bus instance handles, not both"
-        )
-    if max(len(bus_object_ids), len(bus_instance_handles)) > MAX_BUS_PIPELINE_IDS:
-        raise GatewayInputError(
-            "profiler-voice-contributions accepts at most "
-            f"{MAX_BUS_PIPELINE_IDS} ordered Bus identities"
-        )
-    if (
-        any(not _canonical_guid(value) for value in bus_object_ids)
-        or len({value.casefold() for value in bus_object_ids}) != len(bus_object_ids)
-    ):
-        raise GatewayInputError(
-            "profiler-voice-contributions --bus-object-id values must be unique "
-            "canonical GUIDs"
-        )
-    if bus_instance_handles:
-        try:
-            args.bus_pipeline_id = [
-                resolve_handle(value, "bus")
-                for value in bus_instance_handles
-            ]
-        except RuntimeInspectionBusinessError as exc:
-            raise GatewayInputError(str(exc)) from exc
-        if len(set(args.bus_pipeline_id)) != len(args.bus_pipeline_id):
-            raise GatewayInputError(
-                "profiler-voice-contributions Bus instance handles must be unique"
-            )
-    if args.game_object_id is not None:
-        minimum_game_object_id = -(1 << 63) if version in {"2024.1", "2025.1"} else 0
-        if re.fullmatch(r"-?[0-9]+", args.game_object_id) is None:
-            raise GatewayInputError(
-                "profiler-voice-contributions --game-object-id must be an integer "
-                f"in [{minimum_game_object_id}, {(1 << 64) - 1}] for Wwise {version}"
-            )
-        game_object_id = int(args.game_object_id)
-        if not minimum_game_object_id <= game_object_id <= (1 << 64) - 1:
-            raise GatewayInputError(
-                "profiler-voice-contributions --game-object-id must be an integer "
-                f"in [{minimum_game_object_id}, {(1 << 64) - 1}] for Wwise {version}"
-            )
-        args.game_object_id = game_object_id
-    # Validate the shared capture value now; pipeline IDs are derived from the
-    # bounded getVoices/getBusses reads after connection.
-    args.time = normalize_profiler_time(args.time)
-
-
-def preflight_debug_read_input(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> None:
-    """Reject fixed debug-read scalar boundaries before opening WAAPI."""
-
-    if args.command == "debug-wal-tree":
-        if (
-            isinstance(args.max_nodes, bool)
-            or not isinstance(args.max_nodes, int)
-            or not 1 <= args.max_nodes <= MAX_WAL_TREE_NODES
-        ):
-            raise GatewayInputError(
-                "debug-wal-tree --max-nodes must be between 1 and "
-                f"{MAX_WAL_TREE_NODES}"
-            )
-        if args.wal_page is not None:
-            from wwise_waapi.wal_read_continuation import parse_wal_page, WalContinuationError
-            try:
-                parse_wal_page(args.wal_page)
-            except WalContinuationError as exc:
-                raise GatewayInputError(str(exc)) from exc
-        return
-    if args.command != "debug-validate-call":
-        raise GatewayInputError(f"unsupported debug-read command: {args.command}")
-
-    (version,) = resolve_catalog_versions(args, env=env)
-    try:
-        target = CapabilityCatalog().describe(version, args.api)
-    except CapabilityNotFoundError as exc:
-        raise GatewayInputError(
-            f"debug-validate-call target is not reflected in Wwise {version}: {args.api}"
-        ) from exc
-    if target.item_type != "function":
-        raise GatewayInputError("debug-validate-call target must be a WAAPI function")
-
-    call_args: dict[str, Any] = {"id": target.uri}
-    if args.artifact_file is not None:
-        artifact = Path(args.artifact_file).expanduser()
-        if not artifact.is_absolute():
-            raise GatewayInputError(
-                "debug-validate-call --artifact-file must be an absolute path"
-            )
-        try:
-            artifact_stat = artifact.lstat()
-        except OSError as exc:
-            raise GatewayInputError(
-                "debug-validate-call --artifact-file must exist"
-            ) from exc
-        if stat.S_ISLNK(artifact_stat.st_mode) or not stat.S_ISREG(artifact_stat.st_mode):
-            raise GatewayInputError(
-                "debug-validate-call --artifact-file must be a regular non-symlink file"
-            )
-        if artifact_stat.st_size > MAX_GATEWAY_JSON_INPUT_BYTES:
-            raise GatewayInputError(
-                "debug-validate-call --artifact-file exceeds the "
-                f"{MAX_GATEWAY_JSON_INPUT_BYTES}-byte input limit"
-            )
-        try:
-            text = artifact.read_text(encoding="utf-8")
-        except (OSError, UnicodeError) as exc:
-            raise GatewayInputError(
-                "debug-validate-call --artifact-file must be readable UTF-8"
-            ) from exc
-        envelope = parse_json_object(text, "--artifact-file")
-        unknown = sorted(set(envelope) - {"args", "options", "result"})
-        if unknown:
-            raise GatewayInputError(
-                "debug-validate-call --artifact-file accepts only args, options, "
-                f"and result objects; unknown keys: {', '.join(unknown)}"
-            )
-        for section, value in envelope.items():
-            if not isinstance(value, dict):
-                raise GatewayInputError(
-                    f"debug-validate-call artifact {section} must be a JSON object"
-                )
-            call_args[section] = value
-        args.artifact_digest = canonical_sha256(envelope)
-        args.artifact_file = str(artifact)
-    else:
-        args.artifact_digest = None
-    args.debug_validation_args = call_args
-
-
 def preflight_json_inputs(args: argparse.Namespace) -> None:
     """Validate the remaining typed command-line documents before WAAPI."""
 
@@ -4564,330 +4371,6 @@ def require_transaction_execution_authorization(
             "under the current policy."
         )
     return {**authorization, "current_policy": current_policy}
-
-
-def resolve_profiler_voice_path(
-    args: argparse.Namespace,
-    *,
-    connection: GatewayConnection,
-    detected_version: str,
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-    env: Mapping[str, str],
-    live_info: Mapping[str, Any],
-) -> tuple[int, tuple[int, ...]] | dict[str, Any]:
-    """Resolve semantic voice/Bus identities to one live pipeline path."""
-
-    if isinstance(args.time, str):
-        choice = args.time
-        cursor = gateway_dispatch.dispatch(dispatcher, PROFILER_GET_CURSOR_TIME_URI, connection=connection, version=detected_version,
-            args={"cursor": choice}, options={}, allow_destructive=True, result_limit_bytes=4096)
-        raw_cursor = cursor.get("result")
-        args.time = raw_cursor.get("return") if cursor.get("ok") and isinstance(raw_cursor, Mapping) else None
-        if type(args.time) is not int or args.time < 0:
-            raise GatewayResultShapeError("Profiler cursor did not return an available fixed capture position",
-                details={"api": PROFILER_GET_CURSOR_TIME_URI, "cursor": choice, "result": repr(raw_cursor)[:160]},
-                error_code="INVALID_STABLE_READ_RESULT")
-    if args.profiler_pipeline_bindings:
-        project, _project_call = current_project(dispatcher, connection=connection, version=detected_version)
-        context = {"configuration": selected_connection_binding(env), "endpoint": common["endpoint"],
-            "project": {key: project.get(key) for key in ("id", "path", "filePath")},
-            "live": {key: live_info.get(key) for key in ("version", "sessionId", "processId")}}
-        if type(args.time) is not int or args.time < 0 or any(binding["context"] != context or binding["time"] != args.time
-                for binding in args.profiler_pipeline_bindings.values()):
-            raise GatewayInputError("Profiler instance observation belongs to another capture position, project or host context; refresh the read")
-
-    def read_rows(api: str) -> tuple[list[dict[str, Any]], Mapping[str, Any]]:
-        request_args = {"time": args.time}
-        request_options = {
-            "return": list(PROFILER_PIPELINE_IDENTITY_RETURN_FIELDS)
-        }
-        validation = validate_semantic_payload(
-            api,
-            request_args,
-            request_options,
-            version=detected_version,
-        )
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            api,
-            connection=connection,
-            version=detected_version,
-            args=request_args,
-            options=request_options,
-            # These are read-only implementation dependencies of the closed
-            # voice-contribution Adapter. Their separate public routes now use
-            # the same Gateway-owned runtime-inspection business contracts.
-            allow_destructive=True,
-            result_limit_bytes=STABLE_READ_RESULT_LIMIT_BYTES,
-        )
-        if not result.get("ok"):
-            return [], {
-                "ok": False,
-                "status": "error",
-                **dict(common),
-                "api_attempted": api,
-                "schema_validation": {
-                    "request": validation.as_dict(),
-                    "result": None,
-                },
-                "call": dispatch_call_summary(result),
-            }
-        payload = result.get("result")
-        rows = payload.get("return") if isinstance(payload, Mapping) else None
-        if not isinstance(rows, list) or len(rows) > MAX_PROFILER_PIPELINE_IDENTITY_ROWS:
-            raise GatewayResultShapeError(
-                "Profiler identity lookup returned an invalid bounded row array.",
-                details={
-                    "api": api,
-                    "maximum_rows": MAX_PROFILER_PIPELINE_IDENTITY_ROWS,
-                },
-                error_code="INVALID_STABLE_READ_RESULT",
-            )
-        required = set(PROFILER_PIPELINE_IDENTITY_RETURN_FIELDS)
-        # voiceReturn/busReturn use uint64 through 2023, then the pinned
-        # common id64bits union (int64 or uint64) in 2024/2025.
-        minimum_game_object_id = -(1 << 63) if detected_version in {"2024.1", "2025.1"} else 0
-        normalized: list[dict[str, Any]] = []
-        for index, row in enumerate(rows):
-            if not isinstance(row, Mapping) or not required <= set(row):
-                raise GatewayResultShapeError(
-                    "Profiler identity lookup returned a malformed row.",
-                    details={"api": api, "row_index": index},
-                    error_code="INVALID_STABLE_READ_RESULT",
-                )
-            pipeline_id = row.get("pipelineID")
-            game_object_id = row.get("gameObjectID")
-            object_guid = row.get("objectGUID")
-            if (
-                isinstance(pipeline_id, bool)
-                or not isinstance(pipeline_id, int)
-                or not 0 <= pipeline_id <= 0xFFFFFFFF
-                or isinstance(game_object_id, bool)
-                or not isinstance(game_object_id, int)
-                or not minimum_game_object_id <= game_object_id <= (1 << 64) - 1
-                or not _canonical_guid(object_guid)
-            ):
-                raise GatewayResultShapeError(
-                    "Profiler identity lookup returned invalid identity values.",
-                    details={"api": api, "row_index": index},
-                    error_code="INVALID_STABLE_READ_RESULT",
-                )
-            normalized.append(dict(row))
-        kind = "voice" if api.endswith("getVoices") else "bus"
-        for binding in args.profiler_pipeline_bindings.values():
-            if binding["kind"] == kind:
-                matching = [row for row in normalized if row["pipelineID"] == binding["native_id"]]
-                if len(matching) != 1 or any(matching[0].get(key) != value for key, value in binding["identity"].items()):
-                    raise GatewayInputError("Profiler capture instance identity changed or is unavailable; refresh the original read")
-        return normalized, result
-
-    voices, voice_result = read_rows("ak.wwise.core.profiler.getVoices")
-    if not voice_result.get("ok", True):
-        return dict(voice_result)
-    if args.voice_pipeline_id is not None:
-        voice_matches = [row for row in voices if row["pipelineID"] == args.voice_pipeline_id]
-        if len(voice_matches) != 1:
-            return {
-                "ok": True,
-                "status": "needs_clarification",
-                **dict(common),
-                "operation": "profiler-voice-contributions",
-                "agent_result": {
-                    "voice_instance_handle": args.voice_instance_handle,
-                    "matching_voice_count": len(voice_matches),
-                    "repair": "refresh the bounded Profiler voice result and copy its current handle",
-                },
-            }
-    else:
-        voice_matches = [
-            row for row in voices
-            if str(row["objectGUID"]).casefold() == args.voice_object_id.casefold()
-            and (args.game_object_id is None or row["gameObjectID"] == args.game_object_id)
-        ]
-        if len(voice_matches) != 1:
-            return {
-                "ok": True,
-                "status": "needs_clarification",
-                **dict(common),
-                "operation": "profiler-voice-contributions",
-                "agent_result": {
-                    "requested_voice_object_id": args.voice_object_id,
-                    "matching_voice_count": len(voice_matches),
-                    "candidates": [
-                        {"object_name": row["objectName"], "game_object_id": row["gameObjectID"],
-                         "game_object_name": row["gameObjectName"]}
-                        for row in voice_matches
-                    ],
-                    "repair": "provide --game-object-id when more than one active voice matches",
-                },
-            }
-    voice = voice_matches[0]
-    bus_pipeline_ids: list[int] = []
-    if args.bus_pipeline_id or args.bus_object_id:
-        busses, bus_result = read_rows("ak.wwise.core.profiler.getBusses")
-        if not bus_result.get("ok", True):
-            return dict(bus_result)
-        requested_busses = (list(zip(args.bus_instance_handle, args.bus_pipeline_id, strict=True))
-            if args.bus_pipeline_id else [(identity, None) for identity in args.bus_object_id])
-        for requested, pipeline_id in requested_busses:
-            matches = [
-                row for row in busses
-                if (row["pipelineID"] == pipeline_id if pipeline_id is not None
-                    else str(row["objectGUID"]).casefold() == requested.casefold())
-                and row["gameObjectID"] == voice["gameObjectID"]
-            ]
-            if len(matches) != 1:
-                return {
-                    "ok": True,
-                    "status": "needs_clarification",
-                    **dict(common),
-                    "operation": "profiler-voice-contributions",
-                    "agent_result": {
-                        ("bus_instance_handle" if pipeline_id is not None else "requested_bus_object_id"): requested,
-                        "matching_bus_count": len(matches),
-                        "repair": ("refresh the bounded Profiler bus result for the selected voice and copy its current handle"
-                            if pipeline_id is not None else "choose one Bus identity active for the selected game object"),
-                    },
-                }
-            bus_pipeline_ids.append(int(matches[0]["pipelineID"]))
-    return int(voice["pipelineID"]), tuple(bus_pipeline_ids)
-
-
-def dispatch_profiler_voice_contributions_request(
-    request: Any,
-    *,
-    connection: GatewayConnection,
-    detected_version: str,
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Run the one existing bounded voice-contribution read adapter."""
-
-    request_validation = validate_semantic_payload(
-        request.uri,
-        request.args,
-        request.options,
-        version=detected_version,
-    )
-    result = gateway_dispatch.dispatch(
-        dispatcher,
-        request.uri,
-        connection=connection,
-        version=detected_version,
-        args=request.args,
-        options=request.options,
-        result_limit_bytes=STABLE_READ_RESULT_LIMIT_BYTES,
-    )
-    if not result.get("ok"):
-        return {
-            "ok": False,
-            "status": "error",
-            **dict(common),
-            "semantic_preview": request.as_dict(),
-            "schema_validation": {
-                "request": request_validation.as_dict(),
-                "result": None,
-            },
-            "call": dispatch_call_summary(result),
-        }
-    raw_result = result.get("result")
-    result_validation = validate_resolved_semantic_result(
-        request.uri,
-        raw_result,
-        version=detected_version,
-    )
-    projection = normalize_profiler_voice_contributions_result(
-        version=detected_version,
-        result=raw_result,
-    )
-    return {
-        "ok": True,
-        "status": "ok",
-        **dict(common),
-        "semantic_preview": request.as_dict(),
-        "schema_validation": {
-            "request": request_validation.as_dict(),
-            "result": result_validation.as_dict(),
-        },
-        "call": dispatch_call_summary(result),
-        "agent_result": projection,
-    }
-
-
-def dispatch_debug_validation(
-    call_args: Mapping[str, Any],
-    *,
-    connection: GatewayConnection,
-    detected_version: str,
-    dispatcher: WwiseDispatcher,
-    common: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Validate one Gateway-owned exact Debug call envelope."""
-
-    api = TYPED_REQUEST_COMPLEX_TRACER_URI
-    capability = CapabilityCatalog().describe(detected_version, api)
-    normalized_args = dict(call_args)
-    supplied_sections = [
-        name for name in ("args", "options", "result") if name in normalized_args
-    ]
-    request_validation = validate_semantic_payload(
-        api, normalized_args, {}, version=detected_version
-    )
-    result = gateway_dispatch.dispatch(
-        dispatcher,
-        api,
-        connection=connection,
-        version=detected_version,
-        args=normalized_args,
-        options={},
-        result_limit_bytes=int(capability.execution_contract["result_limit_bytes"]),
-        operation_timeout=float(capability.execution_contract["timeout_seconds"]),
-    )
-    if result.get("waapi_error_uri") == "ak.wwise.invalid_procedure_uri":
-        return {
-            "ok": True,
-            "status": "unsupported_boundary",
-            **dict(common),
-            "api_attempted": api,
-            "validated_api": normalized_args["id"],
-            "supplied_sections": supplied_sections,
-            "error_code": "DEBUG_BUILD_REQUIRED",
-            "message": (
-                "The running Wwise build does not register this Debug read; "
-                "use a matching Debug-capable Authoring build for live execution proof."
-            ),
-            "executed": False,
-            "call": dispatch_call_summary(result),
-            "agent_result": None,
-        }
-    result_validation = (
-        validate_semantic_result(api, result.get("result"), version=detected_version)
-        if result.get("ok")
-        else None
-    )
-    return {
-        "ok": bool(result.get("ok")),
-        "status": "ok" if result.get("ok") else "error",
-        **dict(common),
-        "api_attempted": api,
-        "validated_api": normalized_args["id"],
-        "supplied_sections": supplied_sections,
-        "call": dispatch_call_summary(result),
-        "schema_validation": {
-            "request": request_validation.as_dict(),
-            "result": result_validation.as_dict() if result_validation else None,
-        },
-        "agent_result": (
-            {
-                "validated_api": normalized_args["id"],
-                "supplied_sections": supplied_sections,
-                "accepted_by_wwise": True,
-            }
-            if result.get("ok")
-            else None
-        ),
-    }
 
 
 def dispatch_soundengine_business_read(
@@ -5777,35 +5260,6 @@ def dispatch_runtime_inspection_business_read(
             if args.api == 'ak.wwise.core.log.get' else {}),
         "agent_result": normalized,
     }
-
-
-def _wal_peak_observation_store(args, *, env, project):
-    from wwise_waapi.wal_peak_observations import WalPeakObservationStore
-
-    state_dir = resolve_transaction_state_directory(args, env=env)
-    if project is not None:
-        require_runtime_directory_outside_project(state_dir, project=project)
-    return WalPeakObservationStore(state_dir)
-
-
-def _wal_peak_next_command(args, *, kind, observed_at, page_argv,
-                           record=None, seal=None, retain=None):
-    from wwise_waapi.wal_peak_observations import native_page_token
-
-    prefix = ["--state-dir", args.state_dir] if args.state_dir is not None else []
-
-    def next_command(offset):
-        nonlocal record, seal
-        if record is None:
-            store, plan, context = retain()
-            handle = store.issue(plan=plan, context=context, issued=observed_at)
-            record = {"contract": store.CONTRACT, "handle": handle, "plan": plan,
-                "context": context, "expires_at": observed_at + 900}
-            seal = canonical_sha256(record)
-        return gateway_copy.transaction_next_command(args.command, [*prefix, *page_argv(
-            native_page_token(kind, observed_at, offset, record["handle"], seal))])
-
-    return next_command
 
 
 def dispatch_media_build_business_read(
@@ -8214,450 +7668,58 @@ def dispatch_command(
             ),
         }
     if args.command == "profiler-game-objects":
-        request = build_profiler_game_objects_request(
-            version=detected_version,
-            time=args.time,
-        )
-        request_validation = validate_semantic_payload(
-            request.uri,
-            request.args,
-            request.options,
-            version=detected_version,
-        )
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            request.uri,
-            connection=connection,
-            version=detected_version,
-            args=request.args,
-            options=request.options,
-            result_limit_bytes=STABLE_READ_RESULT_LIMIT_BYTES,
-        )
-        if not result.get("ok"):
-            return {
-                "ok": False,
-                "status": "error",
-                **common,
-                "semantic_preview": request.as_dict(),
-                "schema_validation": {
-                    "request": request_validation.as_dict(),
-                    "result": None,
-                },
-                "call": dispatch_call_summary(result),
-            }
-        raw_result = result.get("result")
-        result_validation = validate_semantic_result(
-            request.uri,
-            raw_result,
-            version=detected_version,
-        )
-        projection = normalize_profiler_game_objects_result(
-            version=detected_version,
-            result=raw_result,
-        )
-        return {
-            "ok": True,
-            "status": "ok",
-            **common,
-            "semantic_preview": request.as_dict(),
-            "schema_validation": {
-                "request": request_validation.as_dict(),
-                "result": result_validation.as_dict(),
-            },
-            "call": dispatch_call_summary(result),
-            "agent_result": projection,
-        }
-    if args.command == "profiler-voice-contributions":
-        resolved = resolve_profiler_voice_path(
+        return dispatch_profiler_game_objects(
             args,
             connection=connection,
             detected_version=detected_version,
             dispatcher=dispatcher,
             common=common,
+        )
+    if args.command == "profiler-voice-contributions":
+        return dispatch_profiler_voice_contributions(
+            args,
             env=env,
+            connection=connection,
+            detected_version=detected_version,
             live_info=live_info,
+            dispatcher=dispatcher,
+            common=common,
         )
-        if isinstance(resolved, dict):
-            return resolved
-        voice_pipeline_id, bus_pipeline_ids = resolved
-        request = build_profiler_voice_contributions_request(
-            version=detected_version,
-            time=args.time,
-            voice_pipeline_id=voice_pipeline_id,
-            bus_pipeline_ids=None if args.bus_path == "wwise-default" else bus_pipeline_ids,
+    if args.command == "debug-wal-tree":
+        return dispatch_debug_wal_tree(
+            args,
+            env=env,
+            connection=connection,
+            detected_version=detected_version,
+            live_info=live_info,
+            dispatcher=dispatcher,
+            common=common,
         )
-        return dispatch_profiler_voice_contributions_request(
-            request,
+    if args.command == "debug-validate-call":
+        return dispatch_debug_validate_call(
+            args,
             connection=connection,
             detected_version=detected_version,
             dispatcher=dispatcher,
             common=common,
         )
-    if args.command == "debug-wal-tree":
-        api = "ak.wwise.debug.getWalTree"
-        try:
-            capability = CapabilityCatalog().describe(detected_version, api)
-        except CapabilityNotFoundError:
-            return unreflected_interface_payload(
-                api,
-                detected_version,
-                command=args.command,
-                common=common,
-            )
-        if (
-            capability.preferred_route != "fixed_command"
-            or args.command not in capability.fixed_commands
-        ):
-            raise GatewayInputError(
-                f"{api} is not bound to the packaged {args.command} route in Wwise {detected_version}"
-            )
-        from wwise_waapi.canonical import sha256_hex
-        from wwise_waapi.media_pool_continuation import MediaPoolContinuationError
-        from wwise_waapi.wal_read_continuation import finish_wal_page, inline_wal_result, parse_wal_page, WalContinuationError
-
-        def wal_host_scope(observed_info):
-            return {"configuration": selected_connection_binding(env), "endpoint": common["endpoint"],
-                "origin_attested": True, "live": dict(observed_info)}
-
-        wal_context = wal_host_scope(live_info)
-        request_sha256 = canonical_sha256({"api": api, "max_nodes": args.max_nodes})
-        session_available = _retained_read_has_session(live_info)
-
-        def wal_argv(token):
-            return ["debug-wal-tree", "--max-nodes", str(args.max_nodes), "--wal-page", token]
-
-        def wal_project_scope(observed_info, *, opening=False):
-            project_call = gateway_dispatch.dispatch(dispatcher, GET_PROJECT_INFO_URI, connection=connection, version=detected_version)
-            if project_call.get("ok"):
-                try:
-                    project = require_project_identity(strict_call_result_mapping(project_call, command=args.command,
-                        error_code="WAL_CONTINUATION_CHANGED"), command=args.command, error_code="WAL_CONTINUATION_CHANGED")
-                except GatewayResultShapeError:
-                    return None, None
-                return {"project": {key: project.get(key) for key in ("id", "path", "filePath")}}, project
-            if exact_console_project_absence(project_call, detected_version, observed_info):
-                return {"project": None, "project_state": "certified_no_project"}, None
-            if project_call.get("error_code") == "TIMEOUT":
-                if opening and _opening_project_timeout_allows_read(project_call, connection=connection):
-                    return None, None
-                raise GatewayResultShapeError("Project context timed out during WAL paging",
-                    details={"project_call": dispatch_call_summary(project_call)}, error_code="TIMEOUT")
-            return None, None
-
-        if args.wal_page is not None:
-            try:
-                locator = parse_wal_page(args.wal_page)
-                if not session_available:
-                    raise WalContinuationError("WAL paging requires the positively identified origin host session")
-                store = _wal_peak_observation_store(args, env=env, project=None)
-                record, seal = store.resolve_page(locator, request_sha256=request_sha256)
-                # Reject host, configuration and page-size changes before the
-                # project read, then attest the available project identity.
-                if any(record["context"].get(key) != value for key, value in wal_context.items()):
-                    raise WalContinuationError("WAL configuration, endpoint, build or host session changed; restart the original read")
-                project_scope, project = wal_project_scope(live_info)
-                if project_scope is None or record["context"] != {**wal_context, **project_scope}:
-                    raise WalContinuationError("WAL project context changed or could not be certified; restart the original read")
-                if project is not None:
-                    require_runtime_directory_outside_project(resolve_transaction_state_directory(args, env=env), project=project)
-                plan = record["plan"]
-                projection = finish_wal_page(**plan["observation"], offset=locator.offset, observed_at=locator.observed_at,
-                    result_sha256=plan["native_result_sha256"], next_command=_wal_peak_next_command(
-                        args, kind=locator.kind, observed_at=locator.observed_at, page_argv=wal_argv, record=record, seal=seal))
-            except (WalContinuationError, MediaPoolContinuationError, OSError) as exc:
-                raise GatewayResultShapeError(str(exc), details={"native_query_dispatched": False},
-                    error_code=exc.code if isinstance(exc, WalContinuationError) else "WAL_CONTINUATION_CHANGED") from exc
-            projection["page"].update(project_identity_available=project is not None,
-                host_session_identity_available=True,
-                project_state=project_scope.get("project_state", "identified"))
-            return {"ok": True, "status": "ok", **common, "api_attempted": api,
-                "native_query_dispatched": False, "agent_result": projection}
-        project_scope, _ = wal_project_scope(live_info, opening=True) if session_available else (None, None)
-        origin_digest = canonical_sha256({**wal_context, **project_scope}) if project_scope is not None else None
-        request_validation = validate_semantic_payload(
-            api,
-            {},
-            {},
-            version=detected_version,
-        )
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            api,
-            connection=connection,
-            version=detected_version,
-            args={},
-            options={},
-            result_limit_bytes=int(
-                capability.execution_contract["result_limit_bytes"]
-            ),
-            operation_timeout=float(
-                capability.execution_contract["timeout_seconds"]
-            ),
-        )
-        if result.get("waapi_error_uri") == "ak.wwise.invalid_procedure_uri":
-            return {
-                "ok": True,
-                "status": "unsupported_boundary",
-                **common,
-                "api_attempted": api,
-                "error_code": "DEBUG_BUILD_REQUIRED",
-                "message": (
-                    "The running Wwise build does not register this Debug read; "
-                    "use a matching Debug-capable Authoring build for live execution proof."
-                ),
-                "executed": False,
-                "call": dispatch_call_summary(result),
-                "schema_validation": {
-                    "request": request_validation.as_dict(),
-                    "result": None,
-                },
-                "agent_result": None,
-            }
-        if not result.get("ok"):
-            return {
-                "ok": False,
-                "status": "error",
-                **common,
-                "api_attempted": api,
-                "call": dispatch_call_summary(result),
-                "schema_validation": {
-                    "request": request_validation.as_dict(),
-                    "result": None,
-                },
-            }
-        result_validation = validate_semantic_result(
-            api,
-            result.get("result"),
-            version=detected_version,
-        )
-        try:
-            normalized = normalize_wal_tree_result(result.get("result"), take=args.max_nodes)
-            projection = inline_wal_result(result["result"], normalized)
-            if projection is None:
-                observed_at = int(time.time())
-                document = canonical_json_bytes(result["result"])
-                result_hash = sha256_hex(document)
-                observation = {"document": document.decode("utf-8"),
-                    "total_count": normalized["total_count"], "take": normalized["take"]}
-
-                def retain_wal():
-                    after_info = _retained_read_get_info(dispatcher, connection=connection,
-                        version=detected_version, error_code="WAL_CONTINUATION_CHANGED")
-                    after_scope, after_project = wal_project_scope(after_info)
-                    if after_scope is None:
-                        raise WalContinuationError("WAL project context could not be certified after the read")
-                    after_context = {**wal_host_scope(after_info), **after_scope}
-                    if canonical_sha256(after_context) != origin_digest:
-                        raise WalContinuationError("WAL configuration, project or host session changed during the read")
-                    return _wal_peak_observation_store(args, env=env, project=after_project), {
-                        "request_sha256": request_sha256, "native_result_sha256": result_hash,
-                        "observation": observation}, after_context
-
-                projection = finish_wal_page(**observation, offset=0, observed_at=observed_at, result_sha256=result_hash,
-                    next_command=_wal_peak_next_command(args, kind="wal2", observed_at=observed_at,
-                        page_argv=wal_argv, retain=retain_wal) if origin_digest is not None else None)
-                projection["page"].update(host_session_identity_available=session_available,
-                    project_identity_available=project_scope is not None and project_scope["project"] is not None,
-                    project_state=project_scope.get("project_state", "identified") if project_scope is not None else "unobserved")
-                if not projection["observation_complete"] and origin_digest is None:
-                    projection["page"]["continuation_unavailable_reason"] = (
-                        "project_identity_unavailable" if session_available else "host_session_identity_unavailable")
-        except (WalContinuationError, MediaPoolContinuationError, OSError) as exc:
-            raise GatewayResultShapeError(str(exc), details={"native_query_dispatched": True},
-                error_code=exc.code if isinstance(exc, WalContinuationError) else "WAL_PROJECTION_LIMIT_EXCEEDED") from exc
-        except DebugLuaContractError as exc:
-            raise GatewayResultShapeError(
-                str(exc),
-                details=exc.details,
-                error_code=exc.error_code,
-            ) from exc
-        return {
-            "ok": True,
-            "status": "ok",
-            **common,
-            "api_attempted": api,
-            "call": dispatch_call_summary(result),
-            "schema_validation": {
-                "request": request_validation.as_dict(),
-                "result": result_validation.as_dict(),
-            },
-            "agent_result": projection,
-        }
-    if args.command == "debug-validate-call":
-        api = TYPED_REQUEST_COMPLEX_TRACER_URI
-        try:
-            capability = CapabilityCatalog().describe(detected_version, api)
-        except CapabilityNotFoundError:
-            return unreflected_interface_payload(
-                api,
-                detected_version,
-                command=args.command,
-                common=common,
-            )
-        if (
-            capability.preferred_route != "fixed_command"
-            or args.command not in capability.fixed_commands
-        ):
-            raise GatewayInputError(
-                f"{api} is not bound to the packaged {args.command} route in Wwise {detected_version}"
-            )
-        artifact = (
-            {
-                "path": args.artifact_file,
-                "digest": args.artifact_digest,
-                "authority": "user_owned_exact_artifact",
-            }
-            if args.artifact_file is not None
-            else None
-        )
-        return dispatch_debug_validation(
-            args.debug_validation_args,
+    if args.command == "buses":
+        return dispatch_buses(
+            args,
             connection=connection,
             detected_version=detected_version,
             dispatcher=dispatcher,
-            common={**common, "artifact": artifact},
+            common=common,
         )
-    if args.command == "buses":
-        preview = build_object_get_query(
-            type="Bus",
-            take=MAX_QUERY_TAKE,
-            return_fields=("id", "name", "type", "path"),
-            version=detected_version,
-        )
-        envelope = preview.envelope
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            envelope.uri,
-            connection=connection,
-            version=detected_version,
-            args=envelope.args,
-            options=envelope.options,
-        )
-        rows = (
-            strict_object_get_rows(
-                result,
-                command="buses",
-                maximum_rows=MAX_QUERY_TAKE,
-                required_string_fields=("id", "name", "type", "path"),
-            )
-            if result.get("ok")
-            else []
-        )
-        return {
-            "ok": bool(result.get("ok")),
-            "status": "ok" if result.get("ok") else "error",
-            **common,
-            "semantic_preview": preview.as_dict(),
-            "query_bound": {
-                "mode": "take",
-                "value": MAX_QUERY_TAKE,
-                "source": "fixed-command-default",
-            },
-            "call": dispatch_call_summary(result),
-            "count": len(rows) if result.get("ok") else None,
-            "buses": rows if result.get("ok") else None,
-            "possibly_truncated": (
-                len(rows) == MAX_QUERY_TAKE if result.get("ok") else None
-            ),
-            "agent_result": rows if result.get("ok") else None,
-        }
     if args.command == "selected":
-        return_fields = SELECTED_REQUIRED_RETURN_FIELDS
-        request_validation = None
-        try:
-            selected_capability = live_capability(
-                detected_version,
-                GET_SELECTED_URI,
-                live_info=live_info,
-            )
-        except CapabilityNotFoundError:
-            # Preserve the existing explicit absent-from-manifest boundary and
-            # its dispatcher evidence for versions without this reflected API.
-            pass
-        else:
-            if (
-                selected_capability.preferred_route != "fixed_command"
-                or "selected" not in selected_capability.fixed_commands
-            ):
-                raise GatewayInputError(
-                    f"{GET_SELECTED_URI} is not bound to the packaged selected route "
-                    f"in Wwise {detected_version}"
-                )
-            request_validation = validate_semantic_payload(
-                GET_SELECTED_URI,
-                {},
-                {"return": list(return_fields)},
-                version=detected_version,
-            )
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            GET_SELECTED_URI,
+        return dispatch_selected(
+            args,
             connection=connection,
-            version=detected_version,
-            args={},
-            options={"return": list(return_fields)},
+            detected_version=detected_version,
+            live_info=live_info,
+            dispatcher=dispatcher,
+            common=common,
         )
-        if not result.get("ok") and selected_ui_boundary(result, live_info=live_info):
-            absent = result.get("error_code") == "API_NOT_FOUND"
-            return {
-                "ok": True,
-                "status": "unsupported_boundary",
-                **common,
-                "api_attempted": GET_SELECTED_URI,
-                "call": dispatch_call_summary(result),
-                "return_fields": list(return_fields),
-                "schema_validation": {
-                    "request": (
-                        request_validation.as_dict()
-                        if request_validation is not None
-                        else None
-                    ),
-                    "result": None,
-                },
-                "message": (
-                    "ak.wwise.ui.getSelectedObjects is absent from this version's packaged manifest."
-                    if absent
-                    else (
-                        "The connected Wwise instance is command-line/headless, so "
-                        "ak.wwise.ui.getSelectedObjects is unavailable."
-                    )
-                ),
-                "count": None,
-                "objects": None,
-            }
-        rows = strict_selected_rows(result) if result.get("ok") else []
-        result_validation = (
-            validate_semantic_result(
-                GET_SELECTED_URI,
-                result.get("result"),
-                version=detected_version,
-            )
-            if result.get("ok")
-            else None
-        )
-        return {
-            "ok": bool(result.get("ok")),
-            "status": "ok" if result.get("ok") else "error",
-            **common,
-            "api_attempted": GET_SELECTED_URI,
-            "call": dispatch_call_summary(result),
-            "return_fields": list(return_fields),
-            "schema_validation": {
-                "request": (
-                    request_validation.as_dict()
-                    if request_validation is not None
-                    else None
-                ),
-                "result": (
-                    result_validation.as_dict()
-                    if result_validation is not None
-                    else None
-                ),
-            },
-            "count": len(rows) if result.get("ok") else None,
-            "objects": rows if result.get("ok") else None,
-            "agent_result": rows if result.get("ok") else None,
-        }
     if args.command == "query-object":
         return dispatch_object_query(
             args,
@@ -16010,21 +15072,6 @@ def undo_group_role_validation_summary(
     }
 
 
-def selected_ui_boundary(result: Mapping[str, Any], *, live_info: Mapping[str, Any]) -> bool:
-    if result.get("error_code") == "API_NOT_FOUND":
-        return True
-    unavailable_uri = "ak.wwise.unavailable"
-    message = str(result.get("message") or "").casefold()
-    error_code = str(result.get("error_code") or "").casefold()
-    structured_uri = str(result.get("waapi_error_uri") or "").casefold()
-    unavailable = (
-        structured_uri == unavailable_uri
-        or error_code == unavailable_uri
-        or unavailable_uri in message
-    )
-    return unavailable and bool(live_info.get("isCommandLine"))
-
-
 def status_wwise_summary(value: Any) -> dict[str, Any] | None:
     if not isinstance(value, Mapping):
         return None
@@ -16054,71 +15101,6 @@ def status_project_summary(value: Any) -> dict[str, Any] | None:
         "currentPlatformId",
     )
     return {key: value.get(key) for key in keys if key in value}
-
-
-def strict_selected_rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """Require the exact documented selected-object success shape."""
-
-    payload = result.get("result")
-    if not isinstance(payload, Mapping):
-        raise GatewayResultShapeError(
-            "selected expected the successful WAAPI result to be a JSON object.",
-            details={
-                "command": "selected",
-                "expected": {"objects": "array<object>"},
-                "actual_result_type": type(payload).__name__,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code="INVALID_SELECTION_RESULT",
-        )
-    rows = payload.get("objects")
-    if not isinstance(rows, list):
-        raise GatewayResultShapeError(
-            "selected expected result.objects to be an array.",
-            details={
-                "command": "selected",
-                "expected": {"objects": "array<object>"},
-                "actual_objects_type": type(rows).__name__,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code="INVALID_SELECTION_RESULT",
-        )
-    invalid_indices = [index for index, row in enumerate(rows) if not isinstance(row, Mapping)]
-    if invalid_indices:
-        raise GatewayResultShapeError(
-            "selected expected every result.objects row to be a JSON object.",
-            details={
-                "command": "selected",
-                "expected": {"objects": "array<object>"},
-                "invalid_row_indices": invalid_indices,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code="INVALID_SELECTION_RESULT",
-        )
-    invalid_field_rows = {
-        index: [
-            field
-            for field in SELECTED_REQUIRED_RETURN_FIELDS
-            if not isinstance(row.get(field), str) or not str(row.get(field)).strip()
-        ]
-        for index, row in enumerate(rows)
-        if isinstance(row, Mapping)
-    }
-    invalid_field_rows = {
-        index: fields for index, fields in invalid_field_rows.items() if fields
-    }
-    if invalid_field_rows:
-        raise GatewayResultShapeError(
-            "selected returned rows without id, name, type, and path strings.",
-            details={
-                "command": "selected",
-                "required_string_fields": list(SELECTED_REQUIRED_RETURN_FIELDS),
-                "invalid_rows": invalid_field_rows,
-                "evidence_path": result.get("evidence_path"),
-            },
-            error_code="INVALID_SELECTION_RESULT",
-        )
-    return [dict(row) for row in rows]
 
 
 def _add_field_browsing(value: Any) -> None:
