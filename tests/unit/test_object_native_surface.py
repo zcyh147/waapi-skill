@@ -10,10 +10,10 @@ from typing import Any, Mapping
 import pytest
 
 from wwise_waapi.business_declarations import BusinessDeclarationError
+from wwise_waapi.operation_object_reads import _read_object_list_rows_with_evidence
 from wwise_waapi.operation_registry import (  # pyright: ignore[reportMissingImports]
     OPERATION_REQUEST_CONTRACT,
     OperationContractError,
-    _read_object_list_rows_with_evidence,
     parse_operation_request,
     prepare_operation,
     validate_prepared_roles,
