@@ -429,7 +429,7 @@ def test_construction_language_admission_requires_valid_project_language_and_voi
         task.languages.extend({'id': '{' + f'{index:08X}-1111-1111-1111-111111111111' + '}',
             'name': f'Project Language {index:02}', 'shortId': index + 10} for index in range(63))
         # Exercise the same bounded repair path without huge native fixture names.
-        monkeypatch.setattr('wwise_waapi.operation_registry.MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES', 1024)
+        monkeypatch.setattr('wwise_waapi.operation_limits.MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES', 1024)
     if fault == 'duplicate':
         task.languages.append({'id': SECOND, 'name': 'Japanese', 'shortId': 3})
     elif fault == 'malformed':

@@ -625,3 +625,48 @@ def test_fixed_action_duration_is_rejected_on_an_unrelated_object(tmp_path: Path
     record = OperationDraftStore(tmp_path / "state").inspect(task.draft, task_authority=task.authority)
     assert record.revision == 2
     assert record.composition["business_session"]["declarations"] == []
+
+
+def test_unlink_dispatches_once_and_verifies_the_selected_platform(tmp_path):
+    platform = "{33333333-3333-3333-3333-333333333333}"
+    scope = {"object": FIRST, "property": "FadeTime", "platform": platform}
+
+    class LinkTask(FieldTask):
+        linked = True
+
+        def call(self, uri, args=None, options=None):
+            if uri.endswith("object.isLinked"):
+                assert args == scope
+                self.calls.append((uri, args, options))
+                return {"linked": self.linked}
+            if uri.endswith("object.setLinked"):
+                assert args == {**scope, "linked": False}
+                self.calls.append((uri, args, options))
+                self.linked = False
+                return {}
+            return super().call(uri, args, options)
+
+    task = LinkTask(tmp_path, "2025.1", "object.setLinked")
+    task.metadata["FadeTime"]["supports"] = {"unlink": True, "rtpc": "None", "randomizer": False}
+    target = task.bind(FIRST)
+    code, discovery = task.step("draft-discover-fields", "--object-handle", target,
+                                "--meaning", "Fade Time", "--platform", platform)
+    assert code == 0, discovery
+    field = discovery["meaning_results"][0]["candidates"][0]["handle"]
+    code, declared = task.step("draft-declare-field-change", "--object-handle", target,
+                               "--field-handle", field, "--link-state", "unlinked")
+    assert code == 0, declared
+    code, checked = task.step("draft-check")
+    assert code == 0, checked
+    code, preview = task.step("preview-from-draft")
+    assert code == 0, preview
+    tx = preview["transaction_id"]
+    code, shown = task.run("transaction-show", tx)
+    assert code == 0, shown
+    code, confirmed = task.run("confirm", tx, "--confirmation-token", shown["confirmation"]["token"])
+    assert code == 0, confirmed
+    code, executed = task.run("execute", tx)
+    assert code == 0, executed
+    code, verified = task.run("verify", tx)
+    assert code == 0 and verified["verified"] is True, verified
+    assert sum(uri.endswith("object.setLinked") for uri, _, _ in task.calls) == 1

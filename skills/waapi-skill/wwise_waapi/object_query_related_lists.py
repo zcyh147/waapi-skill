@@ -157,7 +157,8 @@ class RelatedListPlan:
         return found
 
     def resolve_state_context(self, spec):
-        from .operation_registry import _resolve_identity, OperationContractError
+        from .operation_contracts import OperationContractError
+        from .operation_identity import _resolve_identity
         key = canonical_sha256(spec['selector'])
         if key not in self.context_targets:
             try:
@@ -171,7 +172,8 @@ class RelatedListPlan:
         return {'name': 'state', 'state_guid': self.context_targets[key]['id'].upper()}
 
     def validate_context_targets(self):
-        from .operation_registry import _resolve_identity, OperationContractError
+        from .operation_contracts import OperationContractError
+        from .operation_identity import _resolve_identity
         for expected in {row['id'].upper(): row for row in self.context_targets.values()}.values():
             try:
                 target = _resolve_identity({'kind': 'id', 'value': expected['id']}, role='original State', read=self.measured_read, identity_cache={})

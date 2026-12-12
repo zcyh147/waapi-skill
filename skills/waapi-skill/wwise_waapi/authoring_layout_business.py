@@ -456,7 +456,7 @@ def view_creation_observation(binding: Mapping[str, Any], *, read: Any) -> dict[
 
 def require_layout_absence(name: str, *, read: Any) -> dict[str, Any]:
     """Only the exact native missing-name error proves layout absence."""
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     uri = 'ak.wwise.ui.layout.getLayout'
     try:
         read(uri, {'name': name}, {})

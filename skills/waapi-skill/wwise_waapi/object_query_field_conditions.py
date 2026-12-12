@@ -138,7 +138,8 @@ class ScalarConditionPlan:
         if selector['kind']=='id' and canonical_guid(selector['value']):
             # Literal comparison values have no target existence/name authority.
             return selector['value'].upper()
-        from .operation_registry import _resolve_identity, OperationContractError
+        from .operation_contracts import OperationContractError
+        from .operation_identity import _resolve_identity
         key = canonical_sha256(selector)
         if key not in self.target_cache:
             try:
@@ -155,7 +156,8 @@ class ScalarConditionPlan:
     def validate_targets(self):
         # Canonical GUID literals never enter this list. Only selectors whose
         # meaning required a live identity resolution are revalidated.
-        from .operation_registry import _resolve_identity, OperationContractError
+        from .operation_contracts import OperationContractError
+        from .operation_identity import _resolve_identity
         for observation in self.target_observations:
             try:
                 current = _resolve_identity(observation['selector'],role='query comparison',read=self.read,identity_cache={})

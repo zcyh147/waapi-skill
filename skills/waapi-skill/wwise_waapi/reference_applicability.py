@@ -111,7 +111,7 @@ def prove(*, version, object_id, info, read, platform=None):
 
 
 def proof_current(proof, *, read, info, after_write=False, edits=()):
-    from .operation_registry import _native_snapshot_equal
+    from .operation_field_values import _native_snapshot_equal
     expected = dict(proof)
     if after_write and edits:
         from .object_graph_paths import expected_snapshot
