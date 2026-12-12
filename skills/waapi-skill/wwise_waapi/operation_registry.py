@@ -80,6 +80,7 @@ from . import (
     operation_soundbank_workflow,
     operation_transfer,
 )
+from . import operation_conversion_plugin
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -2071,17 +2072,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         )
         call_metadata = {"execution_contract": execution_contract, "model_authored_code": False}
         if api == "ak.wwise.core.audio.setConversionPlugin":
-            from .conversion_plugin import prepare as prepare_conversion, notice as conversion_notice, ConversionPluginError
-            try:
-                conversion_plan = prepare_conversion(call_args, read=read, version=request.version)
-            except ConversionPluginError as exc:
-                raise OperationContractError("INVALID_CONVERSION_PLUGIN_OBSERVATION", str(exc)) from exc
-            metadata["conversion_plugin"] = conversion_plan
-            call_metadata["conversion_plugin"] = conversion_notice(conversion_plan)
-            warnings.append(
-                "Conversion setter verification is result_schema_checked with business_state_verified=false. "
-                "Actual replacement, platform-to-codec GUID association and other-platform preservation "
-                "remain unverified; prior codec properties may reset. No codec GUID or automatic configuration follows.")
+            operation_conversion_plugin.prepare(
+                call_args=call_args, request=request, read=read, metadata=metadata,
+                call_metadata=call_metadata, warnings=warnings,
+            )
         if api == operation_project_setting.ACTIVE_SOURCE_URI:
             operation_project_setting.disclose_linkage(
                 call_metadata=call_metadata, warnings=warnings,
@@ -2784,16 +2778,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 raise OperationContractError("STALE_BLEND_ASSIGNMENT", "Blend identities, owner membership or assignments changed after Preview")
             call_args = materialize_index(call_args, len(current["assignments"]))
         if api == "ak.wwise.core.audio.setConversionPlugin":
-            from .conversion_plugin import PLAN_CONTRACT, observe as observe_conversion, ConversionPluginError
-            plan = prepared.get("pre_state", {}).get("conversion_plugin")
-            if not isinstance(plan, Mapping) or plan.get("contract") != PLAN_CONTRACT:
-                raise OperationContractError("INVALID_PREVIEW", "Conversion setter requires a new result-only Preview; historical placement previews cannot execute")
-            try:
-                current = observe_conversion(call_args, read=read_call, version=version)
-            except ConversionPluginError as exc:
-                raise OperationContractError("STALE_CONVERSION_PLUGIN", str(exc)) from exc
-            if current != plan["before"]:
-                raise OperationContractError("STALE_CONVERSION_PLUGIN", "Conversion, platform catalog or installed class changed after Preview")
+            operation_conversion_plugin.guard(
+                prepared=prepared, call_args=call_args, read_call=read_call, version=version,
+            )
         if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI}:
             from .runtime_log_effects import channel_snapshot, same_channel_contents
             before = prepared.get("pre_state", {}).get("log_channel_before")
