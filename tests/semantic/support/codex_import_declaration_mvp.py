@@ -20,9 +20,9 @@ from tests.semantic.support.codex_gateway_contracts import (
     TASK_LOCAL_RUNNER_WINDOWS,
 )
 from wwise_waapi.operation_import import build_audio_import_plan
+from wwise_waapi.operation_import_fields import _materialize_audio_import_dynamic_rows
 from wwise_waapi.operation_registry import (
     ReadCall,
-    _materialize_audio_import_dynamic_rows,
     parse_operation_request,
 )
 from wwise_waapi.platform_commands import (
