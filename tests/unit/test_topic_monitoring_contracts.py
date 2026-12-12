@@ -163,6 +163,8 @@ def test_wait_partial_timeout_preserves_matching_count(tmp_path):
         tmp_path, "2025.1", "wait-topic", "ak.wwise.core.transport.stateChanged",
         [{"transport": 1, "state": "playing", "object": GUID}],
         "--event-count", "2", "--topic-option", "transport", "1",
+        # Allow subscription setup before the intentionally missing second event.
+        timeout_seconds=1.0,
     )
     assert code != 0
     assert result["monitoring_outcome"] == {
