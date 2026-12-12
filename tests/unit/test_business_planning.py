@@ -5,6 +5,7 @@ import shlex
 from pathlib import Path
 
 import pytest
+from wwise_waapi import gateway_copy
 
 from wwise_waapi.business_declaration_state import BusinessDeclarationSession
 from wwise_waapi.business_declarations import (
@@ -438,9 +439,9 @@ def test_business_plan_accepts_only_exact_gateway_task_local_posix_continuation(
     from tests.unit.test_transaction_gateway import waapi_gateway
 
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(waapi_gateway, "os", type("PosixOS", (), {"name": "posix"})())
+    monkeypatch.setattr(gateway_copy, "os", type("PosixOS", (), {"name": "posix"})())
     runner = tmp_path / ".agents/skills/waapi-skill/scripts/run.py"
-    monkeypatch.setattr(waapi_gateway, "GATEWAY_RUNNER_PATH", runner)
+    monkeypatch.setattr(gateway_copy, "GATEWAY_RUNNER_PATH", runner)
     session = _session(version)
     effects = (
         _effect("container"),
@@ -449,7 +450,7 @@ def test_business_plan_accepts_only_exact_gateway_task_local_posix_continuation(
     )
 
     def continuation(request, request_digest, deadline):
-        payload = waapi_gateway.transaction_next_command(
+        payload = gateway_copy.transaction_next_command(
             "preview-from-draft", ["preview-from-draft", "od1-test", "--expected-revision", "7"]
         )
         if tamper == "runner":
