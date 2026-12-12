@@ -1624,7 +1624,16 @@ def test_compact_operations_reconstructs_detailed_directory_without_loss(
     assert compact["versions"] == [version]
     assert compact["routing_precedence"] == detail["routing_precedence"]
     assert compact["selection_guidance"] == detail["selection_guidance"]
-    assert compact["session_context"] == detail["session_context"]
+    # The compact directory follows the configured lane. Detail spans all lanes.
+    expected_detail_context = json.loads(json.dumps(compact["session_context"]))
+    facts = expected_detail_context["one_time_introduction"]["facts"]
+    assert facts["catalog_versions"] == [version]
+    assert facts["catalog_version_source"] == "configured"
+    facts.update(
+        catalog_versions=["2021.1", "2022.1", "2023.1", "2024.1", "2025.1"],
+        catalog_version_source="all_versions",
+    )
+    assert detail["session_context"] == expected_detail_context
     named = {row["name"]: row for row in compact["operations"]}
     expected_named = {
         row["name"]: row for row in detail["operations"]
