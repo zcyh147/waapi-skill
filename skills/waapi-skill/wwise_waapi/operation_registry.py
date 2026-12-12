@@ -79,7 +79,7 @@ from . import (
     operation_soundbank_workflow,
     operation_transfer,
 )
-from . import operation_conversion_plugin, operation_soundengine
+from . import operation_blend_assignment, operation_conversion_plugin, operation_soundengine
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -2088,17 +2088,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
                 "Verification checks the native result schema only, not selection precedence or copied field effects.")
         blend_plan = None
         if api == "ak.wwise.core.blendContainer.addAssignment":
-            from .blend_assignment import prepare as prepare_blend, notice, materialize_index, BlendAssignmentError
-            try:
-                blend_plan = prepare_blend(call_args, read=read, version=request.version)
-            except BlendAssignmentError as exc:
-                raise OperationContractError("INVALID_BLEND_ASSIGNMENT_OBSERVATION", str(exc)) from exc
-            metadata["blend_assignment"] = blend_plan
-            call_metadata["blend_assignment"] = notice(blend_plan)
-            # Keep the raw request while sealing its documented native effect.
-            call_args = materialize_index(call_args, len(blend_plan["before"]["assignments"]))
-            if blend_plan["verification_scope"]["unobserved"]:
-                warnings.append("Blend assignment execution remains effect-unverified for: " + ", ".join(blend_plan["verification_scope"]["unobserved"]))
+            call_args, blend_plan = operation_blend_assignment.prepare(
+                api=api, call_args=call_args, request=request, read=read, metadata=metadata,
+                call_metadata=call_metadata, warnings=warnings,
+            )
         preview = SemanticPreview(
             envelope=SemanticEnvelope(
                 uri=api,
@@ -2153,7 +2146,7 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             metadata["log_channel_before"] = before
             warnings.append("Log verification compares one bounded channel observation; concurrent identical messages cannot be attributed, and continuing channel state is unverified.")
         if blend_plan is not None:
-            verification = {"kind": "blend-assignment", "uri": api, "version": request.version, **blend_plan}
+            verification = blend_plan
         if api == SAVE_CAPTURE_URI:
             try:
                 verification = prepare_capture_artifact(call_args, arguments["io_root"], execution_contract["io_audit"], request.version)
@@ -2655,17 +2648,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
             except SoundBankContractError as exc:
                 raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
         if api == "ak.wwise.core.blendContainer.addAssignment" and "blend_assignment" in prepared.get("pre_state", {}):
-            from .blend_assignment import observe as observe_blend, materialize_index, BlendAssignmentError
-            plan = prepared.get("pre_state", {}).get("blend_assignment")
-            if not isinstance(plan, Mapping):
-                raise OperationContractError("INVALID_PREVIEW", "Blend assignment lacks its immutable observation")
-            try:
-                current = observe_blend(call_args["object"], call_args["child"], read=read_call, version=version)
-            except BlendAssignmentError as exc:
-                raise OperationContractError("STALE_BLEND_ASSIGNMENT", str(exc)) from exc
-            if any(current[key] != value for key, value in plan["before"].items() if key != "native_assignments"):
-                raise OperationContractError("STALE_BLEND_ASSIGNMENT", "Blend identities, owner membership or assignments changed after Preview")
-            call_args = materialize_index(call_args, len(current["assignments"]))
+            call_args = operation_blend_assignment.guard(
+                prepared=prepared, call_args=call_args, read_call=read_call, version=version,
+            )
         if api == "ak.wwise.core.audio.setConversionPlugin":
             operation_conversion_plugin.guard(
                 prepared=prepared, call_args=call_args, read_call=read_call, version=version,
@@ -3404,22 +3389,9 @@ def verify_prepared_operation(
             check=check, check_result_schema=check_result_schema, validate_roles=validate_prepared_roles,
         )
     elif kind == "blend-assignment":
-        from .blend_assignment import observe as observe_blend, compare as compare_blend, BlendAssignmentError
-        check_result_schema(str(plan["uri"]), str(plan["version"]))
-        def blend_read(uri, args, options):
-            result = read_call(uri, args, options)
-            readbacks.append({"uri": uri, "args": dict(args), "options": dict(options), "result": result})
-            return result
-        try:
-            after = observe_blend(plan["before"]["track"]["id"], plan["before"]["child"]["id"], read=blend_read, version=plan["version"])
-        except BlendAssignmentError as exc:
-            check("Complete indexed Blend assignment readback is available", False, {"error": str(exc)})
-        else:
-            for item in compare_blend(plan, after):
-                check(item["name"], item["passed"], item.get("evidence", {}))
-        business_state_verified = not plan["verification_scope"]["unobserved"]
-        success_status = "verified" if business_state_verified else "result_schema_checked"
-        verification_strength = "blend_assignment_order_and_observed_preservation" if business_state_verified else "blend_assignment_partial_observation"
+        success_status, verification_strength, business_state_verified = operation_blend_assignment.verify(
+            plan=plan, read_call=read_call, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == "result-schema":
         success_status = "result_schema_checked"
         business_state_verified = False
@@ -3888,9 +3860,7 @@ def verify_prepared_operation(
             outcome.readbacks, message, outcome.verification_strength, False,
             dict(PROFILER_CAPTURE_DATA_VERIFICATION))
     if kind == "blend-assignment" and not outcome.business_state_verified:
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions, outcome.readbacks,
-            "Blend assignment result and bounded observations were checked; complete effect remains unverified for the disclosed scope. Do not replay automatically.",
-            outcome.verification_strength, False, plan["verification_scope"])
+        return operation_blend_assignment.partial_outcome(outcome, plan)
     if kind == 'authoring-layout-reset-observation':
         return operation_authoring_layout.reset_outcome(outcome)
     if kind in {"history-scoped-effect", "history-result-schema-only"}:
