@@ -31,7 +31,9 @@ if str(SKILL_ROOT) not in sys.path:
 
 from wwise_waapi.recovery import PREWRITE_GUARD_REJECTION, recovery_receipt
 from wwise_waapi.design_preview import design_preview, design_receipt, design_start  # noqa: E402
-from wwise_waapi.draft_authorization import DraftAction, draft_action, transaction_capability  # noqa: E402
+from wwise_waapi.draft_authorization import (  # noqa: E402
+    DraftAction, PreviewAuthorization, draft_action, transaction_capability,
+)
 from wwise_waapi.native_catalog import (NATIVE_CATALOG_ROOT, NATIVE_HOSTS, load_native_catalog, native_capability)  # noqa: E402
 from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     CapabilityCatalog,
@@ -219,7 +221,6 @@ from wwise_waapi.builders.schema import (  # noqa: E402  # pyright: ignore[repor
 from wwise_waapi.authorization import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
     AUTHORIZATION_MODE_POLICY,
-    EXPLICIT_CONFIRMATION_ONLY_OPERATIONS,
 )
 from wwise_waapi.config import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     PROJECT_MODIFICATION_POLICIES,
@@ -566,6 +567,7 @@ from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[r
     TRANSACTION_PREVIEW_CONTRACT,
     TransactionGuardError,
     build_project_guard,
+    build_runtime_guard,
     build_transaction_preview_artifact,
     validate_transaction_context_runtime_guards,
     validate_transaction_guards,
@@ -3356,6 +3358,10 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     draft_check.add_argument("draft_id")
+    draft_check.add_argument(
+        "--request-change", action="store_true",
+        help="Revalidate this reviewed design for a new change request, without confirming it",
+    )
     draft_check.add_argument("--task-authority", required=True)
     draft_check.add_argument("--expected-revision", required=True, type=int)
     draft_check.add_argument(
@@ -10800,6 +10806,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
             if project_persistent_artifact(preview.artifact) != preview.artifact:
                 payload["artifact_projection"] = "persistent_project_guidance; artifact_hash_identifies_unchanged_stored_artifact"
             if record.state is TransactionState.AWAITING_CONFIRMATION:
+                require_current_preview_authority(preview.artifact)
                 confirmation_token = snapshot.confirmation_token
                 if confirmation_token is None:
                     raise GatewayInputError(
@@ -10833,6 +10840,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                     requires_explicit_user_confirmation=True,
                 )
             elif record.state is TransactionState.POLICY_AUTHORIZED:
+                require_current_preview_authority(preview.artifact, policy_authorized=True)
                 authorization = transaction_authorization(
                     record=record,
                     events=events,
@@ -10858,6 +10866,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                 transaction_id=transaction_id,
                 env=env,
             )
+            require_current_preview_authority(store.load_preview(transaction_id).artifact)
             record = store.confirm(
                 transaction_id,
                 confirmation_token=args.confirmation_token,
@@ -11262,6 +11271,17 @@ def require_transaction_confirmation_policy(
     return policy
 
 
+def require_current_preview_authority(
+    artifact: Mapping[str, Any], *, policy_authorized: bool = False,
+) -> PreviewAuthorization:
+    """Never issue new authority from historical or incomplete Preview evidence."""
+
+    decision = PreviewAuthorization.for_artifact(artifact, policy_authorized=policy_authorized)
+    if artifact.get("runtime_guard") != build_runtime_guard(SKILL_ROOT, artifact["request"]["version"]):
+        raise GatewayInputError("Packaged runtime changed. Recreate the Preview.")
+    return decision
+
+
 def transaction_authorization(
     *,
     record: Any,
@@ -11492,6 +11512,12 @@ def require_persisted_connection_binding(
             raise GatewayInputError(
                 "Selected connection configuration changed after Draft creation; recreate the Draft."
             )
+        if getattr(args, "request_change", False):
+            record.require_reviewed_design(
+                args.expected_revision, load_gateway_config(env).config.project_modification_policy
+            )
+        if args.command == "preview-from-draft":
+            record.require_reviewed_change_policy(load_gateway_config(env).config.project_modification_policy)
     if getattr(args, "transaction_id", None) is not None:
         artifact = resolve_transaction_store(args, env=env).load_preview(
             args.transaction_id
@@ -17444,6 +17470,7 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
         return payload
     parent = store.inspect(args.owner_id, task_authority=args.task_authority)
     parent.require_standard_intent()
+    parent.require_reviewed_change_policy(load_gateway_config(env).config.project_modification_policy)
     require(parent.revision == args.expected_revision, 'Baseline parent revision changed')
     materialized = store.materialize_request(parent.draft_id, task_authority=args.task_authority,
         expected_revision=args.expected_revision, schema_digest=operation_draft_schema_digest(parent.operation, detected_version),
@@ -17884,11 +17911,13 @@ def dispatch_operation_draft_check(
     runtime_fingerprint = runtime_guard.get("fingerprint")
     if not isinstance(runtime_fingerprint, str):
         raise GatewayInputError("Checked runtime guard lacks its fingerprint")
-    design = materialized.record.intent == "design"
+    reviewing = materialized.record.intent == "design"
+    design = reviewing and not args.request_change
     record = store.record_check(
         args.draft_id,
-        design_preview=design_preview(business_operation, prepared) if design else None,
-        design_policy=load_gateway_config(env).config.project_modification_policy if design else None,
+        request_change=args.request_change,
+        design_preview=design_preview(business_operation, prepared) if reviewing else None,
+        design_policy=load_gateway_config(env).config.project_modification_policy if reviewing else None,
         task_authority=args.task_authority,
         expected_revision=args.expected_revision,
         schema_digest=schema_digest,
@@ -21805,6 +21834,7 @@ def create_transaction_preview(
         if existing_snapshot is not None:
             return _resume_reserved_transaction_preview(
                 snapshot=existing_snapshot,
+                configuration=configuration,
                 store=store,
                 canonical_request=canonical_request,
                 project_guard=project_guard,
@@ -21876,7 +21906,12 @@ def create_transaction_preview(
         operation = canonical_request["operation"]
         if operation == "waapi.call":
             operation = canonical_request["arguments"]["api"]
-        return design_receipt(args.command, design_preview(operation, prepared))
+        review = design_preview(operation, prepared)
+        review["limitations"].append(
+            "No Draft retained. A later explicit change requires a fresh typed request "
+            "and fresh selection of any targets."
+        )
+        return design_receipt(args.command, review)
     if pre_state.get('source_copy_saved_proof', {}).get('status') == 'baseline_save_pending':
         raise GatewayInputError('Selected project documents are dirty; follow the checked Draft baseline Save continuation or explicitly decline it before copy Preview.')
     sealed_contract = pre_state.get("execution_contract")
@@ -21909,6 +21944,7 @@ def create_transaction_preview(
         raise OperationDraftBindingDrift(
             "Packaged runtime changed after the Operation Draft check."
         )
+    decision = PreviewAuthorization.for_artifact(artifact)
     transaction_id = (
         reserved_transaction_id
         or (reserve_transaction_id() if reserve_transaction_id is not None else None)
@@ -21922,6 +21958,7 @@ def create_transaction_preview(
         existing_snapshot = store.load_snapshot(transaction_id)
         return _resume_reserved_transaction_preview(
             snapshot=existing_snapshot,
+            configuration=configuration,
             store=store,
             canonical_request=canonical_request,
             project_guard=project_guard,
@@ -21937,9 +21974,7 @@ def create_transaction_preview(
                 expected_runtime_guard_fingerprint
             ),
         )
-    operation = canonical_request.get("operation")
-    confirmation_only = operation in EXPLICIT_CONFIRMATION_ONLY_OPERATIONS
-    if args.apply and current_policy == "allow_changes" and not confirmation_only:
+    if decision.preview_state(apply=args.apply, policy=current_policy) == "policy_authorized":
         transaction = store.authorize_by_policy(
             transaction_id,
             policy="allow_changes",
@@ -21967,7 +22002,7 @@ def create_transaction_preview(
             "notice_required": True,
             "requires_later_user_message": True,
         }
-        if confirmation_only:
+        if decision.confirmation_only and not decision.read:
             authorization["reason"] = "dangerous_host_control_requires_confirmation"
         next_command = transaction_next_command(
             "transaction-show",
@@ -22029,6 +22064,7 @@ def create_transaction_preview(
 def _resume_reserved_transaction_preview(
     *,
     snapshot: Any,
+    configuration: Mapping[str, Any],
     store: TransactionStore,
     canonical_request: Mapping[str, Any],
     project_guard: Mapping[str, Any],
@@ -22053,6 +22089,7 @@ def _resume_reserved_transaction_preview(
         )
     if (
         artifact.get("request") != canonical_request
+        or artifact.get("connection_configuration") != configuration
         or artifact.get("project_guard") != project_guard
         or _preview_artifact_ttl_seconds(artifact) != ttl_seconds
     ):
@@ -22094,13 +22131,8 @@ def _resume_reserved_transaction_preview(
             "Reserved transaction artifact hash differs from the sealed Draft."
         )
     transaction_id = snapshot.record.transaction_id
-    operation = canonical_request.get("operation")
-    confirmation_only = operation in EXPLICIT_CONFIRMATION_ONLY_OPERATIONS
-    desired_state = (
-        TransactionState.POLICY_AUTHORIZED
-        if apply and policy == "allow_changes" and not confirmation_only
-        else TransactionState.AWAITING_CONFIRMATION
-    )
+    decision = require_current_preview_authority(artifact)
+    desired_state = TransactionState(decision.preview_state(apply=apply, policy=policy))
     record = snapshot.record
     if (
         expected_transaction_state is not None
@@ -22151,7 +22183,7 @@ def _resume_reserved_transaction_preview(
             "notice_required": True,
             "requires_later_user_message": True,
         }
-        if confirmation_only:
+        if decision.confirmation_only and not decision.read:
             authorization["reason"] = "dangerous_host_control_requires_confirmation"
         next_command = transaction_next_command(
             "transaction-show",
@@ -22370,6 +22402,9 @@ def _dispatch_transaction_command_with_execution_lease(
                 "policy-authorized before execution; "
                 f"current state is {record.state.value!r}."
             )
+        PreviewAuthorization.for_artifact(
+            artifact, policy_authorized=record.state is TransactionState.POLICY_AUTHORIZED,
+        )
         authorization_events = store.read_events(transaction_id)
         authorization = transaction_authorization(
             record=record,

@@ -1727,3 +1727,98 @@ def test_design_rename_is_review_only(tmp_path: Path, policy: str) -> None:
         else:
             assert "read_only" in preview["message"]
     assert all(uri != "ak.wwise.core.object.setName" for uri, *_ in client.calls)
+
+
+def reviewed_rename(tmp_path, policy):
+    class RenameClient(ObjectLifecycleClient):
+        def call(self, uri, args=None, options=None):
+            if uri == "ak.wwise.core.object.setName":
+                self.calls.append((uri, args, options))
+                assert args == {"object": OBJECT_GUID, "value": "Rain"}
+                self.source["name"] = args["value"]
+                self.source["path"] = self.source["path"].removesuffix("OldName") + args["value"]
+                return {}
+            return super().call(uri, args, options)
+
+    env = gateway_env(tmp_path, policy=policy)
+    client = RenameClient()
+
+    def submit(*argv, expected=0):
+        code, payload = waapi_gateway.execute_gateway(
+            ["--state-dir", str(tmp_path / "state"), *argv],
+            env=env, client_factory=lambda _url: client,
+        )
+        assert code == expected, payload
+        return payload
+
+    schema = submit("operation-schema", "object.setName", "--design")
+    started = submit(*schema["business_adapter"]["start"]["next_command"]["gateway_argv"])
+    owner = (started["draft"]["draft_id"], "--task-authority", started["task_authority"])
+    submit("draft-bind-object", *owner, "--expected-revision", "1", "--object-id", OBJECT_GUID)
+    submit("draft-declare-object-change", *owner, "--expected-revision", "2", "--new-name", "Rain")
+    design = submit("draft-check", *owner, "--expected-revision", "3")
+    assert design["design_preview"]["expected"]["expected_name"] == "Rain"
+    binding = (*owner, "--expected-revision", str(design["draft"]["revision"]))
+    return client, submit, binding
+
+
+@pytest.mark.parametrize("policy", ["ask_before_changes", "allow_changes", "read_only"])
+def test_later_rename_request_requires_new_preview(tmp_path, policy):
+    client, submit, binding = reviewed_rename(tmp_path, policy)
+    request = ("draft-check", *binding, "--request-change")
+    if policy == "read_only":
+        refused = submit(*request, expected=2)
+        assert "read_only" in refused["message"]
+        assert "next_command" not in refused
+        return
+
+    checked = submit(*request)
+    assert checked["draft"]["revision"] == 5
+    submit(*request, expected=2)
+    submit("preview-from-draft", *binding, expected=2)
+    preview = submit(*checked["next_command"]["gateway_argv"])
+    assert preview["authorization"]["notice_required"] is True
+    assert preview["executed"] is False
+    if policy == "ask_before_changes":
+        assert preview["state"] == "awaiting_confirmation"
+        assert preview["next_command"]["requires_later_user_message"] is True
+        shown = submit(*preview["next_command"]["gateway_argv"])
+        confirmed = submit(*shown["next_command"]["gateway_argv"])
+        assert confirmed["state"] == "confirmed"
+        submit(*shown["next_command"]["gateway_argv"], expected=2)
+        authorized = confirmed
+    else:
+        assert preview["state"] == "policy_authorized"
+        authorized = preview
+    assert all(uri != "ak.wwise.core.object.setName" for uri, *_ in client.calls)
+    assert authorized["next_command"]["command"] == "execute"
+    execution = submit(*authorized["next_command"]["gateway_argv"])
+    verified = submit(*execution["next_command"]["gateway_argv"])
+    assert verified["verified"] is True
+    submit(*authorized["next_command"]["gateway_argv"], expected=2)
+    assert sum(uri == "ak.wwise.core.object.setName" for uri, *_ in client.calls) == 1
+
+
+def test_reviewed_rename_drift_never_retargets_or_upgrades_policy(tmp_path):
+    client, submit, binding = reviewed_rename(tmp_path, "ask_before_changes")
+    request = ("draft-check", *binding, "--request-change")
+    client.source["id"] = PARENT_GUID
+    rejected = submit(*request, expected=2)
+    assert "next_command" not in rejected
+    assert submit("draft-inspect", *binding[:3])["design_preview"]["targets"][0]["id"] == OBJECT_GUID
+    client.source["id"] = OBJECT_GUID
+
+    calls = len(client.calls)
+    submit("config-set", "--waapi-port", "31338")
+    assert "configuration changed" in submit(*request, expected=2)["message"]
+    submit("config-set", "--waapi-port", "31337", "--project-modification-policy", "allow_changes")
+    assert "Policy changed" in submit(*request, expected=2)["message"]
+    assert len(client.calls) == calls
+
+    submit("config-set", "--project-modification-policy", "ask_before_changes")
+    checked = submit(*request)
+    submit("config-set", "--project-modification-policy", "allow_changes")
+    calls = len(client.calls)
+    refused = submit(*checked["next_command"]["gateway_argv"], expected=2)
+    assert "Policy changed" in refused["message"] and "transaction_id" not in refused
+    assert len(client.calls) == calls

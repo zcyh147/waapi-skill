@@ -149,7 +149,7 @@ def test_expected_disconnect_keeps_missing_response_ambiguous(
         client = FakeClient({GET_INFO_URI: [live_info(year=2022)],
             GET_PROJECT_INFO_URI: [project()], "ak.wwise.debug.testCrash": [native_result]})
         result = execute(list(argv), tmp_path=tmp_path, state_dir=state_dir,
-            version="2022.1", client=client)
+            version="2022.1", client=client, policy="allow_changes")
         calls.extend(client.calls)
         return result
 
@@ -157,16 +157,24 @@ def test_expected_disconnect_keeps_missing_response_ambiguous(
     assert code == 0, started
     draft, authority = started["draft"]["draft_id"], started["task_authority"]
     phase = started
-    for command in ("draft-declare-debug-intent", "draft-check", "preview-from-draft"):
+    for command in ("draft-declare-debug-intent", "draft-check"):
         code, phase = run(command, draft, "--task-authority", authority,
             "--expected-revision", str(phase["draft"]["revision"]))
         assert code == 0, phase
+    handoff = phase["next_command"]["gateway_argv"]
+    code, phase = run(*handoff)
+    assert code == 0, phase
+    assert phase["state"] == "awaiting_confirmation"
+    assert phase["authorization"]["reason"] == "dangerous_host_control_requires_confirmation"
     transaction = phase["transaction_id"]
-    code, shown = run("transaction-show", transaction)
+    code, recovered = run(*handoff)
+    assert code == 0 and recovered["transaction_id"] == transaction, recovered
+    assert recovered["state"] == "awaiting_confirmation"
+    code, shown = run(*recovered["next_command"]["gateway_argv"])
     assert code == 0, shown
-    code, confirmed = run("confirm", transaction, "--confirmation-token", shown["confirmation"]["token"])
+    code, confirmed = run(*shown["next_command"]["gateway_argv"])
     assert code == 0, confirmed
-    code, failed = run("execute", transaction)
+    code, failed = run(*confirmed["next_command"]["gateway_argv"])
     assert code == 2 and failed["state"] == "indeterminate", failed
     assert failed["status"] == "expected_disconnect_indeterminate"
     assert failed["dispatch_accepted"] is accepted
@@ -183,4 +191,6 @@ def test_expected_disconnect_keeps_missing_response_ambiguous(
         assert event["details"]["dispatch_result"]["result"] is None
     code, replay = run("execute", transaction)
     assert code == 2 and replay.get("verified") is not True, replay
+    code, replay = run(*handoff)
+    assert code == 2 and "next_command" not in replay, replay
     assert len([row for row in calls if row[0] == "ak.wwise.debug.testCrash"]) == 1

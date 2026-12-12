@@ -537,7 +537,14 @@ def test_typed_design_describes_capture_without_starting_it(tmp_path: Path) -> N
     assert list(result)[-1] == "agent_result" and result["agent_result"] == result["design_preview"]
     assert result["design_preview"]["operation"] == api
     assert "Starts the profiler capture" in result["design_preview"]["effect"]
+    assert any("fresh typed request" in line for line in result["design_preview"]["limitations"])
     assert result["executed"] is False
     for forbidden in ("confirmation_token", "next_command", "transaction_id", "native_request", "authorization"):
         assert forbidden not in json.dumps(result)
+    code, fresh = submit("request-schema", api)
+    assert code == 0, fresh
+    code, preview = submit(*fresh["continuation"]["gateway_argv"])
+    assert code == 0, preview
+    assert preview["state"] == "awaiting_confirmation"
+    assert preview["next_command"]["requires_later_user_message"] is True
     assert all(uri != api for uri, *_ in client.calls)
