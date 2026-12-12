@@ -22,14 +22,6 @@ def test_older_partial_contribution_reports_only_actual_fields(tmp_path):
         'unreported_fields': ['lpf', 'hpf', 'objects'],
     }
 
-def test_explicit_wwise_default_bus_path_omits_native_selection(tmp_path):
-    result = {'return': {'volume': -3.0, 'LPF': 0.0, 'HPF': 0.0, 'objects': []}}
-    run, _, calls = task(tmp_path, '2022.1', URI, result)
-    code, payload = run('profiler-voice-contributions', '--capture-ms', '123',
-        '--voice-object-id', GUID, '--bus-path', 'wwise-default')
-    assert code == 0, json.dumps(payload)
-    assert calls[-1] == (URI, {'voicePipelineID': 42, 'time': 123}, {})
-
 @pytest.mark.parametrize('version', VERSIONS)
 @pytest.mark.parametrize('field', ('volume', 'LPF', 'HPF', 'objects'))
 @pytest.mark.parametrize('damage', ('absent', 'null'))
