@@ -92,3 +92,14 @@ def _verification(
         business_state_verified,
         verification_scope,
     )
+
+
+def _execution_payload(result: Mapping[str, Any]) -> Mapping[str, Any]:
+    current: Mapping[str, Any] = result
+    for _ in range(3):
+        nested = current.get("result")
+        if isinstance(nested, Mapping):
+            current = nested
+            continue
+        break
+    return current

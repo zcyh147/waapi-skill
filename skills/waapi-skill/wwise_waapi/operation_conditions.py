@@ -368,3 +368,23 @@ def _related_condition_assertions(requirements, *, read):
         assertions.append({"name": f"association owner condition {name} unchanged", "passed": exact and _native_snapshot_equal(metadata, requirement["metadata"]),
                            "evidence": {"rows": rows, "metadata": metadata, "expected": requirement}})
     return assertions, readbacks
+
+
+def guard_class_defaults(*, pre_state, read_call, readbacks, assertions):
+    # Class defaults authorize only genuinely new objects. Re-read the exact
+    # metadata sealed at Preview before dispatching their single creation call.
+    assertions.extend(_new_object_class_metadata_assertions(pre_state, read=read_call, readbacks=readbacks))
+    if isinstance(pre_state, Mapping):
+        condition_nodes = [*pre_state.get("object_create_nodes", []), *pre_state.get("object_set_nodes", [])]
+        if isinstance(pre_state.get("plugin_creation_guard"), Mapping):
+            condition_nodes.append(pre_state["plugin_creation_guard"])
+        for node in condition_nodes:
+            for evidence in node.get("new_object_default_evidence", []):
+                for proof in evidence.get("override_applicability", []):
+                    from .override_applicability import proof_current
+                    assertions.append({"name": "new user-send override applicability proof unchanged",
+                        "passed": proof_current(proof, read=read_call), "evidence": proof})
+                for rule in evidence.get("structural_visibility", []):
+                    from .new_object_defaults import structural_bus_proof_current
+                    assertions.append({"name": "new non-master bus class/source/parent proof unchanged",
+                        "passed": structural_bus_proof_current(rule["proof"], read=read_call), "evidence": rule["proof"]})
