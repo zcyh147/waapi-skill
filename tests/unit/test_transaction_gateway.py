@@ -19,7 +19,7 @@ import pytest  # pyright: ignore[reportMissingImports]
 from tests.support.canonical_preview import bind_canonical_preview_fixture
 from tests.support.compound_undo import compound_undo_request
 
-from wwise_waapi import gateway_config, gateway_connection, gateway_copy, gateway_dispatch
+from wwise_waapi import gateway_config, gateway_connection, gateway_copy, gateway_dispatch, gateway_operations
 from wwise_waapi.builders.schema import validate_semantic_payload  # pyright: ignore[reportMissingImports]
 from wwise_waapi.canonical import canonical_sha256
 from wwise_waapi.execution_contracts import (  # pyright: ignore[reportMissingImports]
@@ -1608,14 +1608,14 @@ def test_compact_operations_reconstructs_detailed_directory_without_loss(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     full_directories = []
-    discover = waapi_gateway.discover_business_routes
+    discover = gateway_operations.discover_business_routes
 
     def capture_full_directory(*args):
         rows = discover(*args)
         full_directories.append(json.loads(json.dumps(rows)))
         return rows
 
-    monkeypatch.setattr(waapi_gateway, "discover_business_routes", capture_full_directory)
+    monkeypatch.setattr(gateway_operations, "discover_business_routes", capture_full_directory)
     code, compact = execute(["operations"], tmp_path=tmp_path, version=version)
     detail_code, detail = execute(
         ["operations", "--detail"], tmp_path=tmp_path, version=version,

@@ -25,6 +25,11 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_operation_schema import (  # noqa: E402
+    describe_operation_schema,
+    operation_composer_input_contract,
+)
+from wwise_waapi.gateway_operations import list_gateway_operations  # noqa: E402
 from wwise_waapi.gateway_schema_binding import (  # noqa: E402
     operation_draft_schema_digest,
     public_typed_contract,
@@ -174,14 +179,14 @@ from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMi
 )
 from wwise_waapi.authoring_layout import (  # noqa: E402
     LAYOUT_READS, LAYOUT_READ_URIS, LAYOUT_VERSIONS, MAX_LAYOUT_RESULT_BYTES,
-    layout_read_arguments, layout_read_contract, layout_catalog_rows, validate_layout_read_result, layout_identity_rows,
+    layout_read_arguments, layout_read_contract, validate_layout_read_result, layout_identity_rows,
 )
 from wwise_waapi.layout_blueprint import validate_blueprint  # noqa: E402
-from wwise_waapi.authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, VERSIONS as MODEL_VERSIONS, model_business_contract, model_catalog_rows, validate_model_plan, model_resource_roles, creation_resource_receipt, canonical_state_result, model_file_audit  # noqa: E402
+from wwise_waapi.authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, VERSIONS as MODEL_VERSIONS, model_business_contract, validate_model_plan, model_resource_roles, creation_resource_receipt, canonical_state_result, model_file_audit  # noqa: E402
 from wwise_waapi.authoring_resources import AuthoringResourceStore  # noqa: E402
 from wwise_waapi.authoring_layout_handles import LayoutHandleStore, LayoutHandleError  # noqa: E402
 from wwise_waapi.authoring_layout_business import (  # noqa: E402
-    LAYOUT_MUTATION_URIS, LAYOUT_SET_URI, LAYOUT_GET_OR_CREATE_URI, LAYOUT_CLOSE_URI, LAYOUT_UNDOCK_URI, LAYOUT_DOCK_URI, LAYOUT_SPLITTER_URI, LAYOUT_RESET_URI, layout_mutation_versions, layout_business_contract_data, layout_business_catalog_rows, layout_binding_descriptor, validate_layout_call,
+    LAYOUT_MUTATION_URIS, LAYOUT_SET_URI, LAYOUT_GET_OR_CREATE_URI, LAYOUT_CLOSE_URI, LAYOUT_UNDOCK_URI, LAYOUT_DOCK_URI, LAYOUT_SPLITTER_URI, LAYOUT_RESET_URI, layout_mutation_versions, layout_business_contract_data, layout_binding_descriptor, validate_layout_call,
 )
 from wwise_waapi.canonical import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     canonical_json_bytes,
@@ -231,7 +236,6 @@ from wwise_waapi.metadata_discovery import (  # noqa: E402  # pyright: ignore[re
     MAX_METADATA_DISCOVERY_QUERY_CHARS,
     MAX_METADATA_DISCOVERY_TOTAL_QUERY_CHARS,
     discover_metadata,
-    metadata_candidate_limit_contract,
     metadata_typed_value_type,
 )
 from wwise_waapi.host_paths import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -306,7 +310,6 @@ from wwise_waapi.typed_requests import (  # noqa: E402  # pyright: ignore[report
     typed_schema_lineage_root_fact,
     typed_schema_lineage_root_business_pointer,
     typed_schema_lineage_token,
-    typed_container_command_contract,
 )
 from wwise_waapi.typed_queries import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     ADVANCED_TYPED_QUERY_OPERATION,
@@ -342,8 +345,6 @@ from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[r
     UNDO_GROUP_MEMBER_URIS,
 )
 from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    BUSINESS_DECLARATION_INPUT_MODE,
-    COMPOSER_INPUT_MODE,
     INLINE_TYPED_INPUT_MODE,
     OPERATION_REQUEST_CONTRACT,
     PREPARED_OPERATION_CONTRACT,
@@ -377,7 +378,6 @@ from wwise_waapi.typed_operations import (  # noqa: E402  # pyright: ignore[repo
     TypedOperationInputError,
     compound_business_child_operations,
     draft_operation_request_contract,
-    inline_operation_contract,
     materialize_inline_operation_request,
 )
 from wwise_waapi.operation_drafts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
@@ -403,7 +403,6 @@ from wwise_waapi.audio_import_business_contracts import (  # noqa: E402  # pyrig
 from wwise_waapi.console_project_operations import CLI_PROJECT_FILE_URIS, CONSOLE_PROJECT_LOAD_URIS, exact_console_project_absence
 from wwise_waapi.cli_console_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     CLI_CONSOLE_BUSINESS_OPERATIONS,
-    cli_console_business_catalog_rows,
     cli_console_business_contract_data,
     cli_console_business_versions,
 )
@@ -414,7 +413,6 @@ from wwise_waapi.cli_console_business_cli import (  # noqa: E402  # pyright: ign
 )
 from wwise_waapi.host_ui_debug_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     HOST_UI_DEBUG_BUSINESS_OPERATIONS,
-    host_ui_debug_business_catalog_rows,
     host_ui_debug_business_contract_data,
     host_ui_debug_business_versions,
 )
@@ -428,7 +426,6 @@ from wwise_waapi.host_ui_debug_business import (  # noqa: E402  # pyright: ignor
     MAX_HOST_PLAN_BYTES, MAX_COLLECTION_ITEMS, MAX_TEXT_BYTES, MAX_PATH_BYTES,
 )
 from wwise_waapi.core_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    core_business_catalog_rows,
     core_business_contract_data,
     core_business_operations,
     core_business_role_live_type,
@@ -438,7 +435,6 @@ from wwise_waapi.core_business import (  # noqa: E402  # pyright: ignore[reportM
     materialize_core_business_request,
 )
 from wwise_waapi.project_setting_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    project_setting_business_catalog_rows,
     project_setting_business_contract_data,
     project_setting_business_operations,
     project_setting_business_versions,
@@ -446,7 +442,6 @@ from wwise_waapi.project_setting_business_contracts import (  # noqa: E402  # py
 from wwise_waapi.source_control_business_contracts import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     SOURCE_CONTROL_GET_SOURCE_FILES_URI,
     SOURCE_CONTROL_SET_PROVIDER_URI,
-    source_control_business_catalog_rows,
     source_control_business_contract_data,
     source_control_business_draft_operations,
     source_control_business_operations,
@@ -465,7 +460,6 @@ from wwise_waapi.media_build_business_contracts import (  # noqa: E402  # pyrigh
     PEAKS_REGION_URI,
     PEAKS_TRIMMED_URI,
     SOUNDBANK_GET_INCLUSIONS_URI,
-    media_build_business_catalog_rows,
     media_build_business_contract_data,
     media_build_business_operations,
     media_build_business_versions,
@@ -489,7 +483,6 @@ from wwise_waapi.runtime_inspection_business_contracts import (  # noqa: E402  #
     TRANSPORT_DESTROY_URI,
     TRANSPORT_EXECUTE_ACTION_URI,
     TRANSPORT_GET_STATE_URI,
-    runtime_inspection_business_catalog_rows,
     runtime_transport_requires_authoring,
     runtime_log_observation_support,
     runtime_inspection_business_contract_data,
@@ -538,7 +531,6 @@ from wwise_waapi.soundengine_business_contracts import (  # noqa: E402  # pyrigh
     UNLOAD_BANK_URI,
     UNREGISTER_GAME_OBJECT_URI,
     soundengine_control_business_contract_data,
-    soundengine_control_business_catalog_rows,
     soundengine_control_business_operations,
     soundengine_control_business_read_operations,
     soundengine_control_business_versions,
@@ -621,7 +613,6 @@ from wwise_waapi.operation_composer import (  # noqa: E402  # pyright: ignore[re
     composition_projection,
     operation_draft_public_projection,
     operation_draft_construction_boundary,
-    operation_composer_contract,
     operation_composer_digest,
     parse_typed_action_cli_arguments,
     parse_typed_action_cli_argument_sequence,
@@ -663,9 +654,6 @@ from wwise_waapi.transactions import (  # noqa: E402  # pyright: ignore[reportMi
     TransactionState,
     TransactionStore,
     new_transaction_id,
-)
-from wwise_waapi.versions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    SUPPORTED_WWISE_VERSION_KEYS,
 )
 
 
@@ -5195,502 +5183,6 @@ def preflight_json_inputs(args: argparse.Namespace) -> None:
         return
 
 
-_LEGACY_OPERATION_PROJECTION_FIELDS = frozenset(
-    {
-        "request_contract",
-        "required_arguments",
-        "optional_arguments",
-        "additional_properties",
-        "argument_contract",
-        "constraints",
-        "identity_contract",
-        "parent_child_contract",
-        "file_read_policy",
-        "preview_owns",
-    }
-)
-
-
-def composer_operation_projection(
-    spec: Any,
-    *,
-    version: str | None,
-) -> dict[str, Any]:
-    """Return normal discovery without a copyable Legacy request shape.
-
-    Descriptive constraints remain useful model-facing routing facts.  Only
-    the machine request document and its duplicated field schema are removed;
-    the typed operation/Composer contract below owns executable construction.
-    """
-
-    projection = spec.as_dict(version=version)
-    for field in _LEGACY_OPERATION_PROJECTION_FIELDS:
-        projection.pop(field, None)
-    modes = (
-        {operation_input_mode(spec.name, version)}
-        if version is not None and version in spec.supported_versions
-        else {
-            operation_input_mode(spec.name, supported_version)
-            for supported_version in spec.supported_versions
-        }
-    )
-    if modes != {BUSINESS_DECLARATION_INPUT_MODE}:
-        for field in ("constraints", "identity_contract", "parent_child_contract"):
-            value = spec.as_dict(version=version).get(field)
-            if value is not None:
-                projection[field] = value
-    if spec.name in {
-        "debug.restartWaapiServers",
-        "debug.testAssert",
-        "debug.testCrash",
-    }:
-        projection.pop("constraints", None)
-    return projection
-
-
-def operation_composer_input_contract(
-    operation: str,
-    version: str,
-    *,
-    inventory: bool = False,
-) -> dict[str, Any]:
-    """Project the single normal Composer entry and its typed lifecycle."""
-
-    contract = operation_composer_contract(operation, version)
-    if inventory:
-        fragments = contract.get("registry_fragments")
-        if fragments is not None:
-            fragments = require_mapping(
-                fragments,
-                "operation Composer registry fragments",
-            )
-            source_schema_digest = fragments["source_schema_digest"]
-        else:
-            source_schema_digest = contract.get("typed_request_schema_digest")
-            if not isinstance(source_schema_digest, str) or not source_schema_digest:
-                raise GatewayInputError(
-                    "operation Composer typed request schema digest must be a non-empty string"
-                )
-        return {
-            "contract": contract["contract"],
-            "operation": operation,
-            "version": version,
-            "action_contract": contract["action_contract"],
-            "actions": list(contract["actions"]),
-            "limits": dict(contract["limits"]),
-            "registry_source_schema_digest": source_schema_digest,
-            "inspect_with": f"operation-schema {operation}",
-        }
-    start_preconditions = contract.get("start_preconditions")
-    fragments = contract.get("registry_fragments")
-    if isinstance(start_preconditions, Mapping):
-        exact_preconditions = dict(start_preconditions)
-        if exact_preconditions.get("dynamic_metadata_before_draft_start") is True:
-            exact_preconditions["next_step_decision"] = (
-                "metadata discover when required; otherwise draft-start"
-            )
-            contract = {**contract, "start_preconditions": exact_preconditions}
-    if isinstance(start_preconditions, Mapping) and isinstance(fragments, Mapping):
-        default_container = next(
-            (
-                fragments.get(key)
-                for key in (
-                    "default_container_target_contract",
-                    "default_container_parent_contract",
-                )
-                if isinstance(fragments.get(key), Mapping)
-            ),
-            None,
-        )
-        metadata_scope = (
-            default_container.get("dynamic_actor_mixer_metadata_scope")
-            if isinstance(default_container, Mapping)
-            else None
-        )
-        actor_mixer_type = (
-            metadata_scope.get("actor_mixer_object_type")
-            if isinstance(metadata_scope, Mapping)
-            else None
-        )
-        if isinstance(actor_mixer_type, str) and actor_mixer_type:
-            exact_preconditions = dict(contract["start_preconditions"])
-            exact_preconditions["reviewed_default_container_metadata_argv"] = {
-                "applies_when": (
-                    "all requested targets use the Registry-resolved default "
-                    "Actor-Mixer container scope"
-                ),
-                "gateway_argv_template": [
-                    "metadata",
-                    "discover",
-                    "--object-type",
-                    actor_mixer_type,
-                    "--query",
-                    "<requested-field-name>",
-                    "--limit",
-                    "<derived-from-query-count>",
-                ],
-                "replace_only": ["<requested-field-name>"],
-                "query_policy": {
-                    "include_only_requested_dynamic_property_or_reference_tokens": True,
-                    "known_target_fields_are_not_queries": [
-                        "name",
-                        "notes",
-                        "platform",
-                        "list_mode",
-                        "on_name_conflict",
-                    ],
-                },
-                "limit_by_query_count": metadata_candidate_limit_contract(),
-            }
-            contract = {**contract, "start_preconditions": exact_preconditions}
-    generic_typed_action_argv = {
-        "add_typed_fact": [
-            "--fact-action", "ACTION", "--field-handle", "HANDLE",
-            "[--value-type TYPE]", "[--fact-value VALUE]", "[--key KEY]",
-        ],
-        "correct_typed_fact": [
-            "--fact-handle", "HANDLE", "--fact-action", "ACTION",
-            "--field-handle", "HANDLE", "[--value-type TYPE]",
-            "[--fact-value VALUE]", "[--key KEY]",
-        ],
-        "remove_typed_fact": ["--fact-handle", "HANDLE"],
-    }
-    fact_action_argv = {
-        "set": [
-            "--fact-action", "set", "--field-handle", "HANDLE",
-            "--value-type", "TYPE", "--fact-value", "VALUE",
-        ],
-        "append": [
-            "--fact-action", "append", "--field-handle", "HANDLE",
-            "--value-type", "TYPE", "--fact-value", "VALUE",
-        ],
-        "present": [
-            "--fact-action", "present", "--field-handle", "HANDLE",
-        ],
-        "choose": [
-            "--fact-action", "choose", "--field-handle", "HANDLE",
-            "--fact-value", "CHOICE_HANDLE",
-        ],
-        "choose-dynamic": [
-            "--fact-action", "choose-dynamic", "--field-handle", "HANDLE",
-            "--key", "KEY", "--fact-value", "CHOICE_HANDLE",
-        ],
-        "map-put": [
-            "--fact-action", "map-put", "--field-handle", "HANDLE",
-            "--key", "KEY", "--value-type", "TYPE",
-            "--fact-value", "VALUE",
-        ],
-    }
-    action_argv_by_operation = {
-        "object.set": {
-            "set_request_option": ["--option", "NAME", "TYPE", "VALUE"],
-            "clear_request_option": ["--option", "NAME"],
-            "add_target": [
-                "--target", "SELECTOR_KIND", "SELECTOR_VALUES...",
-                "[--name VALUE]", "[--notes VALUE]", "[--platform VALUE]",
-                "[--list-mode VALUE]", "[--on-name-conflict VALUE]",
-                "[--property NAME TYPE VALUE]...",
-                "[--reference NAME SELECTOR_KIND SELECTOR_VALUES...]...",
-            ],
-            "set_target_field": [
-                "--target-handle", "HANDLE", "--field", "NAME", "TYPE", "VALUE"
-            ],
-            "clear_target_field": ["--target-handle", "HANDLE", "--field", "NAME"],
-            "set_property": [
-                "--target-handle", "HANDLE", "--property", "NAME", "TYPE", "VALUE"
-            ],
-            "remove_property": ["--target-handle", "HANDLE", "--property", "NAME"],
-            "set_reference": [
-                "--owner-handle", "HANDLE", "--reference", "NAME",
-                "SELECTOR_KIND", "SELECTOR_VALUES...",
-            ],
-            "remove_reference": ["--owner-handle", "HANDLE", "--reference", "NAME"],
-            "add_child": [
-                "--parent-handle", "HANDLE", "--type", "TYPE", "--name", "NAME"
-            ],
-            "set_node_field": [
-                "--node-handle", "HANDLE", "--field", "NAME", "TYPE", "VALUE"
-            ],
-            "clear_node_field": ["--node-handle", "HANDLE", "--field", "NAME"],
-            "set_node_property": [
-                "--node-handle", "HANDLE", "--property", "NAME", "TYPE", "VALUE"
-            ],
-            "remove_node_property": ["--node-handle", "HANDLE", "--property", "NAME"],
-            "remove_node": ["--node-handle", "HANDLE"],
-            "add_list": ["--target-handle", "HANDLE", "--list", "NAME"],
-            "remove_list": ["--list-handle", "HANDLE"],
-            "add_list_member": [
-                "--list-handle", "HANDLE", "--type", "TYPE", "--name", "NAME"
-            ],
-            "remove_target": ["--target-handle", "HANDLE"],
-            "add_import_file": [
-                "--owner-handle", "HANDLE", "(--audio-file PATH | --audio-file-base64 DATA)",
-                "[--originals-subfolder VALUE]", "[--language VALUE]", "[--object-type VALUE]",
-            ],
-            "set_import_file_field": [
-                "--file-handle", "HANDLE", "--field", "NAME", "TYPE", "VALUE"
-            ],
-            "clear_import_file_field": ["--file-handle", "HANDLE", "--field", "NAME"],
-            "remove_import_file": ["--file-handle", "HANDLE"],
-            "set_import_option": [
-                "--owner-handle", "HANDLE", "--option", "NAME", "TYPE", "VALUE"
-            ],
-            "clear_import_option": ["--owner-handle", "HANDLE", "--option", "NAME"],
-            "remove_import": ["--owner-handle", "HANDLE"],
-        },
-        **{
-            operation_name: generic_typed_action_argv
-            for operation_name in DRAFT_TYPED_OPERATIONS
-        },
-    }
-    operation_argv = action_argv_by_operation[operation]
-    if not set(contract["actions"]).issubset(operation_argv):
-        raise RuntimeError("Operation Composer CLI vocabulary is incomplete")
-    action_argv = {
-        action_name: operation_argv[action_name]
-        for action_name in contract["actions"]
-    }
-    selector_kinds = [
-        "id-string VALUE",
-        "id-integer VALUE",
-        "path VALUE",
-        "exact-type-name TYPE NAME",
-        "direct-child TYPE PARENT_SELECTOR...",
-        "scoped-name TYPE NAME PARENT_SELECTOR...",
-    ]
-    apply_contract = {
-        "subcommand": "draft-apply",
-        "action_flag": "--action",
-        "gateway_argv": [
-            "draft-apply",
-            "<draft_id>",
-            "--task-authority",
-            "<task_authority>",
-            "--expected-revision",
-            "<revision>",
-            "--compact",
-            "--facts",
-            "--action",
-            "<action-name>",
-            "<typed-fact-arguments>",
-        ],
-        "action_argv": action_argv,
-        **(
-            {"fact_action_argv": fact_action_argv}
-            if "add_typed_fact" in action_argv
-            else {}
-        ),
-        "scalar_types": ["string", "number", "integer", "boolean"],
-        **(
-            {
-                "scalar_type_discipline": {
-                    "cli_type_source": "scalar_types",
-                    "metadata_type_tokens_as_cli_types": "invalid",
-                    "metadata_examples": {"Real64": "number", "int16": "integer"},
-                }
-            }
-            if operation in {"audio.import", "object.set"}
-            else {}
-        ),
-        **(
-            {"selector_kinds": selector_kinds}
-            if any(
-                "SELECTOR" in token
-                for tokens in action_argv.values()
-                for token in tokens
-            )
-            else {}
-        ),
-        "bind_from_prior_response": [
-            "draft_id",
-            "task_authority",
-            "revision",
-        ],
-        "revision_discipline": {
-            "mode": "one_ordered_atomic_batch_then_read",
-            "action_count": {
-                "minimum": 1,
-                "maximum": MAX_TYPED_ACTIONS_PER_APPLY,
-            },
-            "batch_fill": {
-                "mode": "greedy_schema_order",
-                "rule": (
-                    "append the next complete handle-independent action while it "
-                    "fits; execute a shorter batch only when the next action "
-                    "depends on a returned handle or no action remains"
-                ),
-                "split_one_complete_action": "forbidden",
-            },
-            "repeat_complete_action_group": [
-                "--action",
-                "<action-name>",
-                "<typed-fact-arguments>",
-            ],
-            "revision_delta": "action_count",
-            "failure": "unchanged",
-            "expected_revision_source": "/draft/revision",
-            "next_action_template_source": (
-                "/draft/next_action_binding/fixed_argv_prefix"
-            ),
-            "precompute_or_increment_revision": False,
-        },
-    }
-    public_contract = {
-        key: value
-        for key, value in contract.items()
-        if key != "start_preconditions"
-    }
-    has_start_preconditions = "start_preconditions" in contract
-    lock_draft_start = has_start_preconditions and operation in {
-        "audio.import",
-        "object.set",
-    }
-    start: dict[str, Any] = {}
-    if has_start_preconditions:
-        start["preconditions"] = dict(contract["start_preconditions"])
-    subcommand_key = (
-        "subcommand_after_preconditions" if lock_draft_start else "subcommand"
-    )
-    gateway_argv_key = (
-        "gateway_argv_after_preconditions" if lock_draft_start else "gateway_argv"
-    )
-    start[subcommand_key] = "draft-start"
-    start[gateway_argv_key] = ["draft-start", operation]
-    if not has_start_preconditions:
-        start["copy_instruction"] = {
-            "contract": OPERATION_DRAFT_COMMAND_COPY_INSTRUCTION_CONTRACT,
-            "source_field": "gateway_argv",
-            "action": "append_to_packaged_gateway_prefix_and_execute_verbatim",
-            "forbidden_transformations": [
-                "reconstruct",
-                "shorten",
-                "normalize",
-                "substitute_path_segments",
-                "select_another_field",
-            ],
-        }
-        start["precondition_discipline"] = {
-            "metadata_discover_allowed_only_when": (
-                "preconditions is present and selects metadata"
-            ),
-            "when_preconditions_absent": "execute_gateway_argv_now",
-            "infer_metadata_from_operation_constraints": False,
-        }
-    return {
-        "start": start,
-        **public_contract,
-        "dynamic_container_commands": {
-            "map_value": "request-map-container",
-            "array_item": "request-array-item",
-            "schema_digest": contract.get("typed_request_schema_digest"),
-            **typed_container_command_contract(
-                operation,
-                str(contract.get("typed_request_schema_digest")),
-            ),
-            "draft_binding": False,
-            "scalar_map_entry_action": (
-                "use draft-apply add_typed_fact with fact-action map-put directly; "
-                "request-map-container is only for an object or array value"
-            ),
-            "sequence": (
-                "root argv is only for top-level handles; returned children use the "
-                "matching nested argv unchanged; then append/map-put that child; "
-                "disclosure never consumes or changes the Draft revision; never "
-                "mix schema digest with parent lineage; add --member-key only when "
-                "branch_disclosure returns it"
-            ),
-        },
-        "apply": apply_contract,
-        "check": {
-            "subcommand": "draft-check",
-            "gateway_argv": [
-                "draft-check",
-                "<draft_id>",
-                "--task-authority",
-                "<task_authority>",
-                "--expected-revision",
-                "<revision>",
-            ],
-        },
-        "seal": {
-            "subcommand": "preview-from-draft",
-            "gateway_argv": [
-                "preview-from-draft",
-                "<draft_id>",
-                "--task-authority",
-                "<task_authority>",
-                "--expected-revision",
-                "<revision>",
-                "--apply",
-            ],
-        },
-        "cancel": {
-            "subcommand": "draft-cancel",
-            "gateway_argv": [
-                "draft-cancel",
-                "<draft_id>",
-                "--task-authority",
-                "<task_authority>",
-                "--expected-revision",
-                "<revision>",
-            ],
-        },
-        "check_subcommand": "draft-check",
-        "seal_subcommand": "preview-from-draft",
-        "cancel_subcommand": "draft-cancel",
-        "complete_request_authored_by_gateway": True,
-    }
-
-
-def discover_business_routes(
-    business_rows: Sequence[Mapping[str, Any]], versions: Sequence[str],
-) -> list[dict[str, Any]]:
-    """Expose business adapters and closed fixed/zero-input routes, not wire schemas."""
-    catalog = CapabilityCatalog()
-    declared = {row["api"]: row for row in business_rows}
-    rows: dict[str, dict[str, Any]] = {}
-    for version in versions:
-        for entry in catalog.authoring_ui_entries(version):
-            if entry.item_type != "function" or entry.preferred_route == "unsupported_boundary":
-                continue
-            declaration = declared.get(entry.uri)
-            if declaration is not None:
-                if version not in declaration["supported_versions"]:
-                    continue
-                intent = declaration["intent"]
-            else:
-                # Named operations already have their own catalog section.
-                if any(name != "waapi.call" for name in entry.transaction_operations):
-                    continue
-                if entry.preferred_route != "fixed_command":
-                    if entry.preferred_route not in {"manifest_dispatch", "transaction_operation"}:
-                        continue
-                    if public_typed_contract(version, entry.uri).fields:
-                        continue
-                intent = entry.schema.get("description", entry.uri).split("\n", 1)[0]
-            if entry.uri not in rows:
-                rows[entry.uri] = {
-                    "api": entry.uri,
-                    "intent": intent,
-                    "supported_versions": [],
-                    "next_command": (
-                        ["status"] if entry.uri == "ak.wwise.core.getInfo"
-                        else ["request-schema", entry.uri]
-                    ),
-                    "host_surface_by_version": {},
-                }
-            rows[entry.uri]["supported_versions"].append(version)
-            rows[entry.uri]["host_surface_by_version"][version] = (
-                entry.host_surface or "live_host_checked"
-            )
-    for row in rows.values():
-        surfaces = set(row["host_surface_by_version"].values())
-        row["host_surface"] = next(iter(surfaces)) if len(surfaces) == 1 else "version_dependent"
-        if len(surfaces) == 1:
-            del row["host_surface_by_version"]
-    return [rows[uri] for uri in sorted(rows)]
-
-
 def fixed_command_route_payload(capability: CapabilityRecord) -> dict[str, Any]:
     """Describe one deep fixed route without exposing its native request schema."""
     from wwise_waapi.media_pool_field_discovery import media_pool_field_discovery_contract
@@ -8048,385 +7540,9 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
     if args.command == "query-schema":
         return describe_query_schema(args, env=env)
     if args.command == "operations":
-        versions = (
-            tuple(SUPPORTED_WWISE_VERSION_KEYS)
-            if args.detail else resolve_catalog_versions(args, env=env)
-        )
-        operations: list[dict[str, Any]] = []
-        for spec in list_operation_specs():
-            if spec.name == "waapi.call" or not set(versions).intersection(spec.supported_versions):
-                continue
-            modes = {
-                version: operation_input_mode(spec.name, version)
-                for version in spec.supported_versions
-            }
-            if not args.detail:
-                operations.append(
-                    {
-                        "name": spec.name,
-                        "summary": spec.summary,
-                    }
-                )
-                continue
-            if BUSINESS_DECLARATION_INPUT_MODE in modes.values():
-                projection = composer_operation_projection(spec, version=None)
-                projection["input_modes_by_version"] = modes
-                projection["business_contracts_by_version"] = {
-                    version: operation_business_contract(spec.name, version)
-                    for version, mode in modes.items()
-                    if mode == BUSINESS_DECLARATION_INPUT_MODE
-                }
-                operations.append(projection)
-                continue
-            if COMPOSER_INPUT_MODE not in modes.values():
-                if INLINE_TYPED_INPUT_MODE in modes.values():
-                    projection = composer_operation_projection(spec, version=None)
-                    projection["input_modes_by_version"] = modes
-                    operations.append(projection)
-                else:
-                    operations.append(spec.as_dict())
-                continue
-            projection = composer_operation_projection(spec, version=None)
-            projection["composer_contracts_by_version"] = {
-                version: operation_composer_input_contract(
-                    spec.name,
-                    version,
-                    inventory=True,
-                )
-                for version, mode in modes.items()
-                if mode == COMPOSER_INPUT_MODE
-            }
-            operations.append(projection)
-        request_schema_routes = list(
-            (
-                *layout_catalog_rows(),
-                *layout_business_catalog_rows(),
-                *model_catalog_rows(),
-                *cli_console_business_catalog_rows(),
-                *host_ui_debug_business_catalog_rows(),
-                *core_business_catalog_rows(),
-                *media_build_business_catalog_rows(),
-                *runtime_inspection_business_catalog_rows(),
-                *soundengine_control_business_catalog_rows(),
-                *project_setting_business_catalog_rows(),
-                *source_control_business_catalog_rows(),
-            )
-        )
-        request_schema_routes = discover_business_routes(request_schema_routes, versions)
-        payload = {
-            "contract": GATEWAY_RESULT_CONTRACT,
-            "ok": True,
-            "status": "ok",
-            "command": "operations",
-            "offline": True,
-            "versions": list(versions),
-            "host_scope": (
-                "packaged Console plus reviewed Authoring routes; offline discovery "
-                "does not prove live availability; live getInfo selects the host"
-            ),
-            "routing_precedence": {
-                "primary_media_import": {
-                    "match_terms": [
-                        "import media",
-                        "reimport media",
-                        "replace existing media",
-                        "replace media source",
-                        "导入媒体",
-                        "重新导入",
-                        "替换媒体",
-                    ],
-                    "choose": ["operation-schema", "audio.import"],
-                    "takes_precedence_over": [
-                        "operation-schema",
-                        "object.set",
-                    ],
-                    "rule": (
-                        "a primary media import, reimport, or media "
-                        "replacement uses audio.import even when it also "
-                        "updates properties, references, Events, or Switch "
-                        "assignments"
-                    ),
-                },
-                "explicit_cli_soundbank_generation": {
-                    "match_terms": [
-                        "WwiseConsole",
-                        "CLI",
-                        "command-line",
-                        "命令行",
-                    ],
-                    "choose": [
-                        "request-schema",
-                        "ak.wwise.cli.generateSoundbank",
-                    ],
-                    "takes_precedence_over": [
-                        "operation-schema",
-                        "soundbank.generate",
-                    ],
-                    "rule": (
-                        "explicit command-line SoundBank generation uses the "
-                        "exact reflected CLI URI"
-                    ),
-                },
-                "exact_authoring_ui_command_id": {
-                    "match_example": "SaveProject",
-                    "choose": ["operation-schema", "ui.commands.execute"],
-                    "takes_precedence_over": [
-                        "request-schema",
-                        "ak.wwise.core.project.save",
-                    ],
-                    "rule": (
-                        "an exact CamelCase Wwise Authoring command ID named "
-                        "by the user is not a generic connected-project action"
-                    ),
-                },
-                "single_existing_object_edit": {
-                    "choose_by_outcome": {
-                        "rename": ["operation-schema", "object.setName"],
-                        "notes": ["operation-schema", "object.setNotes"],
-                        "scalar_property": [
-                            "operation-schema",
-                            "object.setProperty",
-                        ],
-                        "reference": [
-                            "operation-schema",
-                            "object.setReference",
-                        ],
-                    },
-                    "takes_precedence_over": [
-                        "operation-schema",
-                        "object.set",
-                    ],
-                    "rule": (
-                        "one existing object's one requested edit uses its "
-                        "dedicated route; object.set is only for a larger "
-                        "atomic outcome"
-                    ),
-                },
-            },
-            "count": len(operations),
-            "implemented_count": sum(
-                spec.implemented is True
-                for spec in list_operation_specs()
-                if spec.name != "waapi.call" and set(versions).intersection(spec.supported_versions)
-            ),
-            "operations": operations,
-            "request_schema_route_count": len(request_schema_routes),
-            "request_schema_routes": request_schema_routes,
-            "request_schema_command_template": ["request-schema", "<api>"],
-            "detail_available": True,
-            "selection_guidance": {
-                "connected_project_save": {
-                    "choose": [
-                        "request-schema",
-                        "ak.wwise.core.project.save",
-                    ],
-                    "use_when": (
-                        "the user asks to save the connected project without "
-                        "naming a UI command ID"
-                    ),
-                    "never_substitute": [
-                        "operation-schema",
-                        "ui.commands.execute",
-                    ],
-                },
-                "game_parameter_creation": {
-                    "choose": ["operation-schema", "object.create"],
-                    "use_when": "the user asks to create a new Game Parameter, including its minimum, maximum and default value",
-                    "field_discovery": "discover GameParameter class fields Min, Max and InitialValue before declaring the new object",
-                    "never_substitute": ["ak.wwise.core.gameParameter.setRange"],
-                },
-                "game_parameter_range": {
-                    "choose": [
-                        "request-schema",
-                        "ak.wwise.core.gameParameter.setRange",
-                    ],
-                    "use_when": (
-                        "the user asks to change one existing Game Parameter minimum and "
-                        "maximum, with dependent-curve handling, on a version that exposes this route"
-                    ),
-                    "avoid_when": "creating a new parameter or setting its default InitialValue; setRange does neither",
-                    "never_substitute": [
-                        "operation-schema",
-                        "object.setProperty",
-                        "object.set",
-                    ],
-                },
-                "profiler_data_capture": {
-                    "choose": [
-                        "request-schema",
-                        "ak.wwise.core.profiler.enableProfilerData",
-                    ],
-                    "use_when": (
-                        "the user asks to enable or disable named Profiler "
-                        "capture data"
-                    ),
-                    "never_guess_uri": True,
-                },
-                "runtime_event_action": {
-                    "choose": [
-                        "request-schema",
-                        "ak.soundengine.executeActionOnEvent",
-                    ],
-                    "use_when": (
-                        "the user asks to stop, pause, resume, or break one "
-                        "runtime Event"
-                    ),
-                    "never_substitute": [
-                        "operation-schema",
-                        "object.set",
-                    ],
-                },
-            },
-        }
-        if not args.detail:
-            route_defaults = {
-                "supported_versions": list(versions),
-                "host_surface": "wwise-console",
-            }
-            namespace_defaults = {"ak.wwise.ui.layout.": {"host_surface": "wwise-authoring",
-                "supported_versions": [version for version in versions if version in LAYOUT_VERSIONS]},
-                "ak.wwise.ui.": {"host_surface": "wwise-authoring"},
-                "ak.soundengine.": {"intent": "perform one closed SoundEngine runtime business operation"},
-                "ak.wwise.core.profiler.": {"intent": "read bounded Profiler state from a named time position and result view",
-                    "host_requirement": "wwise-console-or-authoring"},
-                "ak.wwise.core.remote.": {"intent": "connect Authoring to one exact remote runtime or Profiler capture",
-                    "host_requirement": "wwise-authoring"},
-                "ak.wwise.core.transport.": {"intent": "create, inspect, or control a versioned audition transport",
-                    "host_requirement": "wwise-authoring"}}
-            for prefix, defaults in namespace_defaults.items():
-                # Inheritance must not invent optional fields on routes whose
-                # full catalog row omitted them.
-                matching_rows = [row for row in request_schema_routes if row["api"].startswith(prefix)]
-                for key in tuple(defaults):
-                    if any(key not in row for row in matching_rows):
-                        defaults.pop(key)
-            def defaults_for_route(api: str) -> dict[str, Any]:
-                matching = [prefix for prefix in namespace_defaults if api.startswith(prefix)]
-                return {**route_defaults, **(namespace_defaults[max(matching, key=len)] if matching else {})}
-            payload["request_schema_routes"] = [
-                {
-                    key: value
-                    for key, value in row.items()
-                    if not (
-                        (key in defaults_for_route(row["api"]) and value == defaults_for_route(row["api"])[key])
-                        or (
-                            key == "next_command"
-                            and value == ["request-schema", row["api"]]
-                        )
-                    )
-                }
-                for row in request_schema_routes
-            ]
-            payload["operation_schema_command_template"] = [
-                "operation-schema", "<name>",
-            ]
-            payload["request_schema_route_defaults"] = route_defaults
-            payload["request_schema_route_defaults_by_namespace"] = namespace_defaults
-            payload["directory_reading"] = (
-                "Rows inherit request_schema_route_defaults, then longest-prefix "
-                "request_schema_route_defaults_by_namespace; row fields override. "
-                "Use row next_command when present. Otherwise replace only <name> in "
-                "operation_schema_command_template or <api> in request_schema_command_template "
-                "with the selected name/api. Static schema templates are not typed continuations; "
-                "copy typed continuations exactly as instructed."
-            )
-        return payload
+        return list_gateway_operations(args, env=env)
     if args.command == "operation-schema":
-        if args.operation == "waapi.call":
-            raise OperationContractError(
-                "INTERNAL_CANONICAL_OPERATION",
-                "waapi.call is an internal canonical transaction representation; "
-                "use request-schema with the exact reflected WAAPI URI.",
-                details={
-                    "operation": "waapi.call",
-                    "next_command": "request-schema <exact-waapi-uri>",
-                },
-            )
-        spec = describe_operation(args.operation)
-        request_version = resolve_operation_schema_version(args, env=env)
-        input_mode = (
-            operation_input_mode(spec.name, request_version)
-            if request_version in spec.supported_versions
-            else None
-        )
-        normal_composer = input_mode == COMPOSER_INPUT_MODE
-        normal_business = input_mode == BUSINESS_DECLARATION_INPUT_MODE
-        normal_inline = input_mode == INLINE_TYPED_INPUT_MODE
-        unsupported_version = (
-            request_version is not None
-            and request_version not in spec.supported_versions
-        )
-        if unsupported_version:
-            operation_projection = spec.as_compact_dict()
-            operation_projection.pop("required_arguments", None)
-            operation_projection.pop("optional_arguments", None)
-            operation_projection["availability"] = {
-                "status": "unsupported_version",
-                "requested_version": request_version,
-                "supported_versions": list(spec.supported_versions),
-            }
-        else:
-            operation_projection = (
-                composer_operation_projection(spec, version=request_version)
-                if normal_composer or normal_business or normal_inline
-                else spec.as_dict(version=request_version)
-            )
-        payload = {
-            "contract": GATEWAY_RESULT_CONTRACT,
-            "ok": True,
-            "status": "ok" if spec.implemented else "unsupported_boundary",
-            "command": args.command,
-            "offline": True,
-        }
-        if request_version is not None:
-            payload["version"] = request_version
-        if normal_composer and request_version is not None:
-            payload["composer"] = operation_composer_input_contract(
-                spec.name,
-                request_version,
-            )
-            if args.design:
-                composer = payload["composer"]
-                composer.pop("seal", None)
-                composer["start"] = design_start(composer["start"])
-        if normal_business and request_version is not None:
-            business_contract = operation_business_contract(
-                spec.name,
-                request_version
-            )
-            if spec.name == "object.set":
-                # Both declarations use the identical owned-input contract.
-                # Disclose it once and use an exact response-local JSON Pointer
-                # for the replacement form, preserving the complete rules.
-                business_contract["reference_values"]["replace_owned_control_input"]["new_input"] = {
-                    "$ref": "#/business_adapter/rtpc_declaration/new_control_input"
-                }
-            start = dict(business_contract["start"])
-            if args.design:
-                start = design_start(start)
-                if "commands" in business_contract:
-                    business_contract["commands"] = [
-                        step for step in business_contract["commands"] if step != "preview-from-draft"
-                    ]
-            gateway_argv = start.pop("gateway_argv", None)
-            if gateway_argv is not None:
-                start.pop("copy_instruction", None)
-                start["next_command"] = gateway_copy.transaction_next_command(
-                    "draft-start",
-                    gateway_argv,
-                    state_dir=args.state_dir,
-                )
-            business_contract["start"] = start
-            payload["business_adapter"] = business_contract
-        payload["operation"] = operation_projection
-        if normal_inline and request_version is not None:
-            operation_projection["input_mode"] = INLINE_TYPED_INPUT_MODE
-            payload["typed_operation"] = inline_operation_contract(
-                spec.name,
-                request_version,
-                design=args.design,
-            )
-        return payload
+        return describe_operation_schema(args, env=env)
     if args.command in {"transaction-show", "confirm", "reject"}:
         store = resolve_transaction_store(args, env=env)
         transaction_id = args.transaction_id
