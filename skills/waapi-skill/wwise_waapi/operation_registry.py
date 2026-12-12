@@ -32,7 +32,7 @@ from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
 )
-from .builders.common import SemanticEnvelope, SemanticPreview, SemanticValidationError
+from .builders.common import SemanticEnvelope, SemanticPreview
 from .builders.debug_lua import (
     CLI_LUA_RESERVED_FIELDS,
     CORE_LUA_RESERVED_FIELDS,
@@ -41,7 +41,7 @@ from .builders.debug_lua import (
     seal_inline_lua_source,
     seal_isolated_lua_file,
 )
-from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
+from .builders.schema import validate_semantic_payload, validate_resolved_semantic_payload
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
 from . import (
     operation_delete,
@@ -103,6 +103,7 @@ from .runtime_inspection_business_contracts import (
     TRANSPORT_GET_STATE_URI,
 )
 from .transport_action import LIST as TRANSPORT_GET_LIST_URI
+from . import operation_result_schema
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -2210,16 +2211,7 @@ def verify_prepared_operation(
             {key: value for key, value in platform_observation.items() if key != "readbacks"})
 
     def check_result_schema(uri: str, version: str) -> None:
-        try:
-            validation = validate_semantic_result(
-                uri,
-                execution_result.get("result"),
-                version=version,
-            )
-        except SemanticValidationError as exc:
-            check("WAAPI result matches the packaged reflected schema", False, exc.as_dict())
-        else:
-            check("WAAPI result matches the packaged reflected schema", True, validation.as_dict())
+        operation_result_schema.check_result(uri, version, execution_result=execution_result, check=check)
 
     def verified_readback(
         uri: str,
@@ -2227,26 +2219,9 @@ def verify_prepared_operation(
         *,
         version: str,
     ) -> Mapping[str, Any]:
-        result = read_call(uri, args, {})
-        if not isinstance(result, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"{uri} verification result must be an object.",
-                details={"actual_type": type(result).__name__},
-            )
-        normalized = dict(result)
-        readbacks.append({"uri": uri, "args": dict(args), "options": {}, "result": normalized})
-        try:
-            validation = validate_semantic_result(uri, normalized, version=version)
-        except SemanticValidationError as exc:
-            check(f"{uri} readback matches the packaged reflected schema", False, exc.as_dict())
-        else:
-            check(
-                f"{uri} readback matches the packaged reflected schema",
-                True,
-                validation.as_dict(),
-            )
-        return normalized
+        return operation_result_schema.verified_readback(
+            uri, args, version=version, read_call=read_call, readbacks=readbacks, check=check,
+        )
 
     curve_type_cache: dict[str, Any] = {}
     for expected in prepared.get("pre_state", {}).get("inline_curve_guards", []):
@@ -2309,35 +2284,9 @@ def verify_prepared_operation(
             plan=plan, read_call=read_call, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
         )
     elif kind == "result-schema":
-        success_status = "result_schema_checked"
-        business_state_verified = False
-        uri = plan.get("uri")
-        version = plan.get("version")
-        if not isinstance(uri, str) or not isinstance(version, str):
-            raise OperationContractError("INVALID_PREVIEW", "result-schema verification lacks uri/version.")
-        try:
-            validation = validate_semantic_result(
-                uri,
-                execution_result.get("result"),
-                version=version,
-            )
-        except SemanticValidationError as exc:
-            check(
-                "WAAPI result matches the packaged reflected schema",
-                False,
-                exc.as_dict(),
-            )
-        else:
-            verification_strength = (
-                "partial_reflected_schema"
-                if validation.unresolved_refs
-                else "complete_reflected_schema"
-            )
-            check(
-                "WAAPI result matches the packaged reflected schema",
-                True,
-                validation.as_dict(),
-            )
+        success_status, verification_strength, business_state_verified = operation_result_schema.verify_only(
+            plan=plan, execution_result=execution_result, check=check,
+        )
     elif kind == "authoring-model-state":
         success_status, verification_strength, business_state_verified = operation_authoring_model.verify(
             plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
