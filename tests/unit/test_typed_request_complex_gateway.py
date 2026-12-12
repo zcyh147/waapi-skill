@@ -198,6 +198,7 @@ def test_gateway_discloses_opaque_choice_for_exact_dynamic_key(
 def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     contract = compile_typed_request_contract(
         version="2025.1",
@@ -252,7 +253,8 @@ def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
         client_factory=lambda _url: pytest.fail("offline"),
     )
     assert code == 0
-    code, row = gateway.execute_gateway(
+    monkeypatch.setenv("WAAPI_SKILL_CONFIG_PATH", str(tmp_path / "config.json"))
+    code = gateway.main(
         [
             "request-array-item", SYNTHETIC_URI,
             "--schema-digest", contract.schema_digest,
@@ -261,10 +263,13 @@ def test_nested_dynamic_lineage_discloses_deep_opaque_choice(
             "--member-key", "v",
             "--parent-schema-token", inner["schema_lineage_token"],
         ],
-        env=_env(tmp_path, "2025.1"),
-        client_factory=lambda _url: pytest.fail("offline"),
     )
     assert code == 0
+    row = json.loads(capsys.readouterr().out)
+    assert list(row)[-1] == "response_end"
+    assert row["response_end"]["marker"] == "WAAPI_TYPED_CONTAINER_RESPONSE_END"
+    assert row["response_end"]["complete"] is True
+    assert row["response_end"]["truncated"] is False
     choices = row["child_contract"]["branch_choices"][0]["choices"]
     integer_choice = next(
         choice["handle"]
