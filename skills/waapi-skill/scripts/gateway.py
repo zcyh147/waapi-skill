@@ -25,6 +25,15 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_query_identity import (  # noqa: E402
+    _canonical_exact_query_request,
+    _query_bound_summary,
+    _query_result_maximum,
+    _require_exact_identity_return_field,
+    _require_explicit_query_bound,
+    validate_exact_query_identity,
+    validate_query_business_view_result,
+)
 from wwise_waapi.gateway_cleanup import (  # noqa: E402
     cancel_live_command,
     close_after_error,
@@ -63,7 +72,6 @@ from wwise_waapi.gateway_identity import (  # noqa: E402
     _business_object_path_from_segments,
     _canonical_guid,
     _canonical_wwise_path,
-    _normalize_wwise_identity_path,
     _single_exact_lookup,
     normalize_exact_object_absence,
 )
@@ -179,7 +187,6 @@ from wwise_waapi.canonical import (  # noqa: E402  # pyright: ignore[reportMissi
 )
 from wwise_waapi.builders.common import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     ManifestSchemaLoader,
-    SemanticPreview,
     SemanticValidationError,
 )
 from wwise_waapi.manifest import command_manifest_resources  # noqa: E402
@@ -684,7 +691,6 @@ NAMED_OPERATION_WIRE_PATH_URIS: Mapping[str, str] = {
         "ak.wwise.core.soundbank.processDefinitionFiles"
     ),
 }
-EXPANDING_QUERY_SELECTS = frozenset({"descendants", "ancestors", "referencesTo", "children"})
 OBJECT_SET_BUSINESS_BATCH_MAX_ROWS = 8
 MAX_GATEWAY_JSON_INPUT_BYTES = 256 * 1024
 MAX_GATEWAY_JSON_DEPTH = 32
@@ -21964,225 +21970,6 @@ def undo_group_role_validation_summary(
     }
 
 
-def _advanced_query_bound(preview: SemanticPreview) -> dict[str, Any]:
-    """Read the builder-owned final native WAQL row cap."""
-
-    bound = preview.envelope.metadata.get("query_bound")
-    if not isinstance(bound, Mapping) or set(bound) != {"mode", "value"}:
-        raise GatewayResultShapeError(
-            "Advanced query builder returned an invalid result-bound contract.",
-            details={"command": "query-object --typed-advanced"},
-            error_code="INVALID_ADVANCED_QUERY_PLAN",
-        )
-    mode = bound.get("mode")
-    value = bound.get("value")
-    if (
-        mode != "gateway-appended-take"
-        or isinstance(value, bool)
-        or not isinstance(value, int)
-        or not 1 <= value <= MAX_QUERY_TAKE
-    ):
-        raise GatewayResultShapeError(
-            "Advanced query builder returned an invalid final row cap.",
-            details={
-                "command": "query-object --typed-advanced",
-                "mode": mode,
-                "value": value,
-            },
-            error_code="INVALID_ADVANCED_QUERY_PLAN",
-        )
-    return {"mode": mode, "value": value}
-
-
-def _structured_query_exact_identity(
-    preview: SemanticPreview,
-) -> dict[str, str] | None:
-    """Read the builder-owned exact identity without reparsing generated WAQL."""
-
-    metadata = preview.envelope.metadata
-    identity = metadata.get("exact_identity")
-    if identity is None:
-        return None
-    if not isinstance(identity, Mapping) or set(identity) != {"kind", "value"}:
-        raise GatewayResultShapeError(
-            "Structured query builder returned an invalid exact-identity contract.",
-            details={"command": "query-object"},
-            error_code="INVALID_STRUCTURED_QUERY_PLAN",
-        )
-    kind = identity.get("kind")
-    value = identity.get("value")
-    if kind == "id":
-        valid = _canonical_guid(value)
-    elif kind == "path":
-        valid = _canonical_wwise_path(value)
-    else:
-        valid = False
-    if not valid:
-        raise GatewayResultShapeError(
-            "Structured query builder returned an invalid exact-identity value.",
-            details={
-                "command": "query-object",
-                "identity_kind": kind,
-            },
-            error_code="INVALID_STRUCTURED_QUERY_PLAN",
-        )
-    assert isinstance(kind, str) and isinstance(value, str)
-    return {"kind": kind, "value": value}
-
-
-def _structured_query_bound(preview: SemanticPreview) -> dict[str, Any]:
-    """Read and validate the strongest builder-owned public result bound."""
-
-    bound = preview.envelope.metadata.get("query_bound")
-    if not isinstance(bound, Mapping) or set(bound) != {"mode", "value"}:
-        raise GatewayResultShapeError(
-            "Structured query builder returned an invalid result-bound contract.",
-            details={"command": "query-object"},
-            error_code="INVALID_STRUCTURED_QUERY_PLAN",
-        )
-    mode = bound.get("mode")
-    value = bound.get("value")
-    valid = (
-        mode == "take"
-        and isinstance(value, int)
-        and not isinstance(value, bool)
-        and 0 <= value <= MAX_QUERY_TAKE
-    ) or (mode == "exact-object" and value == 1)
-    if not valid:
-        raise GatewayResultShapeError(
-            "Structured query builder returned an invalid result bound.",
-            details={
-                "command": "query-object",
-                "mode": mode,
-                "value": value,
-            },
-            error_code="INVALID_STRUCTURED_QUERY_PLAN",
-        )
-    return {"mode": mode, "value": value}
-
-
-def _structured_query_result_maximum(
-    query_bound: Mapping[str, Any],
-    *,
-    exact_identity: Mapping[str, str] | None,
-) -> int:
-    value = query_bound["value"]
-    assert isinstance(value, int) and not isinstance(value, bool)
-    return min(value, 1) if exact_identity is not None else value
-
-
-def _require_structured_exact_identity_return_field(
-    preview: SemanticPreview,
-) -> None:
-    """Keep exact structured lookups independently identity-verifiable."""
-
-    identity = _structured_query_exact_identity(preview)
-    if identity is None:
-        return
-    return_fields = preview.envelope.options.get("return")
-    required = "id" if identity["kind"] == "id" else "path"
-    if (
-        not isinstance(return_fields, list)
-        or required not in return_fields
-    ):
-        raise GatewayInputError(
-            "An exact structured object query must include "
-            f"{required!r} in its return array so the packaged Gateway can "
-            "verify the returned identity."
-        )
-
-
-def validate_structured_exact_query_identity(
-    identity: Mapping[str, str] | None,
-    rows: Sequence[Mapping[str, Any]],
-) -> None:
-    """Reject successful structured exact lookups whose identity drifted."""
-
-    if identity is None:
-        return
-    kind = identity["kind"]
-    value = identity["value"]
-    field = "id" if kind == "id" else "path"
-    if kind == "id":
-        expected = value.casefold()
-        mismatches = [
-            {"index": index, "actual": row.get(field)}
-            for index, row in enumerate(rows)
-            if not isinstance(row.get(field), str)
-            or not _canonical_guid(row.get(field))
-            or str(row.get(field)).casefold() != expected
-        ]
-    else:
-        expected = _normalize_wwise_identity_path(value)
-        mismatches = [
-            {"index": index, "actual": row.get(field)}
-            for index, row in enumerate(rows)
-            if _normalize_wwise_identity_path(row.get(field)) != expected
-        ]
-    if mismatches:
-        raise GatewayResultShapeError(
-            "Structured query-object exact lookup returned a different identity.",
-            details={
-                "command": "query-object",
-                "identity_field": field,
-                "expected": value,
-                "mismatches": mismatches,
-            },
-        )
-
-
-def _canonical_exact_query_request(args: argparse.Namespace) -> bool:
-    """Trust exactness from parsed CLI fields, never by reparsing generated WAQL."""
-
-    if args.where or args.select or args.take is not None:
-        return False
-    if args.path is not None:
-        return _canonical_wwise_path(args.path)
-    if args.object_id is not None:
-        return _canonical_guid(args.object_id)
-    return False
-
-
-def _require_explicit_query_bound(args: argparse.Namespace) -> None:
-    broad_source = (
-        args.object_type is not None
-        or getattr(args, "custom_kind_meaning", None) is not None
-        or getattr(args, "query_type_selection", None) is not None
-        or args.search is not None
-        or args.query is not None
-    )
-    transformed = bool(args.select)
-    if (broad_source or transformed) and args.take is None:
-        raise GatewayInputError(
-            "Broad query-object sources and --relationship traversal require an "
-            "explicit --max-results bound."
-        )
-
-
-def _require_exact_identity_return_field(
-    args: argparse.Namespace,
-    return_fields: Sequence[str],
-) -> None:
-    """Keep an untransformed exact lookup independently identity-verifiable."""
-
-    if args.select:
-        return
-    required_field: str | None = None
-    source_option: str | None = None
-    if args.path is not None:
-        required_field = "path"
-        source_option = "--path"
-    elif args.object_id is not None:
-        required_field = "id"
-        source_option = "--object-id"
-    if required_field is None or required_field in return_fields:
-        return
-    raise GatewayInputError(
-        f"Exact {source_option} query-object lookups require --return-field {required_field} "
-        "so the packaged gateway can verify the returned identity."
-    )
-
-
 def dispatch_original_file_reference_match(
     args: argparse.Namespace,
     *,
@@ -22458,97 +22245,6 @@ def raise_invalid_original_file_reference_row(
         },
         error_code="INVALID_ORIGINAL_FILE_REFERENCE_RESULT",
     )
-
-
-def _query_result_maximum(args: argparse.Namespace) -> int | None:
-    """Return the strongest applicable result bound for one closed query."""
-
-    take = args.take
-    exact_source = args.path is not None or args.object_id is not None
-    expanding = any(value in EXPANDING_QUERY_SELECTS for value in (args.select or ()))
-    semantic_maximum = 1 if exact_source and not expanding else None
-    if take is None:
-        return semantic_maximum
-    if semantic_maximum is None:
-        return take
-    return min(take, semantic_maximum)
-
-
-def validate_exact_query_identity(
-    args: argparse.Namespace,
-    rows: Sequence[Mapping[str, Any]],
-    *,
-    native_result: Mapping[str, Any] | None = None,
-) -> None:
-    """Reject a successful exact lookup whose returned identity drifted."""
-
-    if args.select:
-        return
-    if args.path is not None:
-        expected = _normalize_wwise_identity_path(args.path)
-        mismatches = [
-            {
-                "index": index,
-                "actual": row.get("path"),
-            }
-            for index, row in enumerate(rows)
-            if _normalize_wwise_identity_path(row.get("path")) != expected
-        ]
-        identity_field = "path"
-    elif args.object_id is not None:
-        expected = args.object_id.casefold()
-        mismatches = [
-            {
-                "index": index,
-                "actual": row.get("id"),
-            }
-            for index, row in enumerate(rows)
-            if not isinstance(row.get("id"), str)
-            or not _canonical_guid(row.get("id"))
-            or str(row.get("id")).casefold() != expected
-        ]
-        identity_field = "id"
-    else:
-        return
-    if mismatches:
-        raise GatewayResultShapeError(
-            "query-object exact lookup returned an object with a different identity.",
-            details={
-                "command": "query-object",
-                "identity_field": identity_field,
-                "expected": args.path if args.path is not None else args.object_id,
-                "mismatches": mismatches,
-                **({"call": dispatch_call_summary(native_result), "native_observation": native_result["result"]} if native_result is not None else {}),
-            },
-        )
-
-
-def validate_query_business_view_result(
-    args: argparse.Namespace,
-    rows: Sequence[Mapping[str, Any]],
-) -> None:
-    """Bind a high-level diagnostic view to its exact live object kind."""
-
-    view = getattr(args, "business_view", None)
-    if view != "sound-routing-diagnostics" or not rows:
-        return
-    if len(rows) != 1 or rows[0].get("type") != "Sound":
-        raise GatewayResultShapeError(
-            "sound-routing-diagnostics requires one exact live Sound object.",
-            details={
-                "command": "query-object --view sound-routing-diagnostics",
-                "returned_count": len(rows),
-                "returned_type": rows[0].get("type") if len(rows) == 1 else None,
-                "repair": "select the exact Sound target before requesting this view",
-            },
-            error_code="QUERY_VIEW_OBJECT_KIND_MISMATCH",
-        )
-
-
-def _query_bound_summary(args: argparse.Namespace) -> dict[str, Any]:
-    if args.take is not None:
-        return {"mode": "take", "value": args.take}
-    return {"mode": "exact-object"}
 
 
 def _query_return_scope_argv(args: argparse.Namespace) -> list[str]:
