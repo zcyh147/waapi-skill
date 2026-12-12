@@ -9,7 +9,6 @@ built, and every implemented operation has an operation-specific verifier.
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -80,7 +79,7 @@ from . import (
     operation_soundbank_workflow,
     operation_transfer,
 )
-from . import operation_conversion_plugin
+from . import operation_conversion_plugin, operation_soundengine
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -116,7 +115,6 @@ from .operation_object_reads import (
     _bounded_multi_identity_read,
     _import_object_get_options,
     _PLUGIN_GUID,
-    _valid_object_id,
     OBJECT_GET_TYPES_URI,
 )
 from .operation_platform_link import OBJECT_IS_LINKED_URI
@@ -2229,120 +2227,11 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             call_args,
             execution_contract,
         )
-        soundengine_role_specs = {
-            "ak.soundengine.postEvent": (("event", "event", "Event"),),
-            "ak.soundengine.executeActionOnEvent": (
-                ("event", "event", "Event"),
-            ),
-            "ak.soundengine.seekOnEvent": (("event", "event", "Event"),),
-            "ak.soundengine.setState": (
-                ("stateGroup", "state_group", "StateGroup"),
-                ("state", "state", "State"),
-            ),
-            "ak.soundengine.setSwitch": (
-                ("switchGroup", "switch_group", "SwitchGroup"),
-                ("switchState", "switch", "Switch"),
-            ),
-            "ak.soundengine.postTrigger": (
-                ("trigger", "trigger", "Trigger"),
-            ),
-            "ak.soundengine.setRTPCValue": (
-                ("rtpc", "game_parameter", "GameParameter"),
-            ),
-            "ak.soundengine.resetRTPCValue": (
-                ("rtpc", "game_parameter", "GameParameter"),
-            ),
-            "ak.soundengine.loadBank": (
-                ("soundBank", "sound_bank", "SoundBank"),
-            ),
-            "ak.soundengine.unloadBank": (
-                ("soundBank", "sound_bank", "SoundBank"),
-            ),
-        }
-        for argument_name, role_name, expected_type in soundengine_role_specs.get(
-            api, ()
-        ):
-            resolved = _resolve_identity(
-                {"kind": "id", "value": call_args.get(argument_name)},
-                role=role_name,
-                read=read,
+        if api.startswith("ak.soundengine."):
+            verification = operation_soundengine.prepare(
+                api=api, call_args=call_args, request=request, read=read,
+                roles=roles, verification=verification, warnings=warnings,
             )
-            if resolved.row.get("type") != expected_type:
-                raise OperationContractError(
-                    "INVALID_IDENTITY",
-                    f"SoundEngine {role_name} target must remain {expected_type}.",
-                    details={
-                        "id": resolved.object,
-                        "actual_type": resolved.row.get("type"),
-                    },
-                )
-            roles[role_name] = resolved
-        if api == "ak.soundengine.setGameObjectAuxSendValues":
-            aux_rows = call_args.get("auxSendValues")
-            if not isinstance(aux_rows, list):
-                raise OperationContractError(
-                    "INVALID_IDENTITY",
-                    "SoundEngine auxiliary sends must remain one bounded row list.",
-                )
-            for index, row in enumerate(aux_rows, start=1):
-                aux_bus_id = row.get("auxBus") if isinstance(row, Mapping) else None
-                role_name = f"aux_bus_{index}"
-                resolved = _resolve_identity(
-                    {"kind": "id", "value": aux_bus_id},
-                    role=role_name,
-                    read=read,
-                )
-                if resolved.row.get("type") != "AuxBus":
-                    raise OperationContractError(
-                        "INVALID_IDENTITY",
-                        "SoundEngine auxiliary send target must remain an AuxBus.",
-                        details={
-                            "id": resolved.object,
-                            "actual_type": resolved.row.get("type"),
-                        },
-                    )
-                roles[role_name] = resolved
-        for group_role, value_role in (
-            ("state_group", "state"),
-            ("switch_group", "switch"),
-        ):
-            if group_role not in roles or value_role not in roles:
-                continue
-            group_path = roles[group_role].row.get("path")
-            value_path = roles[value_role].row.get("path")
-            if (
-                not isinstance(group_path, str)
-                or not isinstance(value_path, str)
-                or value_path.rsplit("\\", 1)[0] != group_path
-            ):
-                raise OperationContractError(
-                    "INVALID_IDENTITY",
-                    f"SoundEngine {value_role} must remain a direct child of {group_role}.",
-                    details={
-                        "group_id": roles[group_role].object,
-                        "value_id": roles[value_role].object,
-                    },
-                )
-        if api in {"ak.soundengine.setState", "ak.soundengine.setSwitch"}:
-            is_state = api.endswith("setState")
-            if request.version != "2021.1" and (is_state or "gameObject" in call_args):
-                group_field = "stateGroup" if is_state else "switchGroup"
-                verification = {
-                    "kind": "soundengine-state-effect", "uri": api, "version": request.version,
-                    "getter_uri": "ak.soundengine.getState" if is_state else "ak.soundengine.getSwitch",
-                    "getter_args": {group_field: call_args[group_field],
-                        **({"gameObject": call_args["gameObject"]} if not is_state else {})},
-                    "getter_options": {"return": ["id"]},
-                    "expected_value_id": call_args["state" if is_state else "switchState"],
-                    "observation_delay_seconds": 0.01,
-                }
-            else:
-                verification["business_observation_boundary"] = (
-                    "Matching 2021.1 WAAPI state/switch observer remains unresolved; SDK Query APIs exist but are not a Gateway route."
-                    if request.version == "2021.1" else
-                    "The setter's omitted transport-game-object scope is not proven equal to the getter's omitted scope."
-                )
-                warnings.append(verification["business_observation_boundary"])
         metadata["execution_contract"] = execution_contract
     elif request.operation in {
         "lua.executeCliFile",
@@ -3510,31 +3399,10 @@ def verify_prepared_operation(
             plan, pre_state=pre_state, execution_result=execution_result, check_result_schema=check_result_schema, check=check, readbacks=readbacks,
         )
     elif kind == "soundengine-state-effect":
-        check_result_schema(plan["uri"], plan["version"])
-        roles = validate_prepared_roles(prepared, read_call=read_call)
-        readbacks.extend(roles.get("readbacks", ()))
-        check("Exact bound group and value identities still match the immutable Preview", roles.get("ok") is True, roles)
-        if roles.get("ok") is True:
-            # The matching getState documentation permits a brief asynchronous
-            # update delay. Observe once after a bounded 10ms settling interval;
-            # neither the original write nor a mismatching observation is retried.
-            time.sleep(plan["observation_delay_seconds"])
-            observed = read_call(plan["getter_uri"], plan["getter_args"], plan["getter_options"])
-            readbacks.append({"uri": plan["getter_uri"], "args": plan["getter_args"],
-                "options": plan["getter_options"], "result": observed})
-            try:
-                validation = validate_semantic_result(plan["getter_uri"], observed, version=plan["version"])
-            except SemanticValidationError as exc:
-                check("Independent SoundEngine observation matches its reflected result contract", False, exc.as_dict())
-            else:
-                check("Independent SoundEngine observation matches its reflected result contract", True, validation.as_dict())
-            value = observed.get("return") if isinstance(observed, Mapping) else None
-            actual_id = value.get("id") if isinstance(value, Mapping) else None
-            check("Independent runtime group value matches the requested State or Switch identity",
-                _valid_object_id(actual_id) and _same_identity(actual_id, plan["expected_value_id"]),
-                {"expected_value_id": plan["expected_value_id"], "actual_value_id": actual_id,
-                    "scope": plan["getter_args"]})
-        verification_strength = "independent_soundengine_state_observation"
+        verification_strength = operation_soundengine.verify(
+            prepared=prepared, plan=plan, read_call=read_call, readbacks=readbacks,
+            check=check, check_result_schema=check_result_schema, validate_roles=validate_prepared_roles,
+        )
     elif kind == "blend-assignment":
         from .blend_assignment import observe as observe_blend, compare as compare_blend, BlendAssignmentError
         check_result_schema(str(plan["uri"]), str(plan["version"]))
