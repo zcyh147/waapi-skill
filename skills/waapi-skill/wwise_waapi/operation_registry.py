@@ -68,7 +68,7 @@ from .builders.debug_lua import (
 from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
 from .builders.soundbank import SoundBankBuilder
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
-from . import operation_object_fields, operation_object_text
+from . import operation_object_fields, operation_object_text, operation_platform_link
 from .operation_conditions import (
     _condition_metadata_assertions,
     _new_object_class_metadata_assertions,
@@ -136,6 +136,8 @@ from .operation_object_reads import (
     OBJECT_LIST_SNAPSHOT_FIELDS,
 )
 from .operation_object_text import _reject_non_intrinsic_object_name_operation
+from .operation_platform_link import OBJECT_IS_LINKED_URI
+from .operation_preview import _closed_operation_preview, OBJECT_SET_URI
 from .operation_reference_targets import (
     _read_shared_reference_target,
     _require_reference_target_allowed,
@@ -316,9 +318,6 @@ SUPPORTED_OPERATION_INPUT_MODES = frozenset(
         INLINE_TYPED_INPUT_MODE,
     }
 )
-OBJECT_IS_LINKED_URI = "ak.wwise.core.object.isLinked"
-OBJECT_SET_LINKED_URI = "ak.wwise.core.object.setLinked"
-OBJECT_SET_URI = "ak.wwise.core.object.set"
 SOUNDBANK_GET_INCLUSIONS_URI = "ak.wwise.core.soundbank.getInclusions"
 REMOTE_GET_CONNECTION_STATUS_URI = "ak.wwise.core.remote.getConnectionStatus"
 REMOTE_GET_AVAILABLE_CONSOLES_URI = "ak.wwise.core.remote.getAvailableConsoles"
@@ -2269,40 +2268,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
     ),
     **operation_object_text.operation_specs(OperationSpec),
     **operation_object_fields.operation_specs(OperationSpec),
-    "object.setLinked": OperationSpec(
-        "object.setLinked",
-        OBJECT_SET_LINKED_URI,
-        "property-reference",
-        "Link or unlink one property, reference, or object list for one explicit platform.",
-        ("object", "property", "platform", "linked"),
-        argument_contract=_object_contract(
-            ("object", "property", "platform", "linked"),
-            {
-                "object": IDENTITY_ARGUMENT_SCHEMA,
-                "property": {"type": "string", "minLength": 1},
-                "platform": PLATFORM_ARGUMENT_SCHEMA,
-                "linked": {"type": "boolean"},
-            },
-        ),
-        identity_arguments=("object",),
-        constraints=(
-            "pre-state and post-state are read with ak.wwise.core.object.isLinked",
-            "the platform is explicit and the linked value must be a JSON boolean",
-            "the same object/property/platform tuple is rebound before execution",
-        ),
-        supported_versions=("2023.1", "2024.1", "2025.1"),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "The user explicitly asks to link or unlink one property, reference, or object list for a platform.",
-            ),
-            avoid_when=("The user wants to change the field value rather than its platform link state.",),
-            preferred_over=(
-                ("object.setProperty", "the requested outcome is link state, not a scalar property value"),
-                ("object.setReference", "the requested outcome is link state, not a reference target"),
-                ("object.set", "the requested outcome is link state, which object.set intentionally does not own"),
-            ),
-        ),
-    ),
+    **operation_platform_link.operation_specs(OperationSpec),
     "object.createPlugin": OperationSpec(
         "object.createPlugin",
         OBJECT_SET_URI,
@@ -4354,49 +4320,6 @@ def _public_call_verification_plan(
             else {}
         ),
     }
-
-
-def _closed_operation_preview(
-    *,
-    uri: str,
-    args: Mapping[str, Any],
-    options: Mapping[str, Any],
-    version: str,
-    family: str,
-    metadata: Mapping[str, Any],
-) -> SemanticPreview:
-    """Build a reviewed registry-owned preview and validate its exact dispatch."""
-
-    # These graph requests contain recursive nodes and dynamic @field values
-    # whose native constraints live in the pinned definition documents.  A
-    # conservative inspection result cannot certify the compiled dispatch.
-    validator = (
-        validate_resolved_semantic_payload
-        if uri in {"ak.wwise.core.object.create", OBJECT_SET_URI}
-        else validate_semantic_payload
-    )
-    validation = validator(uri, args, options, version=version)
-    return SemanticPreview(
-        envelope=SemanticEnvelope(
-            uri=uri,
-            args=dict(args),
-            options=dict(options),
-            metadata={
-                "schema_validation": validation.as_dict(),
-                "request_validation_strength": (
-                    "partial_reflected_schema"
-                    if validation.unresolved_refs
-                    else "complete_reflected_schema"
-                ),
-                "model_authored_code": False,
-                **dict(metadata),
-            },
-        ),
-        source_note_family=family,
-        version=version,
-        requires_destructive_gate=True,
-        raw_dispatch_allowed=False,
-    )
 
 
 def _capture_planned_rename_collision(row, *, read):
@@ -7347,86 +7270,6 @@ def _prepare_object_set(
     if has_imports or requested_languages:
         state["import_guard"] = import_guard
     return preview, roles, state, verification, cleanup
-
-
-def _prepare_object_set_linked(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-    read: ReadCall,
-) -> tuple[SemanticPreview, dict[str, ResolvedObject], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    target = _resolve_identity(arguments.get("object"), role="object", read=read)
-    field_name = _non_empty_string(arguments.get("property"), field="property")
-    platform = _non_empty_string(arguments.get("platform"), field="platform")
-    linked = arguments.get("linked")
-    if not isinstance(linked, bool):
-        raise OperationContractError("INVALID_ARGUMENT", "object.setLinked linked must be a JSON boolean.")
-    info = _read_property_info(read, object_id=target.object, name=field_name)
-    if info.supports.get("unlink") is not True:
-        raise OperationContractError(
-            "LINK_UNSUPPORTED",
-            "Live property metadata does not support platform link/unlink for this field.",
-            details={"field": field_name, "supports": dict(info.supports)},
-        )
-    before_result = read(
-        OBJECT_IS_LINKED_URI,
-        {"object": target.object, "property": field_name, "platform": platform},
-        {},
-    )
-    before = before_result.get("linked") if isinstance(before_result, Mapping) else None
-    if not isinstance(before, bool):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "object.isLinked must return one linked boolean.",
-            details={"result": before_result},
-        )
-    if before is linked:
-        raise OperationContractError(
-            "NO_OP",
-            "object.setLinked already matches the requested link state.",
-            details={"field": field_name, "platform": platform, "linked": linked},
-        )
-    dispatch_args = {
-        "object": target.object,
-        "property": field_name,
-        "platform": platform,
-        "linked": linked,
-    }
-    preview = _closed_operation_preview(
-        uri=OBJECT_SET_LINKED_URI,
-        args=dispatch_args,
-        options={},
-        version=request.version,
-        family="property-reference",
-        metadata={
-            "closed_platform_link": True,
-            "field_info": info.as_dict(),
-            "linked_before": before,
-        },
-    )
-    pre_state = {
-        "linked_before": {
-            "object_id": target.object,
-            "property": field_name,
-            "platform": platform,
-            "linked": before,
-        }
-    }
-    verification = {
-        "kind": "object-linked-state",
-        "version": request.version,
-        "object_id": target.object,
-        "property": field_name,
-        "platform": platform,
-        "expected_linked": linked,
-    }
-    cleanup = {
-        "kind": "restore-platform-link-state",
-        "automatic": False,
-        "automatic_retry": False,
-        "snapshot": dict(pre_state["linked_before"]),
-    }
-    return preview, {"object": target}, pre_state, verification, cleanup
 
 
 def _require_owned_control_input_reference(reference, input_type):
@@ -10714,7 +10557,7 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         roles.update(workflow_roles)
         metadata.update(workflow_state)
     elif request.operation == "object.setLinked":
-        preview, workflow_roles, workflow_state, verification, cleanup = _prepare_object_set_linked(
+        preview, workflow_roles, workflow_state, verification, cleanup = operation_platform_link.prepare(
             request,
             arguments=arguments,
             read=read,
@@ -16792,49 +16635,9 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
         assertions.append({'name': 'Saved-copy baseline authority remains clean and unchanged', 'passed': passed,
             'evidence': {'message': message}})
 
-    linked_before = pre_state.get("linked_before") if isinstance(pre_state, Mapping) else None
-    if isinstance(linked_before, Mapping):
-        object_id = linked_before.get("object_id")
-        field_name = linked_before.get("property")
-        platform = linked_before.get("platform")
-        expected_linked = linked_before.get("linked")
-        if (
-            not _valid_object_id(object_id)
-            or not isinstance(field_name, str)
-            or not field_name
-            or not isinstance(platform, str)
-            or not platform
-            or not isinstance(expected_linked, bool)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Platform-link precondition snapshot is malformed.",
-            )
-        args = {"object": object_id, "property": field_name, "platform": platform}
-        result = read_call(OBJECT_IS_LINKED_URI, args, {})
-        if not isinstance(result, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "object.isLinked precondition readback must be an object.",
-            )
-        actual_linked = result.get("linked")
-        readbacks.append(
-            {
-                "role": "object-linked-state",
-                "uri": OBJECT_IS_LINKED_URI,
-                "args": args,
-                "options": {},
-                "result": dict(result),
-            }
-        )
-        assertions.append(
-            {
-                "name": "object platform link pre-state unchanged",
-                "passed": actual_linked is expected_linked,
-                "evidence": {"expected": expected_linked, "actual": actual_linked},
-            }
-        )
-
+    operation_platform_link.guard(
+        pre_state=pre_state, read_call=read_call, readbacks=readbacks, assertions=assertions,
+    )
     rtpc_snapshots, rtpc_expected = {}, {}
     for spec in pre_state.get("graph_rtpc_guards", []):
         guard = spec["rtpc_property_guard"]
@@ -22336,34 +22139,9 @@ def verify_prepared_operation(
             {"decoded_length": decoded_length},
         )
     elif kind == "object-linked-state":
-        version = plan.get("version")
-        object_id = plan.get("object_id")
-        field_name = plan.get("property")
-        platform = plan.get("platform")
-        expected = plan.get("expected_linked")
-        if (
-            not isinstance(version, str)
-            or not _valid_object_id(object_id)
-            or not isinstance(field_name, str)
-            or not field_name
-            or not isinstance(platform, str)
-            or not platform
-            or not isinstance(expected, bool)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Platform-link verification plan is malformed.",
-            )
-        check_result_schema(OBJECT_SET_LINKED_URI, version)
-        result = verified_readback(
-            OBJECT_IS_LINKED_URI,
-            {"object": object_id, "property": field_name, "platform": platform},
-            version=version,
-        )
-        check(
-            "platform link state matches",
-            result.get("linked") is expected,
-            {"expected": expected, "actual": result.get("linked")},
+        operation_platform_link.verify(
+            plan=plan, check_result_schema=check_result_schema,
+            verified_readback=verified_readback, check=check,
         )
     elif kind == "object-rtpc-state":
         version = plan.get("version")
