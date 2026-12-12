@@ -135,15 +135,15 @@ def test_recorded_2021_scope_acceptance_retains_dependent_source_proof_boundarie
     assert all('activeSource' not in options.get('return', ()) for _, _, options in client.calls)
 
 
-def _plugin_select_collector(tmp_path, workflow, monkeypatch, fault=None):
+def _plugin_select_collector(tmp_path, workflow, monkeypatch, nodeid, fault=None):
     """External transport fake; real public collector and category finalizer."""
     import shutil
     from types import SimpleNamespace
     from tests.unit.test_object_query_result_pages import QueryTask
-    from tests.destructive import test_query_legacy_control_input as witness
+    from tests.support.legacy_active_source import collect_plugin_active_source
     from tests.destructive.support import exact_real_evidence, sandbox_fixture
 
-    source = tmp_path / 'source'; shutil.copytree(witness.REPO / 'tests/_org/2021.1', source)
+    source = tmp_path / 'source'; shutil.copytree(workflow.REPO_ROOT / 'tests/_org/2021.1', source)
     owned = tmp_path / 'owned'; project_root = owned / 'project'; shutil.copytree(source, project_root)
     source_project = source / 'SampleProject.wproj'; project = project_root / 'SampleProject.wproj'
     source_hash = sandbox_fixture.hash_project(source)
@@ -155,7 +155,7 @@ def _plugin_select_collector(tmp_path, workflow, monkeypatch, fault=None):
     backend = tmp_path / 'backend'; backend.mkdir(); task = QueryTask(backend, '2021.1')
     task.info['version'].update(metadata.get_info_version)
     task.project['filePath'] = str(project)
-    native_row = {'id':witness.SOURCE,'name':'Wwise Synth One','type':'SourcePlugin',
+    native_row = {'id':'{95DDA32B-B666-4269-A54C-5ABF4E201C99}','name':'Wwise Synth One','type':'SourcePlugin',
         'path':r'\opaque-native-plugin-path','classId':9699330}
     original = task.call
     def call(uri, args=None, options=None):
@@ -179,26 +179,27 @@ def _plugin_select_collector(tmp_path, workflow, monkeypatch, fault=None):
         SimpleNamespace(host='127.0.0.1',port=31337,waapi_url='ws://127.0.0.1:31337/waapi'),
         owned / 'state', task.env, workflow.exact_git_candidate(workflow.REPO_ROOT), [])
     lock = sandbox_fixture.LiveSandboxLock(tmp_path / 'locks'); lock.__enter__()
-    item = SimpleNamespace(path=witness.__file__,
-        nodeid='tests/destructive/test_query_legacy_control_input.py::test_legacy_plugin_active_source_uses_documented_select',
+    item = SimpleNamespace(path=__file__, nodeid=nodeid,
         _waapi_phase_reports={'setup':'passed'})
     error = None
-    try: witness.test_legacy_plugin_active_source_uses_documented_select(runtime, monkeypatch)
+    try: collect_plugin_active_source(runtime, monkeypatch)
     except AssertionError as exc: error = exc
     item._waapi_phase_reports['call'] = 'failed' if error else 'passed'
     target = tmp_path / 'category.jsonl'; monkeypatch.setenv('WWISE_CATEGORY_EVIDENCE_PATH', str(target))
     monkeypatch.setattr(sandbox_fixture, 'KEEP_ON_FAILURE_ROOT', tmp_path / 'quarantine')
     assert exact_real_evidence.finalize_exact_real_evidence(repo_root=workflow.REPO_ROOT,
         candidate=runtime.candidate,version='2021.1',request=SimpleNamespace(session=SimpleNamespace(items=[item])),
-        module_file=Path(witness.__file__),started_at_unix_ns=1,active_error=error,deferred_error=None,
+        module_file=Path(__file__),started_at_unix_ns=1,active_error=error,deferred_error=None,
         sandbox=sandbox,lock=lock,state_dir=runtime.state_dir,host={'is_command_line':True,'version':'2021.1'},
         categories=runtime.category_results,source={'hash_before':source_hash.digest,'hash_after':sandbox_fixture.hash_project(source).digest}) is None
     final = json.loads(target.read_text().splitlines()[-1]); category, = final['categories']
+    assert final['invocation']['selected_test_nodeids'] == [nodeid]
+    assert category['status'] == final['invocation']['outcome']
     return task, json.loads(Path(category['observation_path']).read_text()), final, error
 
 
-def test_existing_plugin_active_source_select_reaches_public_collector_and_final_writer(tmp_path, workflow, monkeypatch):
-    task, receipt, final, error = _plugin_select_collector(tmp_path, workflow, monkeypatch)
+def test_existing_plugin_active_source_select_reaches_public_collector_and_final_writer(tmp_path, workflow, monkeypatch, request):
+    task, receipt, final, error = _plugin_select_collector(tmp_path, workflow, monkeypatch, request.node.nodeid)
     assert error is None and final['invocation']['outcome'] == 'PASS'
     assert final['residual_state']['sandbox'] == 'deleted'
     assert receipt['active_source_identity_verified'] is True and receipt['transaction_count'] == 0
@@ -214,8 +215,8 @@ def test_existing_plugin_active_source_select_reaches_public_collector_and_final
 
 
 @pytest.mark.parametrize('fault', ['missing','rejection','readback'])
-def test_plugin_active_source_select_preserves_failed_evidence_without_retry(tmp_path, workflow, monkeypatch, fault):
-    task, receipt, final, error = _plugin_select_collector(tmp_path, workflow, monkeypatch, fault)
+def test_plugin_active_source_select_preserves_failed_evidence_without_retry(tmp_path, workflow, monkeypatch, request, fault):
+    task, receipt, final, error = _plugin_select_collector(tmp_path, workflow, monkeypatch, request.node.nodeid, fault)
     assert isinstance(error, AssertionError) and final['invocation']['outcome'] == 'FAIL'
     assert final['residual_state']['sandbox'] == 'quarantined'
     assert receipt['active_source_identity_verified'] is False and receipt['native_absence_proven'] is False
@@ -226,7 +227,10 @@ def test_plugin_active_source_select_preserves_failed_evidence_without_retry(tmp
     packets = [json.loads(Path(row['path']).read_text()) for row in receipt['native_packets']]
     if fault == 'rejection': assert packets[0]['ok'] is False and 'SELECT rejected' in packets[0]['message']
     elif fault == 'missing': assert packets[0]['result']['return'] == []
-    else: assert packets[-1]['result']['return'][0]['name'] == 'Changed native source'
+    else:
+        assert receipt['selected_source']['name'] == 'Wwise Synth One'
+        assert 'readback_source' not in receipt
+        assert packets[-1]['result']['return'][0]['name'] == 'Changed native source'
 
 
 def test_2021_active_source_schema_discloses_retained_select_rejection_without_removing_other_reads(tmp_path):
@@ -234,6 +238,8 @@ def test_2021_active_source_schema_discloses_retained_select_rejection_without_r
     from tests.unit.test_object_query_result_pages import QueryTask
     packet_path = Path(__file__).parents[1] / 'fixtures/query/active-source-2021-select-rejection.original.json'
     raw = packet_path.read_bytes(); packet = json.loads(raw)
+    assert packet['ok'] is False and packet['result'] is None
+    assert '/query181-2021-active-source-r1/' in packet['evidence_path']
     assert hashlib.sha256(raw).hexdigest() == 'b5f8cce96db45c06c6df8b56672c381c0973933499941fe03a057a8c6092a95e'
     task = QueryTask(tmp_path, '2021.1')
     code, schema = task.run('query-schema', '--output', 'active-source')
@@ -265,9 +271,3 @@ def test_2021_active_source_schema_discloses_retained_select_rejection_without_r
         code, result = modern.run('query-schema', '--output', 'active-source')
         assert code == 0 and result['business_output']['available'] is True
         assert 'native_boundary' not in result['business_output'] and not modern.calls
-
-
-def test_failed_2021_plugin_select_positive_probe_is_explicitly_retired(workflow):
-    from tests.destructive import test_query_legacy_control_input as witness
-    marks = witness.test_legacy_plugin_active_source_uses_documented_select.pytestmark
-    assert any(mark.name == 'skip' and 'original query181-2021-active-source-r1 remains FAIL' in mark.kwargs['reason'] for mark in marks)

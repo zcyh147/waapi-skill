@@ -41,7 +41,7 @@ def test_playlist_observer_preserves_disclosed_restrictions(tmp_path, has_flag):
     assert (tmp_path / "observations" / "playlist-reference-metadata.json").is_file()
 
 
-def test_existing_playlist_rename_collector_persists_known_boundary_without_native_retry(tmp_path, monkeypatch):
+def test_existing_playlist_rename_collector_persists_known_boundary_without_native_retry(tmp_path, monkeypatch, request):
     import hashlib
     import importlib
     import json
@@ -50,7 +50,7 @@ def test_existing_playlist_rename_collector_persists_known_boundary_without_nati
     from tests.unit.test_owned_named_list_stages_gateway import playlist_creation_task
     monkeypatch.setenv('WWISE_LIVE', '1')
     monkeypatch.setenv('WWISE_DESTRUCTIVE', '1')
-    collector = importlib.import_module('tests.destructive.test_playlist_reference_metadata')
+    from tests.support.playlist_reference_observation import collect_playlist_slot_rename
     owner = '{8C0FD1AD-E45D-408D-9BF3-874970CCC123}'
     target = '{DB017C8E-EC99-415B-93CF-F7A6136D1AC2}'
     first = '{7571D6B0-D614-40B5-B02D-0012FE3743A7}'
@@ -79,9 +79,8 @@ def test_existing_playlist_rename_collector_persists_known_boundary_without_nati
     lock = sandbox_fixture.LiveSandboxLock(tmp_path / 'locks')
     lock.__enter__()
     error = None
-    node = 'test_existing_playlist_slot_rename_preserves_peer_order_and_references'
     try:
-        getattr(collector, node)(runtime)
+        collect_playlist_slot_rename(runtime)
     except AssertionError as exc:
         error = exc
     assert error is not None
@@ -94,10 +93,11 @@ def test_existing_playlist_rename_collector_persists_known_boundary_without_nati
     assert observation['calls'][-1]['argv'][0] == 'draft-check'
     assert 'PLAYLIST_SLOT_RENAME_NATIVE_BOUNDARY' in json.dumps(observation['calls'][-1]['payload'])
     assert not any(row['argv'][0] in {'preview-from-draft', 'execute', 'verify'} for row in observation['calls'])
-    monkeypatch.setattr(finalizer, 'MODULE', 'tests/destructive/test_playlist_reference_metadata.py::')
-    module = SimpleNamespace(__file__=collector.__file__, REPO_ROOT=workflow.REPO_ROOT)
-    records = finalizer._finish((module, runtime, task, lock, proof), tmp_path, monkeypatch, [(node, error)])
+    monkeypatch.setattr(finalizer, 'MODULE', '')
+    module = SimpleNamespace(__file__=__file__, REPO_ROOT=workflow.REPO_ROOT)
+    records = finalizer._finish((module, runtime, task, lock, proof), tmp_path, monkeypatch, [(request.node.nodeid, error)])
     final = records[-1]
+    assert final['invocation']['selected_test_nodeids'] == [request.node.nodeid]
     assert final['source']['hash_before'] == final['source']['hash_after'] == proof.digest
     assert final['residual_state']['process_cleanup'] == 'cleaned'
     assert final['transactions'] == []
