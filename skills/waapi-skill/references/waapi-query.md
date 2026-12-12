@@ -53,7 +53,11 @@ Choose exactly one business source: repeated `--path-segment`, `--exact-id`, `--
 
 Identity projections always request `id,name,type,path`. Absent outputs appear in `unavailable_fields`; explicit null stays null. Missing identity facts produce `identity_completeness.complete=false` and bounded `native_observation`, with no mutation authority. Add repeated `--include` values in caller order; `--include-field` adds live fields to custom `properties` and `references` maps. Follow structured metadata repair for missing/ambiguous fields.
 
-Offline `query-schema`: versioned outputs; `--output NAME`: meaning/applicability/shape/versions.
+Offline `query-schema` describes the selected version. Use one option at a time.
+`--output NAME` gives one output's meaning, applicability, shape and versions.
+`--section related-outputs` describes related values and `--section field-conditions`
+describes dynamic conditions. Use `--full` for the complete business description.
+Advanced reads have a separate `query-schema --advanced` contract.
 
 `--platform`/`--language`: one trimmed exact name/GUID, ≤512 UTF-8 bytes. Omit for native defaults; continuations retain both.
 

@@ -184,7 +184,7 @@ def test_namespaced_closed_conditions_require_native_value_readback(workflow_san
         assert sha(read_file(runtime.sandbox.sandbox_path / TARGET, 2048)) == DEFINITION_SHA
         observation['source_before'] = source_sound_frame(runtime.sandbox)
         assert observation['source_before'] == fixture['source_wwu']
-        code, schema = runtime.raw_gateway(['query-schema'])
+        code, schema = runtime.raw_gateway(['query-schema', '--section', 'field-conditions'])
         observation['business_schema'] = schema
         assert code == 0 and schema['field_conditions']['namespaced_properties']['source']['version'] == '2025.1'
         baseline, _, _, _ = read('exact-sound-before',

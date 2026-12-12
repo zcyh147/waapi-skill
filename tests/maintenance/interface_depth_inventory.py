@@ -297,7 +297,7 @@ def _public_continuation_rows(
         ):
             row["query_layers"] = {
                 "business": _gateway_module().query_business_schema_payload(
-                    lane["version"], advanced=False
+                    lane["version"], advanced=False, view="full"
                 ),
                 "advanced": _gateway_module().query_business_schema_payload(
                     lane["version"], advanced=True

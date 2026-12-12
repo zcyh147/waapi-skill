@@ -146,7 +146,7 @@ def test_schema_separates_namespaced_where_sources_from_existing_return_grammar(
     import hashlib
     from pathlib import Path
     task = NamespacedTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--full')
     assert code == 0, result
     contract = result['field_conditions']['namespaced_properties']
     assert contract['modes'] == ['ordinary', 'override-source-value']

@@ -151,8 +151,11 @@ def test_root_unknown_field_stops_without_claiming_unfiltered_roots_match(tmp_pa
 @pytest.mark.parametrize('version',VERSIONS)
 def test_offline_field_condition_schema_pins_where_sources_and_shows_limits_and_remaining_modes(tmp_path,version):
     task = FieldTask(tmp_path,version)
-    code,result = task.run('query-schema')
+    code,result = task.run('query-schema', '--section', 'field-conditions')
     assert code == 0,json.dumps(result,ensure_ascii=False)
+    assert result['version'] == version and result['offline']
+    assert result['section'] == 'field-conditions'
+    assert 'related_outputs' not in result and 'custom_outputs' not in result
     contract = result['field_conditions']
     assert set(contract['modes']) == {'ordinary','reference','local-reference','override-source-value'}
     assert contract['root_limit_order'] == 'native field predicates before final root take'
@@ -356,7 +359,7 @@ def test_field_condition_rejects_raw_grammar_and_unproven_modes_before_transport
 def test_field_source_sections_and_native_metadata_are_exact_versioned_primary_shapes(tmp_path,version):
     import hashlib
     task=FieldTask(tmp_path,version)
-    code,result=task.run('query-schema')
+    code,result=task.run('query-schema', '--section', 'field-conditions')
     assert code==0,result
     source=result['field_conditions']['source']
     base=Path(gateway.__file__).parents[1]
