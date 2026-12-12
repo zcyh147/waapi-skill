@@ -334,7 +334,7 @@ def test_local_rtpc_and_effect_slot_outputs_keep_actual_owners(workflow_sandbox_
 
     try:
         facts=source_frame(runtime);observation['source_before']=facts
-        code,schema=runtime.raw_gateway(['query-schema']);assert code==0
+        code,schema=runtime.raw_gateway(['query-schema', '--section', 'related-outputs']);assert code==0
         observation['schema']=schema['related_outputs']['local_object_lists']
         definitions=json.loads((REPO/'skills/waapi-skill/resources/manifest'/runtime.version/'definitions.json').read_text())
         assert definitions['wwise_build']=='.'.join(map(str,BUILDS[runtime.version]))

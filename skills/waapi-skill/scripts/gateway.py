@@ -125,8 +125,6 @@ from wwise_waapi.platform_commands import (  # noqa: E402  # pyright: ignore[rep
 from wwise_waapi.builders.query import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     ADVANCED_QUERY_CONTRACT,
     MAX_QUERY_TAKE,
-    MAX_QUERY_RETURN_SCOPE_BYTES,
-    advanced_query_schema,
     build_advanced_object_get_query,
     build_object_get_query,
     query_return_scope_options,
@@ -136,14 +134,26 @@ from wwise_waapi.object_query_outputs import (  # noqa: E402
     QUERY_BUSINESS_OUTPUTS,
     QUERY_FIELD_MODES,
     QUERY_FIELD_OUTPUT_GROUPS,
-    reference_value_source_contract,
     available_query_outputs,
-    override_source_value_contract,
     query_output_detail,
 )
 from wwise_waapi.object_query_related import (  # noqa: E402
     RELATED_FIELD_MODES, parse_related_request, fixed_related_bindings, related_native_fields,
-    related_query_contract,
+)
+from wwise_waapi.object_query_schema import (  # noqa: E402
+    BUSINESS_QUERY_CONTRACT,
+    MAX_QUERY_BUSINESS_OUTPUTS,
+    MAX_QUERY_CUSTOM_FIELD_CHARS,
+    MAX_QUERY_CUSTOM_OUTPUTS,
+    QUERY_BUSINESS_KIND_PREDICATE,
+    QUERY_BUSINESS_KINDS,
+    QUERY_BUSINESS_PREDICATES,
+    QUERY_BUSINESS_RELATIONSHIPS,
+    QUERY_BUSINESS_VIEWS,
+    QUERY_FIXED_KIND_TYPES,
+    QUERY_SCHEMA_SECTIONS,
+    SELECTED_REQUIRED_RETURN_FIELDS,
+    query_business_schema_payload,
 )
 from wwise_waapi.builders.stable_reads import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     MAX_BUS_PIPELINE_IDS,
@@ -765,56 +775,8 @@ MAX_MEDIA_POOL_RETURN_FIELDS = 32
 MAX_MEDIA_POOL_SEARCH_TEXT_CHARS = 1024
 MAX_MEDIA_POOL_FILTER_TOKEN_CHARS = 256
 MAX_MEDIA_POOL_FILTER_VALUE_CHARS = 4096
-SELECTED_REQUIRED_RETURN_FIELDS = ("id", "name", "type", "path")
-QUERY_BUSINESS_PREDICATES: Mapping[str, tuple[str, str, str]] = {
-    "name-is": ("name", "=", "string"),
-    "name-contains": ("name", ":", "string"),
-    "notes-contain": ("notes", ":", "string"),
-    "volume-db-at-most": ("@Volume", "<=", "number"),
-    "volume-db-at-least": ("@Volume", ">=", "number"),
-    "included-is": ("isIncluded", "=", "boolean"),
-    "playable-is": ("isPlayable", "=", "boolean"),
-    "explicitly-muted-is": ("isExplicitMute", "=", "boolean"),
-    "explicitly-soloed-is": ("isExplicitSolo", "=", "boolean"),
-    "children-at-least": ("childrenCount", ">=", "integer"),
-    "plugin-name-is": ("pluginName", "=", "string"),
-    "category-is": ("category", "=", "string"),
-}
-QUERY_BUSINESS_KIND_PREDICATE = "kind-is"
-QUERY_FIXED_KIND_TYPES: Mapping[str, str] = {
-    "all-sounds": "Sound",
-    "sound": "Sound",
-    "project": "Project",
-    "saved-query": "Query",
-}
-QUERY_BUSINESS_KINDS = tuple(
-    sorted({*SUPPORTED_BUSINESS_KINDS, *QUERY_FIXED_KIND_TYPES})
-)
-QUERY_BUSINESS_RELATIONSHIPS: Mapping[str, str] = {
-    "descendants": "descendants",
-    "ancestors": "ancestors",
-    "references-to": "referencesTo",
-    "children": "children",
-    "event-actions": "children",
-    "parent": "parent",
-}
-QUERY_BUSINESS_VIEWS: Mapping[str, tuple[str, ...]] = {
-    "sound-routing-diagnostics": (
-        "override-output",
-        "active-source",
-        "output-bus",
-    ),
-}
 SOUNDBANK_GENERATED_TOPIC_URI = "ak.wwise.core.soundbank.generated"
 SOUNDBANK_TOPIC_IDENTITY_FIELDS = ("id", "name", "type", "path")
-MAX_QUERY_BUSINESS_OUTPUTS = 32
-MAX_QUERY_CUSTOM_OUTPUTS = 16
-MAX_QUERY_CUSTOM_FIELD_CHARS = 128
-BUSINESS_QUERY_CONTRACT = "waapi-skill.object-query-business/v1"
-BUSINESS_QUERY_SCHEMA_CONTRACT = "waapi-skill.object-query-business-schema/v1"
-ADVANCED_QUERY_SCHEMA_CONTRACT = (
-    "waapi-skill.advanced-object-query-business-schema/v1"
-)
 METADATA_CURVE_ROLES: Mapping[str, str] = {
     "volume-dry": "VolumeDryUsage",
     "game-defined-aux-send-volume": "VolumeWetGameUsage",
@@ -1543,6 +1505,15 @@ class _ExactOptionArgumentParser(argparse.ArgumentParser):
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         kwargs.setdefault("allow_abbrev", False)
         super().__init__(*args, **kwargs)
+
+
+class _SingleSchemaSelection(argparse.Action):
+    """Reject repeated selectors instead of silently keeping the last one."""
+
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(self, "select only one query description")
+        setattr(namespace, self.dest, values)
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2419,13 +2390,25 @@ def build_parser() -> argparse.ArgumentParser:
     operation_schema.add_argument("--design", action="store_true")
     query_schema = subparsers.add_parser(
         "query-schema",
-        help=(
-            "Describe the closed business object-query declaration offline"
-        ),
+        help="Browse the offline object query directory (summary by default)",
     )
     query_schema.add_argument("--all-versions", action="store_true")
-    query_schema.add_argument("--output", choices=tuple(QUERY_BUSINESS_OUTPUTS), help="Describe one closed business output, its native result shape and version availability")
-    query_schema.add_argument(
+    query_view = query_schema.add_mutually_exclusive_group()
+    query_view.add_argument(
+        "--full", dest="schema_view", action="store_const", const="full",
+        help="Return the complete business query description for audit",
+    )
+    query_view.add_argument(
+        "--section", dest="schema_view", action=_SingleSchemaSelection,
+        choices=tuple(QUERY_SCHEMA_SECTIONS),
+        help="Describe one section of the business query for the selected version",
+    )
+    query_view.add_argument(
+        "--output", action=_SingleSchemaSelection,
+        choices=tuple(QUERY_BUSINESS_OUTPUTS),
+        help="Describe one closed business output, its native result shape and version availability",
+    )
+    query_view.add_argument(
         "--advanced",
         action="store_true",
         help=(
@@ -9057,203 +9040,6 @@ def _dynamic_next_command_decision(
     }
 
 
-def query_business_schema_payload(
-    version: str,
-    *,
-    advanced: bool,
-    output: str | None = None,
-) -> dict[str, Any]:
-    """Describe the one deep direct-read continuation for an object query."""
-    from wwise_waapi.reference_kind_evidence import query_read_kind_contract
-
-    if output is not None:
-        return {
-            "contract": BUSINESS_QUERY_SCHEMA_CONTRACT,
-            "ok": True, "status": "ok", "command": "query-schema", "version": version,
-            "business_output": query_output_detail(version, output),
-        }
-    from wwise_waapi.object_query_field_conditions import field_condition_contract
-    if advanced:
-        advanced_schema = advanced_query_schema(version=version)
-        waql_schema = advanced_schema["properties"]["waql"]
-        return {
-            "contract": ADVANCED_QUERY_SCHEMA_CONTRACT,
-            "ok": True,
-            "status": "ok",
-            "command": "query-schema",
-            "version": version,
-            "query_layer": "advanced-native-waql",
-            "query_contract": ADVANCED_QUERY_CONTRACT,
-            "input_shape": "business_declaration",
-            "identity_projection": list(SELECTED_REQUIRED_RETURN_FIELDS),
-            "return_scope": _query_return_scope_contract(),
-            "field_conditions": field_condition_contract(version, maximum_conditions=MAX_QUERY_CUSTOM_OUTPUTS),
-            "result_presence": _query_result_presence_contract(),
-            "business_outputs": [name for name, binding in available_query_outputs(version).items() if binding[0] is not None],
-            "output_detail": "query-schema --output <business-output>",
-            "related_outputs": related_query_contract(version, maximum_outputs=MAX_QUERY_BUSINESS_OUTPUTS, maximum_custom_outputs=MAX_QUERY_CUSTOM_OUTPUTS),
-            "custom_outputs": {
-                "available": False,
-                "reason": "root custom fields require a declared metadata scope; related custom terminals instead prepare their actual native endpoint scopes",
-            },
-            "continuation": {
-                "subcommand": "query-object",
-                "query_layer": "advanced-native-waql",
-                "exact_expression": (
-                    "--advanced-waql <one bounded exact WAQL expression>"
-                ),
-                "exact_expression_limits": {
-                    "max_utf8_bytes": waql_schema["x-maxUtf8Bytes"],
-                    "framing": dict(waql_schema["x-framing"]),
-                    "description": waql_schema["description"],
-                },
-                "result_bound": f"--max-results <1..{MAX_QUERY_TAKE}>",
-                "business_output": "--include <business-field> (repeat)",
-            },
-            "boundary": {
-                "fixed_api": OBJECT_GET_URI,
-                "read_only": True,
-                "gateway_appends_final_take": True,
-                "all_results_available": False,
-                "return_projection": "gateway_compiled_business_projection",
-                "arbitrary_uri_args_or_options_accepted": False,
-                "fallback_or_retry_on_invalid_query": False,
-            },
-        }
-    return {
-        "contract": BUSINESS_QUERY_SCHEMA_CONTRACT,
-        "ok": True,
-        "status": "ok",
-        "command": "query-schema",
-        "version": version,
-        "query_layer": "business-declaration",
-        "query_contract": BUSINESS_QUERY_CONTRACT,
-        "input_shape": "business_declaration",
-        "identity_projection": list(SELECTED_REQUIRED_RETURN_FIELDS),
-        "return_scope": _query_return_scope_contract(),
-        "field_conditions": field_condition_contract(version, maximum_conditions=MAX_QUERY_CUSTOM_OUTPUTS),
-        "result_presence": _query_result_presence_contract(),
-        "business_outputs": list(available_query_outputs(version)),
-        "output_detail": "query-schema --output <business-output>",
-        "related_outputs": related_query_contract(version, maximum_outputs=MAX_QUERY_BUSINESS_OUTPUTS, maximum_custom_outputs=MAX_QUERY_CUSTOM_OUTPUTS),
-        "custom_outputs": {
-            "field_meaning": "--include-field <user-facing property/reference meaning>",
-            "override_source_values": override_source_value_contract(version),
-            "local_references": reference_value_source_contract(version),
-            "authority": "live WAAPI metadata bound by the Gateway before object.get; the disclosed exact read-only kind source can certify an omitted kind",
-            "reference_kind_evidence": query_read_kind_contract(version),
-            "repair": "refine the meaning when live discovery is not unique",
-        },
-        "sources": {
-            "object_path": "--path-segment <one literal name> (repeat)",
-            "exact_object_id": "--exact-id <canonical GUID>",
-            "short_id_candidates": "--short-id <uint32> --short-id-kind <business-kind> --max-results <1..1000>",
-            "common_kind": "--kind <closed business kind>",
-            "custom_kind": "--custom-kind <user-facing type meaning>",
-            "selected_native_kind": "--type-selection <Gateway-issued live type selection>",
-            "search": "--search-text <literal text>",
-            "query_id": "--query-id <canonical GUID>",
-            "query_path": "--query-path-segment <one literal name> (repeat)",
-        },
-        "kind_semantics": {
-            "all-sounds": "every Wwise Sound, including SFX and Voice",
-            "sound": "alias of all-sounds; every Wwise Sound, including SFX and Voice",
-            "sound-sfx": "only Sound objects whose source language is SFX",
-            "sound-voice": "only Sound objects whose source language is not SFX",
-        },
-        "source_rules": {
-            "selected_native_kind": {"discovery": "metadata types; copy the disclosed selection, including when a native name is too large to inline",
-                "binding": "exact current native name, inventory, endpoint, build, session and 900-second expiry",
-                "native_queryability": "getTypes membership does not prove WAQL type support; native errors are retained without alias inference or retry",
-                "class_id_and_category": "optional catalog facts are not WAQL type names", "mutation_authority": False},
-            "short_id": {"lookup": "Gateway-owned typed shortId predicate for 2021.1 and DialogueEvent; documented native from.id type codes for other 2022.1–2025.1 kinds; at most 65 candidate identities; 65 stops at an explicit 64-source resource boundary",
-                         "kind_choices": ["event", "switch-group", "state-group", "effect", "soundbank", "bus", "aux-bus", "game-parameter", "trigger", "audio-device", "dialogue-event"],
-                         "mapped_versions": ["2021.1", "2022.1", "2023.1", "2024.1", "2025.1"],
-                         "native_type_code_versions": ["2022.1", "2023.1", "2024.1", "2025.1"],
-                         "2021.1": "matching SDK shortId accessor and closed Wwise type spellings; no inferred numeric type code",
-                         "combined_semantics": "Gateway resolves canonical GUID candidates before applying all requested predicates, relationships, outputs, platform and language",
-                         "custom_fields": "requires exactly one resolved GUID; nonunique source requires selecting an exact GUID first",
-                         "mutation_authority": False, "later_change": "select and verify canonical GUID through the exact-ID route"},
-            "exactly_one_source": True,
-            "common_kind_is_a_source": (
-                "--kind is valid only when no path, id, search, or Query Editor "
-                "source is present"
-            ),
-            "kind_filter_after_another_source": (
-                "--predicate kind-is <business-kind>"
-            ),
-        },
-        "predicates": {
-            name: {"value_type": value_type}
-            for name, (_field, _operator, value_type) in sorted(
-                QUERY_BUSINESS_PREDICATES.items()
-            )
-        }
-        | {
-            QUERY_BUSINESS_KIND_PREDICATE: {
-                "value_type": "business-kind",
-                "choices": list(QUERY_BUSINESS_KINDS),
-            }
-        },
-        "relationships": list(QUERY_BUSINESS_RELATIONSHIPS),
-        "views": {
-            "sound-routing-diagnostics": {
-                "source": (
-                    "one exact Sound GUID (--exact-id) OR one exact Sound path "
-                    "built from repeated literal --path-segment names"
-                ),
-                "exact_object_bound": 1,
-                "cannot_combine_with": [
-                    "--include", "--include-related", "--include-field", "--include-override-source-value", "--include-local-reference", "--relationship", "--predicate", "--max-results",
-                ],
-                "additional_fields": {
-                    "route": "a separate query-object for the same exact GUID or object path",
-                    "omit_options": ["--view"],
-                    "field_options": ["--include", "--include-related", "--include-field", "--include-override-source-value", "--include-local-reference"],
-                },
-                "automatic_outputs": [
-                    "override-output",
-                    "active-source",
-                    "output-bus",
-                ],
-                "native_projection_owned_by_gateway": True,
-            }
-        },
-        "relationship_presets": {
-            "event-actions": {
-                "source": "one exact Event path or GUID",
-                "native_relationship": "children",
-                "fixed_max_results": 100,
-                "automatic_outputs": ["action-type", "target"],
-            }
-        },
-        "continuation": {
-            "subcommand": "query-object",
-            "predicate": "--predicate <business-condition> <value>",
-            "relationship": "--relationship <business-relationship>",
-            "diagnostic_view": "--view <business-view>",
-            "result_bound": f"--max-results <1..{MAX_QUERY_TAKE}>",
-            "business_output": "--include <business-field> (repeat)",
-        },
-        "presentation_boundary": {
-            "sort_or_group_complete_result": "agent-owned presentation",
-            "advanced_required_only_when": (
-                "server-side ordering, skip, distinct, regex, or another native "
-                "construct changes which rows enter the bounded result"
-            ),
-        },
-        "advanced_fallback": {
-            "available": True,
-            "disclose_with": "query-schema --advanced",
-            "use_only_when": (
-                "server-side query semantics require a read-only WAQL construct "
-                "that the business declaration cannot express; final answer sorting "
-                "or grouping does not qualify"
-            ),
-        },
-    }
-
-
 def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]) -> dict[str, Any]:
     """Run catalog commands without requiring a WAAPI port or live Wwise."""
 
@@ -10545,11 +10331,18 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
         }
     if args.command == "query-schema":
         versions = resolve_catalog_versions(args, env=env)
+        contracts = {
+            version: query_business_schema_payload(
+                version,
+                advanced=args.advanced,
+                output=args.output,
+                view=args.schema_view or "summary",
+            )
+            for version in versions
+        }
         if len(versions) == 1:
             return {
-                **query_business_schema_payload(
-                    versions[0], advanced=args.advanced, output=args.output
-                ),
+                **contracts[versions[0]],
                 "offline": True,
                 "versions": list(versions),
             }
@@ -10566,14 +10359,7 @@ def dispatch_offline_command(args: argparse.Namespace, *, env: Mapping[str, str]
                 ADVANCED_QUERY_CONTRACT if args.advanced else BUSINESS_QUERY_CONTRACT
             ),
             "versions": list(versions),
-            "contracts": {
-                version: query_business_schema_payload(
-                    version,
-                    advanced=args.advanced,
-                    output=args.output,
-                )
-                for version in versions
-            },
+            "contracts": contracts,
         }
     if args.command == "operations":
         versions = (
@@ -25826,31 +25612,6 @@ def _query_return_scope_argv(args: argparse.Namespace) -> list[str]:
     return [token for key in ("platform", "language")
             if getattr(args, f"query_{key}", None) is not None
             for token in (f"--{key}", getattr(args, f"query_{key}"))]
-
-
-def _query_return_scope_contract() -> dict[str, Any]:
-    return {
-        "platform": {"cli": "--platform <exact name or GUID>", "omitted": "current Wwise platform"},
-        "language": {"cli": "--language <exact name or GUID>", "omitted": "native Wwise language default; Gateway supplies no language"},
-        "max_utf8_bytes": MAX_QUERY_RETURN_SCOPE_BYTES,
-        "literal_identity": True,
-        "native_options_authored_by": "Gateway",
-    }
-
-
-def _query_result_presence_contract() -> dict[str, Any]:
-    return {
-        "absent_fields": "unavailable_fields; omitted values are never replaced with null",
-        "explicit_null": "preserved",
-        "missing_identity": "identity_completeness.complete=false; native_observation retained, optionally as lossless page entries; no mutation authority",
-        "delivery": {"canonical_result": "agent_result is exact and terminal; large compact replies omit its duplicate objects with objects_source=agent_result",
-            "large_observation": "status partial; agent_result contains exact small identity headers, explicit omitted fields, and lossless JSON entries; copy next_command until projection_complete",
-            "completion": "projection_complete certifies delivery of that observation only, never query exhaustion or mutation selection",
-            "continuation": "short Gateway-issued --result-query and --result-page; retain one bounded historical observation for 900 seconds after matching before and after configuration, project and host session; check the current binding before delivering a page",
-            "detail": "--detail preserves diagnostics; oversized semantic_preview is retained in page entries",
-            "entries_encoding": "json-pointer-entries normally; json-document-fragments for oversized native keys/pointers. Concatenate document fragments by character offset to recover the exact observation, never mutation authority",
-            "page_stdout_utf8_bytes": 32768},
-    }
 
 
 def _prepare_root_field_conditions(args, body, *, connection, detected_version, dispatcher):

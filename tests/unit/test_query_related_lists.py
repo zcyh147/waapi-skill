@@ -278,7 +278,7 @@ def test_list_queries_keep_existing_advanced_bounds_and_empty_result_semantics(t
 @pytest.mark.parametrize('version', VERSIONS)
 def test_offline_list_contract_packages_exact_matching_source_and_owned_limits(tmp_path,version):
     task = ListTask(tmp_path,version)
-    code,result = task.run('query-schema')
+    code,result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
     lists = result['related_outputs']['list_members']
     source = json.loads((Path(gateway.__file__).parents[1]/'references/semantic'/version/'query-list-output-sources.json').read_text())

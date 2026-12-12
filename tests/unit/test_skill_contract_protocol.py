@@ -1304,7 +1304,5 @@ def test_discovery_budget_and_guid_copy_instruction_preserve_public_boundaries(t
         '11111111-1111-1111-1111-111111111111'], env=gateway_env(tmp_path), client_factory=no_client)
     assert code == 2 and failure['error_code'] == 'SemanticValidationError'
     assert 'Copy returned GUIDs exactly, including `{}` braces' in SKILL
-    assert 'For discovery/schema, use supported `max_output_tokens=20000`' in SKILL
-    assert "capped at the tool's documented maximum" in SKILL
     assert 'If no complete JSON is visible, stop' in SKILL
     assert 'A shell failure without complete JSON remains a stop' in SKILL

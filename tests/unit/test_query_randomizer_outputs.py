@@ -66,7 +66,7 @@ def test_randomizer_schema_discloses_closed_property_context_and_matching_primar
     import hashlib
     from pathlib import Path
     task = PathTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
     contract = result['related_outputs']['randomizers']
     assert contract['hop'] == 'randomizer MEANING'
@@ -356,7 +356,7 @@ def test_query_schema_discloses_source_bound_function_terminals_and_version_boun
     import hashlib
     from pathlib import Path
     task = PathTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
     contract = result['related_outputs']['functions']
     assert contract['available'] is (version == '2025.1')

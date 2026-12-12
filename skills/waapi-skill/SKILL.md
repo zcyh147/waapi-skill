@@ -62,7 +62,7 @@ facts, not later Skill invocations. Send machine answers separately.
 2. Use the supplied Skill root and the loading rules above, including for Wwise CLI and project-migration requests. Do not probe the repository or working directory to locate the Skill.
 3. For common reads below, run the absolute `scripts/run.py` before `ls`, `find`, `rg`, research, or implementation reads.
 4. Live operations and Drafts use only the selected saved connection (`config-show` / `config-set`). Temporary host/port flags and connection environment overrides are not supported. `--version` is only for offline catalog/schema browsing, such as `gateway.py --version 2022.1 operation-schema object.copy`. A copied Skill still shares the user config unless explicitly assigned a separate `WAAPI_SKILL_CONFIG_PATH`. Never hand-edit config or scan unrelated ports/processes.
-5. Treat gateway JSON as authoritative. Every gateway command must leave its complete JSON visible before the next command: never suppress or redirect its output, request a zero/short tool-output budget, or continue from the shell exit code alone. For discovery/schema, use supported `max_output_tokens=20000`, capped at the tool's documented maximum. Copy returned GUIDs exactly, including `{}` braces. Copy returned `shell_tool_timeout_ms` to the outer shell tool call; never add it to the command argv. If no complete JSON is visible, stop. For a complete structured error, follow the Recovery rule below. A shell failure without complete JSON remains a stop.
+5. Treat gateway JSON as authoritative. Every gateway command must leave its complete JSON visible before the next command. Never proceed on truncation. You must never suppress or redirect its output, request a zero/short tool-output budget, or continue from the shell exit code alone. Copy returned GUIDs exactly, including `{}` braces. Copy returned `shell_tool_timeout_ms` to the outer shell tool call and never add it to the command argv. If no complete JSON is visible, stop. Complete errors follow Recovery. A shell failure without complete JSON remains a stop.
 6. Read only the current-turn lane; never preload. Read-only work cannot read `waapi-operate.md` before a change request.
 
 ## Fixed gateway commands
@@ -84,7 +84,7 @@ python scripts/run.py gateway.py request-schema ak.wwise.waapi.getTopics
 python scripts/run.py gateway.py request-schema <exact-user-supplied-reflected-function-uri>
 python scripts/run.py gateway.py query-object --path-segment '<root>' --path-segment '<child>'
 python scripts/run.py gateway.py query-object --kind sound-sfx --include volume-db --max-results 100
-python scripts/run.py gateway.py --version <supported-version> query-schema [--advanced]
+python scripts/run.py gateway.py --version <supported-version> query-schema [--output NAME | --section NAME | --full | --advanced]
 python scripts/run.py gateway.py query-object --advanced-waql '<bounded-single-line-waql>' --include <business-field> --max-results <1..1000>
 python scripts/run.py gateway.py metadata types
 python scripts/run.py gateway.py topic-schema <topic-uri>
@@ -132,8 +132,8 @@ For five-version totals, read coverage then use its host-scoped summary command.
 
 For totals, coverage, exclusions, or matrix proof, read `references/waapi-coverage.md` once after `SKILL.md` and before the summary. Program tests are not live-Wwise verification.
 
-Object discovery starts with closed `query-schema`; use its bounded advanced
-contract only when needed. An advanced one-row response never certifies uniqueness.
+Start with the `query-schema` summary. Check `details` for omissions. Use bounded
+`--advanced` only if needed. An advanced one-row response never certifies uniqueness.
 Before mutation, show candidates and exact-ID verify the chosen GUID/name/type/path.
 The same applies to a mutation subset selected from multiple business-declaration or advanced results; relationship-GUID read hops are exempt.
 For `mutation_selection`, run nothing now. If the user later selects candidates to mutate, copy each selected command before reading operate or choosing an operation.

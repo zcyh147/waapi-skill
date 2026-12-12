@@ -439,19 +439,58 @@ def test_recursive_all_not_predicate_uses_only_gateway_disclosed_lineage(
     }
 
 
+@pytest.mark.parametrize("options", [
+    pytest.param(["--advanced", "--output", "notes"], id="advanced-output"),
+    pytest.param(["--section", "related-outputs", "--section", "field-conditions"], id="two-sections"),
+])
+def test_query_schema_rejects_conflicting_views(tmp_path: Path, options: list[str]) -> None:
+    with pytest.raises(SystemExit) as rejected:
+        gateway.execute_gateway(
+            ["query-schema", *options],
+            env=_env(tmp_path, "2025.1"),
+            client_factory=lambda _: pytest.fail("invalid discovery must stay offline"),
+        )
+    assert rejected.value.code == 2
+
+
+@pytest.mark.parametrize("version", SUPPORTED_WWISE_VERSION_KEYS)
+def test_query_schema_directory_fits_one_offline_reply(
+    tmp_path: Path, version: str, monkeypatch, capsys,
+) -> None:
+    for name, value in _env(tmp_path, version).items():
+        monkeypatch.setenv(name, value)
+
+    assert gateway.main(["--version", version, "query-schema"]) == 0
+    document = capsys.readouterr().out
+    schema = json.loads(document)
+    assert len(document.encode("utf-8")) <= 32 * 1024
+    assert schema["offline"] and schema["version"] == version
+    assert schema["view"] == "summary"
+    assert schema["source_rules"]["exactly_one_source"]
+    assert schema["sources"]["common_kind"].startswith("--kind ")
+    assert "all-sounds" in schema["predicates"]["kind-is"]["choices"]
+    assert schema["predicates"]["name-contains"]["value_type"] == "string"
+    assert "volume-db" in schema["business_outputs"]
+    assert ("conversion-format" in schema["business_outputs"]) == (version == "2025.1")
+    assert schema["continuation"]["result_bound"] == "--max-results <1..1000>"
+    assert schema["details"]["full"] == f"--version {version} query-schema --full"
+    for section in ("related-outputs", "field-conditions"):
+        assert schema["details"][section] == f"--version {version} query-schema --section {section}"
+
+
 @pytest.mark.parametrize("advanced", (False, True))
 def test_query_schema_discloses_one_business_continuation_without_typed_facts(
     tmp_path: Path,
     advanced: bool,
 ) -> None:
-    argv = ["query-schema", *(["--advanced"] if advanced else [])]
+    argv = ["query-schema", "--advanced" if advanced else "--full"]
     code, payload = gateway.execute_gateway(
         argv,
         env=_env(tmp_path, "2025.1"),
         client_factory=lambda _url: pytest.fail("query-schema must remain offline"),
     )
 
-    assert code == 0, json.dumps(take, sort_keys=True)
+    assert code == 0, payload
     assert payload["input_shape"] == "business_declaration"
     assert payload["continuation"]["subcommand"] == "query-object"
     # Output may describe lossless JSON entries. The input continuation must
@@ -475,6 +514,9 @@ def test_query_schema_discloses_one_business_continuation_without_typed_facts(
         ] == MAX_ADVANCED_WAQL_BYTES
     else:
         assert payload["query_contract"] == "waapi-skill.object-query-business/v1"
+        assert payload["related_outputs"]["outputs"]["converted-trimmed-duration"]["available"]
+        assert payload["field_conditions"]["source"]["version"] == "2025.1"
+        assert payload["custom_outputs"]["field_meaning"].startswith("--include-field ")
         assert payload["identity_projection"] == ["id", "name", "type", "path"]
         assert "volume-db" in payload["business_outputs"]
         assert payload["kind_semantics"] == {
@@ -517,7 +559,7 @@ def test_query_schema_discloses_one_business_continuation_without_typed_facts(
 @pytest.mark.parametrize("version", SUPPORTED_WWISE_VERSION_KEYS)
 def test_query_schema_discloses_diagnostic_view_exclusions_before_transport(tmp_path: Path, version: str) -> None:
     env = _env(tmp_path, version)
-    code, schema = gateway.execute_gateway(["query-schema"], env=env,
+    code, schema = gateway.execute_gateway(["query-schema", "--full"], env=env,
         client_factory=lambda _url: pytest.fail("query-schema must stay offline"))
     assert code == 0
     view = schema["views"]["sound-routing-diagnostics"]

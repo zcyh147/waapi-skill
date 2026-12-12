@@ -313,7 +313,7 @@ def test_owned_public_row_budget_preserves_other_read_capacity(tmp_path, restric
 def test_owned_event_actions_read_uses_gateway_fixed_bound_and_sealed_projection(tmp_path, max_results):
     policy = make_event_read_policy()
     for version in ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1"):
-        schema = policy.gateway_module.query_business_schema_payload(version, advanced=False)
+        schema = policy.gateway_module.query_business_schema_payload(version, advanced=False, view="full")
         assert schema["relationship_presets"]["event-actions"]["fixed_max_results"] == 100
         assert schema["relationship_presets"]["event-actions"]["automatic_outputs"] == ["action-type", "target"]
 

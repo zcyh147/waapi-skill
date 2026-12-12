@@ -63,7 +63,7 @@ def test_offline_schema_pins_real_sdk_reference_semantics_and_version(tmp_path, 
     import hashlib
     from tests.unit.test_object_query_result_pages import gateway
     task = ReferenceTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--full')
     assert code == 0, result
     contract = result['custom_outputs']['local_references']
     assert contract['field_kind'] == 'reference'
