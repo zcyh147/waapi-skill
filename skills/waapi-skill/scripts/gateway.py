@@ -25,14 +25,13 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_metadata_fields import dispatch_scoped_metadata  # noqa: E402
 from wwise_waapi.gateway_metadata_inventory import (  # noqa: E402
     dispatch_media_pool_fields,
     dispatch_metadata_types,
 )
-from wwise_waapi.gateway_metadata_reads import metadata_call_evidence_projection  # noqa: E402
 from wwise_waapi.gateway_metadata_reads import (  # noqa: E402
     GatewayMetadataReads,
-    prepare_read_only_metadata_cache_state_directory,
 )
 from wwise_waapi.gateway_query import dispatch_object_query  # noqa: E402
 from wwise_waapi.gateway_query_pages import (  # noqa: E402
@@ -45,7 +44,6 @@ from wwise_waapi.gateway_metadata_input import (  # noqa: E402
     preflight_metadata_input,
 )
 from wwise_waapi.gateway_query_fields import (  # noqa: E402
-    _bind_custom_kind_from_live_types,
     _bind_query_custom_fields_from_live_metadata,
 )
 from wwise_waapi.gateway_query_input import (  # noqa: E402
@@ -240,7 +238,6 @@ from wwise_waapi.metadata_cache import (  # noqa: E402  # pyright: ignore[report
     MetadataSessionIdentity,
 )
 from wwise_waapi.metadata_discovery import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    DEFAULT_METADATA_DISCOVERY_LIMIT,
     MAX_METADATA_DISCOVERY_LIMIT,
     MAX_METADATA_DISCOVERY_QUERIES,
     MAX_METADATA_DISCOVERY_QUERY_CHARS,
@@ -12765,265 +12762,16 @@ def dispatch_command(
                 common=common,
             )
         if args.operation in {"discover", "property-state", "list", "detail"}:
-            custom_kind_clarification = _bind_custom_kind_from_live_types(
-                args,
-                connection=connection,
-                detected_version=detected_version,
-                dispatcher=dispatcher,
-                context={"endpoint": dict(common["endpoint"]), "version": detected_version, "live_info": dict(live_info)},
-            )
-            if custom_kind_clarification is not None:
-                return {
-                    "ok": True,
-                    "status": "needs_clarification",
-                    **common,
-                    "operation": args.operation,
-                    "metadata_authority": "live-waapi",
-                    "agent_result": custom_kind_clarification,
-                }
-            metadata_calls: list[dict[str, Any]] = []
-            read_call = transaction_read_call(
-                dispatcher,
-                connection=connection,
-                version=detected_version,
-                call_sink=metadata_calls,
-            )
-            project: Mapping[str, Any] | None
-            try:
-                project, _project_call = current_project(
-                    dispatcher,
-                    connection=connection,
-                    version=detected_version,
-                    allow_none=True,
-                )
-            except (
-                GatewayInputError,
-                GatewayResultShapeError,
-                OperationContractError,
-            ):
-                # Project/session binding is a cache optimization for this
-                # read-only command.  A failed probe must not prevent the
-                # authoritative live metadata reads below.
-                project = None
-            state_dir = prepare_read_only_metadata_cache_state_directory(
+            return dispatch_scoped_metadata(
                 args,
                 env=env,
-                project=project,
-            )
-            read_call = metadata_cached_read_call(
-                read_call,
                 connection=connection,
-                version=detected_version,
+                detected_version=detected_version,
                 live_info=live_info,
-                project=project,
-                state_dir=state_dir,
+                dispatcher=dispatcher,
+                common=common,
+                metadata_cached_read_call=metadata_cached_read_call,
             )
-            if args.operation in {"list", "detail"}:
-                from wwise_waapi.metadata_discovery import browse_metadata
-                if args.metadata_type_selection is not None:
-                    from wwise_waapi.metadata_discovery import resolve_metadata_type_selection
-                    args.class_id = resolve_metadata_type_selection(
-                        read_call=transaction_read_call(dispatcher, connection=connection, version=detected_version, call_sink=metadata_calls),
-                        context={"endpoint": dict(common["endpoint"]), "version": detected_version, "live_info": dict(live_info)},
-                        selection=args.metadata_type_selection)
-                result = browse_metadata(
-                    read_call=transaction_read_call(dispatcher, connection=connection, version=detected_version, call_sink=metadata_calls),
-                    context={"endpoint": dict(common["endpoint"]), "version": detected_version, "live_info": dict(live_info), "project": project},
-                    object_type=args.object_type, class_id=args.class_id, object=args.object,
-                    page_size=args.page_size, page=args.page, selection=args.selection,
-                    complete_detail=True, detail_page=args.detail_page, detail_view=args.detail_view, detail_item=args.detail_item,
-                )
-                scope_argv = []
-                if args.metadata_type_selection is not None:
-                    scope_argv.extend(["--type-selection", args.metadata_type_selection])
-                for flag, value in (("--kind", args.metadata_semantic_kind), ("--custom-kind", args.metadata_custom_kind_meaning), ("--exact-id", args.metadata_exact_id)):
-                    if value is not None:
-                        scope_argv.extend([flag, value])
-                for segment in args.metadata_path_segments or []:
-                    scope_argv.extend(["--path-segment", segment])
-                if result.get("next_page"):
-                    result["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "list", *scope_argv, "--page-size", str(args.page_size), "--page", result["next_page"]])
-                def continue_detail(target, view, item=None):
-                    extra = ["--detail-item", str(item)] if item is not None else []
-                    if target.get("next_detail_page"):
-                        target["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", args.selection, "--detail-view", view, *extra, "--detail-page", target["next_detail_page"]])
-                    if target.get("detail_required"):
-                        target["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", args.selection, "--detail-view", target["detail_view"], "--detail-item", str(target["detail_item"])])
-                    for row in target.get("items", []):
-                        if isinstance(row, Mapping) and row.get("detail_required"):
-                            continue_detail(row, row["detail_view"], row["detail_item"])
-                def decorate_detail(page):
-                    continue_detail(page, args.detail_view, args.detail_item)
-                    for key in ("choices", "dependency_page"):
-                        continue_detail(page["field"][key], page["field"][key]["detail_view"])
-                if "field" in result:
-                    from wwise_waapi.metadata_detail import fit_detail_continuations
-                    result = fit_detail_continuations(result, decorate_detail)
-
-                return {"ok": True, "status": "ok", **common, "operation": args.operation,
-                        "metadata_authority": "live-waapi", **metadata_call_evidence_projection(metadata_calls),
-                        "agent_result": result}
-            selected_state = None
-            if args.operation == "property-state" and args.selection is not None:
-                from wwise_waapi.metadata_discovery import browse_metadata
-                selected_state = browse_metadata(
-                    read_call=transaction_read_call(dispatcher, connection=connection, version=detected_version, call_sink=metadata_calls),
-                    context={"endpoint": dict(common["endpoint"]), "version": detected_version, "live_info": dict(live_info), "project": project},
-                    object=args.object, selection=args.selection, complete_detail=True, project_detail=False,
-                )
-                discovery = None
-            else:
-                discovery = discover_metadata(
-                    read_call=read_call,
-                    queries=tuple(args.queries),
-                    object_type=args.object_type,
-                    class_id=args.class_id,
-                    object=args.object,
-                    limit=(
-                        DEFAULT_METADATA_DISCOVERY_LIMIT
-                        if args.limit is None
-                        else args.limit
-                    ),
-                )
-            if args.operation == "discover":
-                payload = {
-                    "ok": True,
-                    "status": "ok",
-                    **common,
-                    "operation": args.operation,
-                    "metadata_authority": "live-waapi",
-                    **metadata_call_evidence_projection(metadata_calls),
-                }
-                projected = discovery.as_dict(detail=False)
-                detail_candidates = [row for row in projected["candidates"] if row.get("metadata_details_complete") is False]
-                if detail_candidates:
-                    selections = discovery.detail_selections(
-                        [row["name"] for row in detail_candidates],
-                        context={"endpoint": dict(common["endpoint"]), "version": detected_version, "live_info": dict(live_info), "project": project},
-                    )
-                    scope_argv = []
-                    for flag, value in (("--kind", args.metadata_semantic_kind), ("--custom-kind", args.metadata_custom_kind_meaning), ("--exact-id", args.metadata_exact_id)):
-                        if value is not None:
-                            scope_argv.extend([flag, value])
-                    for segment in args.metadata_path_segments or []:
-                        scope_argv.extend(["--path-segment", segment])
-                    for candidate in detail_candidates:
-                        candidate["next_command"] = gateway_copy.transaction_next_command("metadata", ["metadata", "detail", *scope_argv, "--selection", selections[candidate["name"]], "--detail-view", "choices" if candidate["metadata"].get("restriction", {}).get("type") == "enum" else "dependencies"])
-                payload["agent_result"] = projected
-                return payload
-            candidates = (({"name": selected_state["selected_field_token"], "kind": selected_state["selected_field_kind"]},)
-                          if selected_state is not None else tuple(discovery.candidates))
-            if len(candidates) != 1:
-                return {
-                    "ok": True,
-                    "status": "needs_clarification",
-                    **common,
-                    "operation": args.operation,
-                    "metadata_authority": "live-waapi",
-                    **metadata_call_evidence_projection(metadata_calls),
-                    "agent_result": {
-                        "meaning": args.queries[0],
-                        "candidate_count": len(candidates),
-                        "candidates": [
-                            {
-                                "field": candidate.get("name"),
-                                "display_name": (
-                                    candidate.get("metadata", {})
-                                    .get("display", {})
-                                    .get("name")
-                                    if isinstance(candidate.get("metadata"), Mapping)
-                                    else None
-                                ),
-                            }
-                            for candidate in candidates
-                        ],
-                        "repair": (
-                            "refine --meaning until exactly one live field matches"
-                        ),
-                    },
-                }
-            field_name = candidates[0].get("name")
-            field_kind = candidates[0].get("kind")
-            if not isinstance(field_name, str) or not field_name:
-                raise GatewayResultShapeError(
-                    "metadata property-state discovery returned an invalid field.",
-                    details={"operation": args.operation},
-                    error_code="INVALID_METADATA_RESULT",
-                )
-            if field_kind not in {"property", "reference"}:
-                raise GatewayResultShapeError("Selected metadata does not certify a property or reference.",
-                    details={"selection": args.selection, "kind": field_kind}, error_code="INVALID_METADATA_RESULT")
-            if field_kind != "property":
-                return {
-                    "ok": True,
-                    "status": "needs_clarification",
-                    **common,
-                    "operation": args.operation,
-                    "metadata_authority": "live-waapi",
-                    **metadata_call_evidence_projection(metadata_calls),
-                    "agent_result": {
-                        **({"selection": args.selection, "scope": selected_state["scope"]} if selected_state is not None else {"meaning": args.queries[0]}),
-                        "platform": args.platform, "mutation_authority": False,
-                        "candidate_count": 1,
-                        "candidates": [
-                            {
-                                "field": field_name,
-                                "kind": field_kind,
-                            }
-                        ],
-                        "repair": (
-                            "This route certifies native property enabled state only. "
-                            "For reference applicability use the operation Field/Preview evidence where supported; "
-                            "no reference enabled state is certified here."
-                        ),
-                    },
-                }
-            preview = MetadataBuilder(version=detected_version).is_property_enabled(
-                object=args.object,
-                property=field_name,
-                platform=args.platform,
-            )
-            envelope = preview.envelope
-            result = gateway_dispatch.dispatch(
-                dispatcher,
-                envelope.uri,
-                connection=connection,
-                version=detected_version,
-                args=envelope.args,
-                options=envelope.options,
-            )
-            try:
-                normalized = (
-                    parse_is_property_enabled_result(result.get("result")).as_dict()
-                    if result.get("ok") else None
-                )
-            except SemanticValidationError as exc:
-                if selected_state is None:
-                    raise
-                raise GatewayResultShapeError(str(exc), error_code="INVALID_METADATA_RESULT",
-                    details={"call": dispatch_call_summary(result), "native_result": result.get("result")}) from exc
-            return {
-                "ok": bool(result.get("ok")),
-                "status": "ok" if result.get("ok") else "error",
-                **common,
-                "operation": args.operation,
-                "metadata_authority": "live-waapi",
-                **metadata_call_evidence_projection(metadata_calls),
-                "semantic_preview": preview.as_dict(),
-                "call": dispatch_call_summary(result),
-                "agent_result": (
-                    {
-                        **({"selection": args.selection, "scope": selected_state["scope"],
-                            "field": field_name, "kind": field_kind, "mutation_authority": False,
-                            "authority": "current_object_enabled_state_only; no prospective/default/write authority"}
-                           if selected_state is not None else {"meaning": args.queries[0]}),
-                        "platform": args.platform,
-                        "enabled": normalized["enabled"],
-                    }
-                    if normalized is not None
-                    else None
-                ),
-            }
         preview = build_metadata_command_preview(args, version=detected_version)
         envelope = preview.envelope
         result = gateway_dispatch.dispatch(
