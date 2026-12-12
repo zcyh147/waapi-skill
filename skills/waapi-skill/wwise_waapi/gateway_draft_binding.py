@@ -5,8 +5,9 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
+from .business_declaration_state import BusinessDeclarationSession
 from .business_declarations import BusinessContext
 from .dispatcher import WwiseDispatcher
 from .gateway_business_context import _business_context_from_live, _business_context_without_project
@@ -128,3 +129,28 @@ def preflight_retired_media_build_draft(
             f"{record.operation} uses its closed Core business continuation; "
             "the retired typed Draft cannot continue"
         )
+
+
+def _object_lifecycle_handles_by_role(
+    session: BusinessDeclarationSession,
+    roles: Sequence[str],
+) -> dict[str, str]:
+    """Return Draft-owned lifecycle handles without exposing them as inputs."""
+
+    object_rows = session.handles.as_dict()["objects"]
+    handles_by_role = {
+        row["role"]: row["handle"]
+        for row in object_rows
+        if isinstance(row, Mapping)
+        and isinstance(row.get("role"), str)
+        and isinstance(row.get("handle"), str)
+    }
+    if (
+        len(roles) == 1
+        and len(object_rows) == 1
+        and roles[0] not in handles_by_role
+        and isinstance(object_rows[0], Mapping)
+        and isinstance(object_rows[0].get("handle"), str)
+    ):
+        handles_by_role[roles[0]] = object_rows[0]["handle"]
+    return handles_by_role
