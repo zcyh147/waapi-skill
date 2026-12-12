@@ -3646,8 +3646,9 @@ def _collect_history_pages(run, command, client):
 
 def test_large_real_notes_history_review_and_verification_are_losslessly_pageable(tmp_path, monkeypatch):
     from copy import deepcopy
+    from wwise_waapi import gateway_command
     protected = []
-    original = waapi_gateway.project_successful_transaction_verify_payload
+    original = gateway_command.project_successful_transaction_verify_payload
     def protect(payload, **kwargs):
         before = deepcopy(payload["agent_result"])
         encoded = json.dumps(before, ensure_ascii=False, separators=(",", ":")).encode()
@@ -3657,7 +3658,7 @@ def test_large_real_notes_history_review_and_verification_are_losslessly_pageabl
         assert list(result)[-1] == "agent_result"
         protected.append(True)
         return result
-    monkeypatch.setattr(waapi_gateway, "project_successful_transaction_verify_payload", protect)
+    monkeypatch.setattr(gateway_command, "project_successful_transaction_verify_payload", protect)
     client, state, source, preview, shown, run = _owned_notes_history_case(tmp_path,
         initial_notes="Original multilingual notes Ω/雪\"\n" * 600, confirm_history=False)
     tx = preview["transaction_id"]

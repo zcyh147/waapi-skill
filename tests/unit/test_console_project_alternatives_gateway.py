@@ -2391,9 +2391,9 @@ def collect_none_state_pages(task, command):
 
 
 def test_media_single_large_none_disclosures_offer_complete_public_detail(tmp_path, monkeypatch):
-    from tests.unit.test_field_interface_closure_gateway import gateway
+    from wwise_waapi import gateway_command
     captured = []
-    original = gateway.project_successful_transaction_verify_payload
+    original = gateway_command.project_successful_transaction_verify_payload
     def protect_agent_result(payload, **kwargs):
         before = deepcopy(payload['agent_result'])
         before_bytes = json.dumps(payload['agent_result'], ensure_ascii=False, separators=(',', ':')).encode()
@@ -2403,7 +2403,7 @@ def test_media_single_large_none_disclosures_offer_complete_public_detail(tmp_pa
         assert list(projected)[-1] == 'agent_result'
         captured.append(True)
         return projected
-    monkeypatch.setattr(gateway, 'project_successful_transaction_verify_payload', protect_agent_result)
+    monkeypatch.setattr(gateway_command, 'project_successful_transaction_verify_payload', protect_agent_result)
     task = NoneStateMediaTask(tmp_path, '2023.1', owner_count=30)
     tx = task.execute_plan()
     notice = task.public_preview['preview_summary']['optional_none_state_materialization']

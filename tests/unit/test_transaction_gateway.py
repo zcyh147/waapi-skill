@@ -56,6 +56,7 @@ from wwise_waapi.typed_requests import (  # pyright: ignore[reportMissingImports
     expand_gateway_field_table,
     request_contract,
 )
+from wwise_waapi.transaction_runtime import build_runtime_guard
 from wwise_waapi.transactions import TransactionState, TransactionStore
 from wwise_waapi.runtime_transport_handles import (
     RuntimeTransportContext,
@@ -2718,6 +2719,23 @@ def test_transaction_show_summary_compacts_large_graph_without_losing_exact_requ
     )
 
 
+def _current_named_preview_bindings(version: str) -> dict[str, Any]:
+    """Keep synthetic review and locality fixtures eligible for explicit confirmation."""
+    return {
+        "runtime_guard": build_runtime_guard(gateway_config.SKILL_ROOT, version),
+        "execution_policy": {
+            "requires_authorization": True,
+            "accepted_authorization_modes": ["explicit_confirmation", "policy_authorization"],
+            "authorization_selected_at_preview": True,
+            "automatic_retry_allowed": False,
+            "revalidate_project_guard": True,
+            "revalidate_runtime_guard": True,
+            "revalidate_resolved_roles": True,
+            "post_execution_verification_required": True,
+        },
+    }
+
+
 def test_preview_uses_bounded_review_for_set04_scale_artifact_without_losing_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -2835,7 +2853,7 @@ def test_preview_uses_bounded_review_for_set04_scale_artifact_without_losing_sta
             },
         },
         "project_guard": {"fingerprint": "set04-project-fingerprint"},
-        "runtime_guard": {"fingerprint": "set04-runtime-fingerprint"},
+        **_current_named_preview_bindings(request["version"]),
         "created_at": "2030-01-01T00:00:00Z",
         "expires_at": "2030-01-01T00:05:00Z",
     }
@@ -2845,7 +2863,7 @@ def test_preview_uses_bounded_review_for_set04_scale_artifact_without_losing_sta
             return json.loads(json.dumps(artifact))
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_preview,
         "build_transaction_preview_artifact",
         lambda *args, **kwargs: StubArtifact(),
     )
@@ -7009,7 +7027,7 @@ def test_confirmed_named_soundbank_transaction_stays_confirmed_on_remote_execute
             "cleanup": {"kind": "discard-case-owned-project-copy"},
         },
         "project_guard": {"fingerprint": "project-fingerprint"},
-        "runtime_guard": {"fingerprint": "runtime-fingerprint"},
+        **_current_named_preview_bindings(request["version"]),
         "created_at": "2099-01-01T00:00:00Z",
         "expires_at": "2099-01-01T00:05:00Z",
     }
@@ -7019,7 +7037,7 @@ def test_confirmed_named_soundbank_transaction_stays_confirmed_on_remote_execute
             return json.loads(json.dumps(artifact))
 
     monkeypatch.setattr(
-        waapi_gateway,
+        gateway_transaction_preview,
         "build_transaction_preview_artifact",
         lambda *args, **kwargs: StubArtifact(),
     )
