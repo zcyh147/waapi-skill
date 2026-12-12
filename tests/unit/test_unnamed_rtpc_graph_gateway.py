@@ -3,6 +3,7 @@ from copy import deepcopy
 import json
 
 import pytest
+from wwise_waapi import gateway_copy
 
 from tests.unit.test_object_graph_owned_choices_gateway import OwnedGraphTask, FIRST, SECOND, ROOT, CHILD
 from tests.unit.test_list_merge_existing_conditions_gateway import select_field
@@ -361,7 +362,7 @@ def test_rtpc_more_actions_accepts_windows_encoded_continuation(tmp_path, monkey
     from wwise_waapi.platform_commands import encode_windows_powershell_argv
     # Select only the canonical Windows renderer; the host OS and Gateway
     # execution stay unchanged in this program-only continuation control.
-    monkeypatch.setattr(gateway, 'operation_draft_copy_command', encode_windows_powershell_argv)
+    monkeypatch.setattr(gateway_copy, 'operation_draft_copy_command', encode_windows_powershell_argv)
     task, _ = rtpc_task(tmp_path)
     code, bound = task.step('draft-bind-object', '--object-id', FIRST)
     assert code == 0, bound
