@@ -2947,6 +2947,8 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 )
         source_guard = prepared.get("pre_state", {}).get("active_source_plugin_binding")
         if source_guard is not None:
+            if not role_snapshots:
+                raise OperationContractError("INVALID_PREVIEW", "Active source binding lacks resolved roles.")
             unchanged = operation_project_setting.guard_source(
                 source_guard=source_guard, role_batch=role_batch, read_call=read_call,
                 readbacks=readbacks, call_args=call_args, assertions=assertions,
