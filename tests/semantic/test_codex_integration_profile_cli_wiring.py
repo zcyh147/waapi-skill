@@ -67,7 +67,7 @@ def _copy_suite(tmp_path: Path) -> Path:
     return target / "integration" / "profile.json"
 
 
-def test_public_cli_defaults_are_locked_and_legacy_defaults_are_unchanged(
+def test_public_cli_defaults_are_locked(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -106,29 +106,6 @@ def test_public_cli_defaults_are_locked_and_legacy_defaults_are_unchanged(
     ) == ("gpt-5.6-terra", "medium", "default")
     assert matrix_options.timeout_seconds == 360.0
     assert campaign_options.timeout_seconds == 360.0
-
-    for profile_id, suite_path, iteration_root in (
-        (
-            matrix.INTEGRATION_WORKFLOWS_V1_PROFILE_ID,
-            matrix.DEFAULT_INTEGRATION_WORKFLOWS_V1_SUITE,
-            matrix.DEFAULT_INTEGRATION_WORKFLOWS_V1_ITERATION_ROOT,
-        ),
-        (
-            matrix.INTEGRATION_WORKFLOWS_V2_PROFILE_ID,
-            matrix.DEFAULT_INTEGRATION_WORKFLOWS_V2_SUITE,
-            matrix.DEFAULT_INTEGRATION_WORKFLOWS_V2_ITERATION_ROOT,
-        ),
-    ):
-        legacy = matrix.parse_args(
-            [
-                "--profile",
-                profile_id,
-                *_dependency_args(tmp_path / profile_id),
-            ]
-        )
-        assert legacy.suite_path == suite_path.resolve()
-        assert legacy.iteration_root == iteration_root.resolve()
-        assert legacy.timeout_seconds == 240.0
 
 
 @pytest.mark.parametrize("surface", ("matrix", "campaign"))
@@ -220,6 +197,20 @@ def test_exact_legacy_profile_ids_remain_parseable_for_replay(
     )
 
     assert parsed.profile == profile_id
+    if surface == "matrix":
+        suite_path, iteration_root = {
+            matrix.INTEGRATION_WORKFLOWS_V1_PROFILE_ID: (
+                matrix.DEFAULT_INTEGRATION_WORKFLOWS_V1_SUITE,
+                matrix.DEFAULT_INTEGRATION_WORKFLOWS_V1_ITERATION_ROOT,
+            ),
+            matrix.INTEGRATION_WORKFLOWS_V2_PROFILE_ID: (
+                matrix.DEFAULT_INTEGRATION_WORKFLOWS_V2_SUITE,
+                matrix.DEFAULT_INTEGRATION_WORKFLOWS_V2_ITERATION_ROOT,
+            ),
+        }[profile_id]
+        assert parsed.suite_path == suite_path.resolve()
+        assert parsed.iteration_root == iteration_root.resolve()
+        assert parsed.timeout_seconds == 240.0
 
 
 @pytest.mark.parametrize(
