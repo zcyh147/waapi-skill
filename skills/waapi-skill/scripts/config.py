@@ -11,6 +11,10 @@ SKILL_DIR = Path(__file__).resolve().parent.parent
 VENV_DIR = SKILL_DIR / ".venv"
 ENVIRONMENT_READY_MARKER_NAME = ".waapi-skill-ready-v1"
 ENVIRONMENT_READY_CONTRACT = "waapi-skill.environment-ready/v1"
+ENVIRONMENT_SETUP_RETRY = (
+    "Review the setup error and rerun python scripts/setup_environment.py "
+    "from the Skill directory."
+)
 DATA_DIR = SKILL_DIR / "data"
 LOGS_DIR = SKILL_DIR / "logs"
 FIXTURES_DIR = SKILL_DIR / "fixtures"
@@ -24,6 +28,16 @@ PACKAGED_SCRIPT_ALLOWLIST = frozenset({"gateway.py", "setup_environment.py"})
 
 class PackagedScriptError(ValueError):
     """Raised when a runner target is not one immutable packaged entry point."""
+
+
+def environment_python(venv_dir: Path) -> Path:
+    if os.name == "nt":
+        return venv_dir / "Scripts" / "python.exe"
+    return venv_dir / "bin" / "python"
+
+
+def interpreter_is_usable(python: Path) -> bool:
+    return python.is_file() and os.access(python, os.X_OK)
 
 
 def environment_ready_marker_contents(skill_dir: Path) -> str:
@@ -48,7 +62,8 @@ def environment_is_ready(venv_dir: Path, skill_dir: Path) -> bool:
     marker = Path(venv_dir) / ENVIRONMENT_READY_MARKER_NAME
     try:
         return (
-            not marker.is_symlink()
+            interpreter_is_usable(environment_python(venv_dir))
+            and not marker.is_symlink()
             and marker.is_file()
             and marker.read_text(encoding="utf-8")
             == environment_ready_marker_contents(skill_dir)
