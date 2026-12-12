@@ -103,7 +103,7 @@ from .runtime_inspection_business_contracts import (
     TRANSPORT_GET_STATE_URI,
 )
 from .transport_action import LIST as TRANSPORT_GET_LIST_URI
-from . import operation_result_schema
+from . import operation_paste, operation_result_schema
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -1438,14 +1438,8 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             operation_project_setting.disclose_linkage(
                 call_metadata=call_metadata, warnings=warnings,
             )
-        if api == "ak.wwise.core.object.pasteProperties" and "inclusion" in call_args and "exclusion" in call_args:
-            call_metadata["paste_selection"] = {
-                "verification_strength": "result_schema_only", "business_state_verified": False,
-                "boundary": "Combined inclusion/exclusion effect remains unverified; no selection precedence or copied-field effect is promised.",
-            }
-            warnings.append(
-                "Paste submits both documented selection lists; the combined inclusion/exclusion effect remains unverified. "
-                "Verification checks the native result schema only, not selection precedence or copied field effects.")
+        if api == "ak.wwise.core.object.pasteProperties":
+            operation_paste.disclose_selection(call_args=call_args, call_metadata=call_metadata, warnings=warnings)
         blend_plan = None
         if api == "ak.wwise.core.blendContainer.addAssignment":
             call_args, blend_plan = operation_blend_assignment.prepare(
