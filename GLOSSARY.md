@@ -208,6 +208,12 @@ A dedicated named operation may replace the generic route when stronger
 business semantics or verification are required. Read-only Generic Manifest
 Calls are outside the mutation-input model.
 
+## Design Preview
+
+A Design Preview describes the proposed Wwise changes and their expected
+effects for a user who wants to review a plan. It cannot be confirmed or
+executed and grants no authority to change the project under any policy.
+
 ## Change Preview
 
 A Change Preview is an immutable transaction artifact derived from a Canonical
