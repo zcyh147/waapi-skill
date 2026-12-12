@@ -2,26 +2,58 @@ from __future__ import annotations
 
 import pytest
 
-from test_gateway_session_context import FakeClient, configured_env, waapi_gateway
+from test_gateway_session_context import configured_env, waapi_gateway
+from test_waapi_gateway import FakeClient
+
+
+def _status_with_ambient_connection(tmp_path, *, saved_version, ambient_version, client):
+    env = configured_env(tmp_path, host="saved.example", port=8123, version=saved_version, policy="read_only")
+    env.update(WWISE_WAAPI_HOST="foreign.example", WWISE_WAAPI_PORT="9999", WWISE_VERSION=ambient_version)
+    urls = []
+
+    def connect(url):
+        urls.append(url)
+        return client
+
+    code, result = waapi_gateway.execute_gateway(["status"], env=env, client_factory=connect)
+
+    assert urls == ["ws://saved.example:8123/waapi"]
+    assert result["endpoint"] == {
+        "host": "saved.example", "port": 8123, "url": "ws://saved.example:8123/waapi",
+    }
+    context = result["session_context"]
+    assert context["project_modification_policy"] == "read_only"
+    assert context["one_time_introduction"]["facts"]["configured_version"] == saved_version
+    assert client.disconnected is True
+    return code, result
 
 
 @pytest.mark.parametrize("version", ["2021.1", "2022.1", "2023.1", "2024.1", "2025.1"])
 def test_live_connection_uses_selected_config_despite_ambient_overrides(tmp_path, version):
-    env = configured_env(tmp_path, version=version, port=8123)
-    env.update(WWISE_WAAPI_HOST="foreign.example", WWISE_WAAPI_PORT="9999", WWISE_VERSION="2020.1")
+    live_version = {"year": int(version[:4]), "major": 1, "minor": 0, "build": 1}
+    project = {
+        "id": "{11111111-1111-1111-1111-111111111111}",
+        "name": "Project",
+        "type": "Project",
+        "path": "\\Project",
+    }
+    project_api = "ak.wwise.core.object.get" if version == "2021.1" else "ak.wwise.core.getProjectInfo"
     client = FakeClient({
-        "ak.wwise.core.getInfo": {"displayName": "Wwise", "isCommandLine": True, "version": {"year": int(version[:4]), "major": 1, "minor": 0, "build": 1}},
-        "ak.wwise.core.getProjectInfo": {"id": "{11111111-1111-1111-1111-111111111111}", "name": "Project", "path": "\\Project"},
-        "ak.wwise.core.object.get": {"return": [{"id": "{11111111-1111-1111-1111-111111111111}", "name": "Project", "type": "Project", "path": "\\Project"}]},
+        "ak.wwise.core.getInfo": {"displayName": "Wwise", "isCommandLine": True, "version": live_version},
+        project_api: {"return": [project]} if version == "2021.1" else project,
     })
-    urls = []
-    def connect(url):
-        urls.append(url)
-        return client
-    code, result = waapi_gateway.execute_gateway(["status"], env=env, client_factory=connect)
+
+    code, result = _status_with_ambient_connection(
+        tmp_path, saved_version=version, ambient_version="2024.1" if version != "2024.1" else "2023.1",
+        client=client,
+    )
+
     assert code == 0, result
-    assert urls == ["ws://127.0.0.1:8123/waapi"]
     assert result["detected_version"] == version
+    assert result["wwise"]["version"] == live_version
+    assert [uri for uri, _, _ in client.calls] == [
+        "ak.wwise.core.getInfo", "ak.wwise.core.getInfo", project_api,
+    ]
 
 
 @pytest.mark.parametrize("flag,value", [("--host", "foreign.example"), ("--port", "9999")])
@@ -191,12 +223,24 @@ def test_historical_draft_without_connection_binding_requires_recreation(tmp_pat
 
 
 def test_live_version_mismatch_stops_before_business_reads(tmp_path):
-    env = configured_env(tmp_path, version="2022.1")
-    client = BindingClient("2025.1")
-    code, result = waapi_gateway.execute_gateway(["status"], env=env, client_factory=lambda _: client)
-    assert code == 2
-    assert "2022.1" in result["message"] and "2025.1" in result["message"]
-    assert client.object_reads == 0
+    client = FakeClient({
+        "ak.wwise.core.getInfo": {
+            "displayName": "Wwise",
+            "isCommandLine": True,
+            "version": {"year": 2024, "major": 1, "minor": 0, "build": 1},
+        },
+    })
+
+    code, result = _status_with_ambient_connection(
+        tmp_path, saved_version="2023.1", ambient_version="2024.1", client=client,
+    )
+
+    assert code == 2, result
+    assert result["error_code"] == "GatewayInputError"
+    assert "Connected Wwise is 2024.1" in result["message"]
+    assert "requested version is 2023.1" in result["message"]
+    assert result["detected_version"] == "2024.1"
+    assert [uri for uri, _, _ in client.calls] == ["ak.wwise.core.getInfo"]
 
 
 def test_historical_transaction_without_configuration_requires_new_preview(tmp_path):

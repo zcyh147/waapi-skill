@@ -76,6 +76,10 @@ def test_packaged_skill_contains_only_routed_runtime_reference_markdown() -> Non
     }
     assert not list(references_dir.glob("*/*.md"))
     skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
+    frontmatter = skill.split("---", 2)[1]
+    assert "name: waapi-skill" in frontmatter.splitlines()
+    for lane in ("setup", "query", "operate"):
+        assert f"references/waapi-{lane}.md" in skill
     assert "read `references/waapi-coverage.md` once" in skill
 
 
