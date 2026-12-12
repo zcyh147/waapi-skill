@@ -13122,7 +13122,8 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
         require(origin['context'] == context['binding'], 'Baseline receipt context changed')
         receipt = resolve_save_receipt(origin, context, child=child)
         require(receipt is not None, 'Baseline Save has not completed its normal verification')
-        started = store.bind_source_copy_decision(origin, receipt=receipt)
+        started = store.bind_source_copy_decision(
+            origin, receipt=receipt, policy=load_gateway_config(env).config.project_modification_policy)
         parent = started.record
         payload = operation_draft_payload(args.command, parent, offline=False, state_dir=args.state_dir)
         payload['next_command'] = gateway_copy.transaction_next_command('draft-check', ['draft-check', parent.draft_id,
@@ -13152,7 +13153,8 @@ def _dispatch_source_copy_baseline(args, *, env, connection, detected_version, l
     require(observed['pre_state'].get(KEY, {}).get('status') == 'baseline_save_pending'
         and canonical_sha256(observed) == parent.check['prepared_digest'], 'Checked dirty baseline state changed; check the parent Draft again')
     if args.decline_save:
-        started = store.bind_source_copy_decision(origin, task_authority=args.task_authority, expected_revision=args.expected_revision)
+        started = store.bind_source_copy_decision(origin, task_authority=args.task_authority,
+            expected_revision=args.expected_revision, policy=load_gateway_config(env).config.project_modification_policy)
         payload = operation_draft_payload(args.command, started.record, offline=False, state_dir=args.state_dir)
         payload['next_command'] = gateway_copy.transaction_next_command('draft-check', ['draft-check', parent.draft_id,
             '--task-authority', args.task_authority, '--expected-revision', str(started.record.revision)], state_dir=args.state_dir)
@@ -13577,7 +13579,7 @@ def dispatch_operation_draft_check(
         args.draft_id,
         request_change=args.request_change,
         design_preview=design_preview(business_operation, prepared) if reviewing else None,
-        design_policy=load_gateway_config(env).config.project_modification_policy if reviewing else None,
+        design_policy=load_gateway_config(env).config.project_modification_policy,
         task_authority=args.task_authority,
         expected_revision=args.expected_revision,
         schema_digest=schema_digest,

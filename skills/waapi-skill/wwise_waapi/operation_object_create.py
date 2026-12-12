@@ -60,7 +60,8 @@ from .operation_object_reads import (
     _valid_object_id,
 )
 from .operation_preview import _closed_operation_preview
-from .operation_readbacks import object_rows as _rows, same_identity as _same_identity
+from .operation_readbacks import object_rows as _rows, parent_value as _parent_value, same_identity as _same_identity
+from .operation_verification import VerificationResult, _execution_result_id, _verification
 from .operation_replacement import (
     OBJECT_REPLACE_SNAPSHOT_FIELDS,
     _capture_replace_subtree_snapshot,
@@ -960,3 +961,39 @@ def prepare(
     if reference_targets:
         state["documented_list_reference_targets"] = reference_targets
     return preview, roles, state, verification, cleanup
+
+
+def verify_legacy(*, operation, plan, execution_result, assertions, readbacks, check, read_object) -> VerificationResult | None:
+    """Observe an existing historical creation preview without issuing new plans of this kind."""
+    created_id = _execution_result_id(execution_result)
+    if created_id is None:
+        check("execution returned created GUID", False, dict(execution_result))
+        return _verification(operation, assertions, readbacks)
+    rows = read_object(object_id=created_id, fields=("id", "name", "type", "path", "parent", "notes"))
+    check("created GUID resolves exactly once", len(rows) == 1, rows)
+    if len(rows) == 1:
+        row = rows[0]
+        expected = plan.get("expected", {})
+        check("created GUID is stable", _same_identity(row.get("id"), created_id), {"actual": row.get("id"), "expected": created_id})
+        check("created name matches", row.get("name") == expected.get("name"), {"actual": row.get("name"), "expected": expected.get("name")})
+        check(
+            "created parent matches",
+            _same_identity(_parent_value(row.get("parent")), expected.get("parent_id")),
+            {"actual": _parent_value(row.get("parent")), "expected": expected.get("parent_id")},
+        )
+        path = row.get("path")
+        check("created path ends with name", isinstance(path, str) and path.rstrip("\\").endswith("\\" + str(expected.get("name"))), path)
+        if expected.get("notes") is not None:
+            check("created notes match", row.get("notes") == expected.get("notes"), {"actual": row.get("notes"), "expected": expected.get("notes")})
+        assertions.append(
+            {
+                "name": "created type is captured",
+                "passed": True,
+                "evidence": {
+                    "requested_type": expected.get("requested_type"),
+                    "reflected_type": row.get("type"),
+                    "boundary": "Wwise reflection may expose a canonical base type such as PropertyContainer.",
+                },
+            }
+        )
+    return None

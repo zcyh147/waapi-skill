@@ -123,7 +123,7 @@ def require_persisted_connection_binding(
             record.require_reviewed_design(
                 args.expected_revision, load_gateway_config(env).config.project_modification_policy
             )
-        if args.command == "preview-from-draft":
+        if args.command in {"draft-check", "preview-from-draft"}:
             record.require_reviewed_change_policy(load_gateway_config(env).config.project_modification_policy)
     if getattr(args, "transaction_id", None) is not None:
         artifact = resolve_transaction_store(args, env=env).load_preview(
