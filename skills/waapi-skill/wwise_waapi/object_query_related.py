@@ -111,11 +111,16 @@ def _meaning(value: str) -> str:
     return value
 
 
-def parse_related_request(version: str, values: list[str], option: str) -> dict[str, Any]:
+def parse_related_request(version: str, values: list[str], option: str, *, root=False) -> dict[str, Any]:
     if len(values) < 2:
         raise ValueError(f"{option} requires a related path and one terminal")
     if len(values) > MAX_ADVANCED_RETURN_EXPRESSIONS * 4:
         raise ValueError('related paths and sequence arguments exceed their bounded declaration size')
+    if root and option == '--include-related' and len(values) == 2 and values[0] == 'output-bus':
+        terminal = values[1]
+        if terminal != 'identity' and not related_output_detail(version, terminal)['available']:
+            raise ValueError('output-bus requires identity or an available fixed related output')
+        return {'hops': (('guid', 'output-bus'),), 'terminal': terminal, 'option': option, 'nodes': 1, 'reducer': None}
     reducer = None
     if option == '--include-related' and len(values) >= 6 and values[-5] in {'any-match-field','all-match-field'}:
         from .object_query_field_conditions import parse_field_condition
@@ -311,6 +316,14 @@ def related_query_contract(version: str, *, maximum_outputs: int, maximum_custom
     from .identity_limits import MULTI_IDENTITY_READ_MAX_IDS
     return {"option": "--include-related <closed-hop>... <business-output> (repeat)",
             "relations": dict(RELATED_QUERY_RELATIONS),
+            "output_bus": {
+                "identity": ["--include-related", "output-bus", "identity"],
+                "values": "Replace identity with an available fixed related output. Repeat for more outputs. Root hop only.",
+                "result": "related.output-bus.object carries the checked Bus identity. Omitted references are unavailable, explicit null stays null.",
+                "execution": "Gateway groups distinct OutputBus.id values under list_members.limits and the same platform/language. Each batch must return exactly its identity set. Source order and repetitions are preserved.",
+                "atomic_snapshot": False,
+                "mutation_authority": False,
+            },
             "list_members": {"relations": dict(RELATED_QUERY_LIST_RELATIONS), "strategy": list_source["strategy"],
                 "sequences": {"versions":list(SUPPORTED_WWISE_VERSION_KEYS),
                     "selection_tokens":['matching','matching-field','first','last','at','skip','take'],

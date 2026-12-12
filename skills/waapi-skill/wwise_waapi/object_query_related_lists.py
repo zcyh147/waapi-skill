@@ -8,12 +8,13 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 from .canonical import canonical_json_bytes, canonical_sha256
 from .builders.query import (build_object_get_query, build_advanced_object_get_query, ADVANCED_QUERY_CONTRACT, MAX_QUERY_TAKE, MAX_STRUCTURED_SOURCE_ITEMS,
-    MAX_ADVANCED_RETURN_EXPRESSIONS)
+    MAX_ADVANCED_RETURN_EXPRESSIONS, STRUCTURED_OBJECT_PATH_PATTERN)
 from .identity_limits import MULTI_IDENTITY_READ_MAX_IDS
 from .object_query_outputs import QUERY_FIELD_OUTPUT_GROUPS, available_query_outputs
 from .object_query_related import (RELATED_QUERY_RELATIONS, RELATED_QUERY_LIST_RELATIONS,
@@ -57,18 +58,33 @@ class ListEdge:
     states: dict = field(default_factory=dict)
     sequence: dict | None = None
     context: dict | None = None
+    output_bus: bool = False
 
 
 class RelatedListPlan:
     def __init__(self, *, version, requests, bindings, build_preview, read, maximum_rows, maximum_read_bytes, compile_condition, binder=None, root_observer=None):
-        self.version, self.requests, self.bindings = version, requests, tuple(binding for binding in bindings if not binding[0].startswith('related'))
+        self.version = version
+        self.bindings = tuple(binding for binding in bindings if not binding[0].startswith('related'))
         self.build_preview, self.read = build_preview, read
         self.root_observer = root_observer
         self.compile_condition = compile_condition
         self.maximum_rows, self.maximum_read_bytes = maximum_rows, maximum_read_bytes
         self.composed = version not in {'2021.1', '2022.1'}
         self.strategy = 'native-composed-members' if self.composed else 'gateway-guid-grouped-reads'
-        self.root = Frame(0, fields=list(dict.fromkeys((*IDENTITY, 'classId', *(native for kind, native, _ in self.bindings if kind != 'derived')))), scope=[*IDENTITY, 'classId'])
+        self.bus_outputs, self.requests = [], []
+        for request in requests:
+            if request['hops'] == (('guid', 'output-bus'),):
+                self.bus_outputs.append(request['terminal'])
+            else:
+                self.requests.append(request)
+        scope = [*IDENTITY, 'classId']
+        if self.bus_outputs and not self.requests:
+            self.strategy = 'gateway-guid-grouped-reads'
+            scope = list(IDENTITY)
+        fields = [*scope, *(native for kind, native, _ in self.bindings if kind != 'derived')]
+        if self.bus_outputs:
+            fields.append('OutputBus')
+        self.root = Frame(0, fields=list(dict.fromkeys(fields)), scope=scope)
         self.frames = [self.root]
         self.snapshot, self.descriptors = {}, []
         self.observed_extra_fields = {}
@@ -104,8 +120,8 @@ class RelatedListPlan:
     def render(self, frame, *, root=False):
         result = list(frame.fields)
         for edge in frame.lists.values():
-            if edge.sequence or edge.context:
-                continue  # Selection is owned query SELECT, never guessed return syntax.
+            if edge.sequence or edge.context or edge.output_bus:
+                continue  # Selected or GUID-bound members use separate reads.
             if self.composed:
                 expression = f'{edge.native}.{{{",".join(self.render(edge.child))}}}'
                 if root:
@@ -119,6 +135,8 @@ class RelatedListPlan:
         return related_native_fields([('related_scope', value, {}) for value in result], ())
 
     def edge_key(self, frame, edge):
+        if edge.output_bus:
+            return edge.native
         if edge.context:
             return f'context{edge.child.number}'
         if edge.sequence:
@@ -135,7 +153,7 @@ class RelatedListPlan:
             raise RelatedQueryError('Related read returned malformed, oversized or noncanonical object rows', code='RELATED_QUERY_RESULT_SHAPE')
         return copy.deepcopy(rows)
 
-    def grouped_rows(self, ids, frame):
+    def grouped_rows(self, ids, frame, *, output_bus=False):
         unique = list(dict.fromkeys(identity.upper() for identity in ids))
         found = {}
         fields = self.render(frame)
@@ -150,6 +168,10 @@ class RelatedListPlan:
                 identity = row['id'].upper()
                 if identity not in chunk or identity in batch:
                     raise RelatedQueryError('Grouped member read returned duplicate or extra identities', code='RELATED_QUERY_MEMBER_BATCH')
+                if output_bus and (any(not isinstance(row.get(key), str) or not row[key] for key in IDENTITY)
+                                   or row['type'] not in ('Bus', 'AuxBus')
+                                   or not re.fullmatch(STRUCTURED_OBJECT_PATH_PATTERN, row['path'])):
+                    raise RelatedQueryError('Output Bus lookup requires a complete Bus identity', code='RELATED_QUERY_RESULT_SHAPE')
                 batch[identity] = row
             if set(batch) != set(chunk):
                 raise RelatedQueryError('Grouped member read omitted requested identities', code='RELATED_QUERY_MEMBER_BATCH')
@@ -429,7 +451,7 @@ class RelatedListPlan:
                                 row.get(prefix + '.classId' if prefix else 'classId'), RelatedQueryError,
                                 owner_type=row.get(prefix + '.type') if prefix else owner.get('type'))
                             self.local_list_sources[(owner['id'].upper(), local_native)] = source_evidence
-                    if not self.composed or edge.sequence or edge.context:
+                    if not edge.output_bus and (not self.composed or edge.sequence or edge.context):
                         prefix, _, relation = edge.native.rpartition('.')
                         owner = row.get(prefix) if prefix else row
                         if owner is None:
@@ -462,6 +484,8 @@ class RelatedListPlan:
                         if values is None:
                             edge.states[loc] = ('null', None)
                             continue
+                        if edge.output_bus:
+                            values = [values]
                     if not isinstance(values, list) or any(not isinstance(value, Mapping) or not canonical_guid(value.get('id')) for value in values):
                         raise RelatedQueryError('A related list must contain canonical object records, null or absence', code='RELATED_QUERY_RESULT_SHAPE')
                     occurrences += len(values)
@@ -470,8 +494,8 @@ class RelatedListPlan:
                         raise RelatedQueryError('Related members exceeded their occurrence or unique-identity budget; refine the query', code='RELATED_QUERY_MEMBER_LIMIT')
                     edge.states[loc] = ('items', [(loc + (index,)) for index in range(len(values))])
                     members.extend((loc + (index,), value) for index, value in enumerate(values))
-                if not self.composed or edge.sequence or edge.context:
-                    records = self.grouped_rows([value['id'] for _, value in members], edge.child)
+                if not self.composed or edge.sequence or edge.context or edge.output_bus:
+                    records = self.grouped_rows([value['id'] for _, value in members], edge.child, output_bus=edge.output_bus)
                     sizes = {identity: len(canonical_json_bytes(record)) for identity,record in records.items()}
                     for loc, reference in members:
                         record_bytes += sizes[reference['id'].upper()] + len(canonical_json_bytes(reference))
@@ -481,8 +505,9 @@ class RelatedListPlan:
                         for key, value in reference.items():
                             if key in record and key != 'id' and canonical_json_bytes(value) != canonical_json_bytes(record[key]):
                                 raise RelatedQueryError('Membership reference facts conflict with the independently read member; restart the query')
-                        # Native reference extensions belong to that occurrence.
-                        edge.child.rows[loc] = {**copy.deepcopy(reference), **copy.deepcopy(record)}
+                        # Root references stay in their own projection. Only the
+                        # independently read Bus may supply its terminal values.
+                        edge.child.rows[loc] = copy.deepcopy(record if edge.output_bus else {**reference, **record})
                 else:
                     edge.child.rows.update(members)
                 prefix, _, local_native = edge.native.rpartition('.')
@@ -509,7 +534,7 @@ class RelatedListPlan:
             for edge in frame.lists.values():
                 for loc, state in edge.states.items():
                     snapshot[f'{frame.number}:{loc}:list:{edge.child.number}'] = state
-                    if not self.composed or edge.sequence or edge.context:
+                    if not edge.output_bus and (not self.composed or edge.sequence or edge.context):
                         snapshot[f'{frame.number}:{loc}:membership:{edge.child.number}'] = membership_facts.get((frame.number,loc,edge.native,edge.child.number))
         return snapshot
 
@@ -555,6 +580,11 @@ class RelatedListPlan:
                 pending.append({'option':option,'meaning':meaning,'path':prefix,'occurrence':list(loc), **selected})
 
     def prepare(self, *, final_projection_follows=False):
+        if self.bus_outputs and not self.requests:
+            # Membership comes directly from the final root read, on every lane.
+            preview = self.build_preview(self.render(self.root, root=True))
+            self.return_scope = {key: value for key, value in preview.envelope.options.items() if key != 'return'}
+            return None
         self.observe()
         pending = []
         for request in self.requests:
@@ -698,6 +728,7 @@ class RelatedListPlan:
 
     def proof(self):
         return {'strategy':self.strategy,'atomic_snapshot':False,
+            **({'output_bus_strategy': 'gateway-guid-grouped-reads'} if self.bus_outputs else {}),
             **({'context_strategy': 'gateway-owned-zero-or-one-select-and-grouped-exact-id-reads',
                 'original_state_targets': list(self.context_targets.values()),
                 'context_identity_authority': 'read association only; no parent/owner edge or mutation authority'} if self.context_observed else {}),
@@ -721,6 +752,12 @@ class RelatedListPlan:
         # For grouped lanes this repeats bounded member reads against the final
         # root membership. Their exact values enter the page seal, not a fiction
         # that the final root transport supplied member property values.
+        if self.bus_outputs:
+            outputs = [available_query_outputs(self.version)[name] for name in self.bus_outputs if name != 'identity']
+            child = Frame(len(self.frames), fields=[*IDENTITY, *(native for native, _ in outputs)], scope=list(IDENTITY))
+            child.outputs.extend((None, (), 'terminal', native, None, name) for native, name in outputs)
+            self.frames.append(child)
+            self.root.lists['OutputBus'] = ListEdge('OutputBus', (('relation', 'output-bus'),), child, output_bus=True)
         self.accept(self.validate_rows({'return':list(rows)}, self.maximum_rows))
         projected = {}
         for frame in reversed(self.frames):
@@ -736,7 +773,7 @@ class RelatedListPlan:
                     if missing:
                         item['identity_completeness'] = {'complete':False,'unavailable_fields':missing,'mutation_authority':False}
                 for output_loc, path, kind, native, group, output in frame.outputs:
-                    if output_loc != loc: continue
+                    if output_loc is not None and output_loc != loc: continue
                     target = context_at(item,path)
                     if kind == 'unavailable':
                         target.setdefault('unavailable_field_requests',[]).append(output); continue
@@ -764,13 +801,20 @@ class RelatedListPlan:
                     else:
                         target = context_at(item,edge.path)
                     status, locations = edge.states[loc]
-                    if edge.context:
+                    if edge.context or edge.output_bus:
                         if status == 'items' and locations:
                             target.update(projected[(edge.child.number, locations[0])])
                         elif status == 'items':
                             target.update(object=None, selection_status='no-match')
+                        elif status == 'null':
+                            target['object'] = None
                         else:
                             target.setdefault('unavailable_fields', []).append('object')
+                        if edge.output_bus and status != 'items':
+                            target['identity_completeness'] = {'complete': False, 'unavailable_fields': list(IDENTITY),
+                                                               'mutation_authority': False}
+                            for _, _, _, _, _, name in edge.child.outputs:
+                                target.setdefault('unavailable_fields', []).append(name)
                         continue
                     if status == 'predicate-unavailable': target['unavailable_predicates'] = [copy.deepcopy(locations)]
                     elif status == 'absent': target.setdefault('unavailable_fields',[]).append('items')
