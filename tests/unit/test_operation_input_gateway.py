@@ -1822,3 +1822,13 @@ def test_reviewed_rename_drift_never_retargets_or_upgrades_policy(tmp_path):
     refused = submit(*checked["next_command"]["gateway_argv"], expected=2)
     assert "Policy changed" in refused["message"] and "transaction_id" not in refused
     assert len(client.calls) == calls
+
+    # An extra handle for the same object must not reset the reviewed change.
+    blocked = submit(
+        "draft-bind-object", *binding[:3], "--expected-revision", str(checked["draft"]["revision"]),
+        "--role", "object", "--object-id", OBJECT_GUID, expected=2,
+    )
+    assert blocked["error_code"] == "OPERATION_DRAFT_INVALID_TRANSITION"
+    submit("config-set", "--project-modification-policy", "ask_before_changes")
+    assert submit(*checked["next_command"]["gateway_argv"])["state"] == "awaiting_confirmation"
+    assert all(uri != "ak.wwise.core.object.setName" for uri, *_ in client.calls)

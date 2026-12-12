@@ -380,10 +380,25 @@ class OperationDraftRecord:
             raise OperationDraftBindingDrift("Policy changed. Review a fresh design first.")
         return self.check
 
-    def require_reviewed_change_policy(self, policy: str) -> None:
-        if self.check is not None and "reviewed_design" in self.check:
-            if self.check["reviewed_design"]["design_policy"] != policy:
-                raise OperationDraftBindingDrift("Policy changed. Review a fresh design first.")
+    @property
+    def reviewed_change(self) -> Mapping[str, Any] | None:
+        # A baseline Save decision invalidates the live check, never the
+        # original request. Its audit event survives every subsequent revision.
+        return next(
+            (event.get("reviewed_change") for event in self.audit if event["event_type"] == "change_requested"),
+            None,
+        )
+
+    def require_reviewed_change_policy(self, policy: str | None) -> None:
+        binding = self.reviewed_change
+        if binding is not None and binding["policy"] != policy:
+            raise OperationDraftBindingDrift("Policy changed. Review a fresh design first.")
+
+    def require_composition_editable(self) -> None:
+        if self.reviewed_change is not None:
+            raise OperationDraftInvalidTransition(
+                "A reviewed change request is fixed. Start a fresh design to revise it."
+            )
 
     def require_standard_intent(self) -> None:
         if self.intent is None:
@@ -760,6 +775,7 @@ class OperationDraftStore:
                     "Only an editable Operation Draft accepts typed actions.",
                     details={"state": record.state.value},
                 )
+            record.require_composition_editable()
             if record.schema_version != OPERATION_DRAFT_SCHEMA_VERSION:
                 raise OperationDraftRecreateRequired(
                     "This legacy Operation Draft can be inspected or cancelled, "
@@ -942,6 +958,7 @@ class OperationDraftStore:
                     "Only an editable Operation Draft accepts business declarations.",
                     details={"state": record.state.value},
                 )
+            record.require_composition_editable()
             if record.schema_version != OPERATION_DRAFT_SCHEMA_VERSION:
                 raise OperationDraftRecreateRequired(
                     "This legacy Operation Draft must be recreated before using business declarations."
@@ -1107,6 +1124,7 @@ class OperationDraftStore:
                     "Only an editable Operation Draft can record a live check.",
                     details={"state": record.state.value},
                 )
+            self._require_reviewed_policy_unlocked(record, design_policy)
             if record.schema_version != OPERATION_DRAFT_SCHEMA_VERSION:
                 raise OperationDraftRecreateRequired(
                     "This legacy Operation Draft must be recreated before it can record a check."
@@ -1199,10 +1217,13 @@ class OperationDraftStore:
                     )
                 del check["design_preview"], check["design_policy"]
                 check["reviewed_design"] = dict(reviewed)
-            elif record.check is not None and "reviewed_design" in record.check:
-                raise OperationDraftInvalidTransition(
-                    "Follow the checked change request or start a fresh design."
-                )
+            elif record.reviewed_change is not None:
+                if record.check is not None or record.audit[-1]["event_type"] != "source_copy.baseline_decided":
+                    raise OperationDraftInvalidTransition(
+                        "Follow the checked change request or start a fresh design."
+                    )
+                if record.reviewed_change["binding_digest"] != _review_binding_digest(check):
+                    raise OperationDraftBindingDrift("Reviewed copy bindings changed. Review a fresh design first.")
             if len(canonical_json_bytes(check)) > MAX_OPERATION_DRAFT_EVIDENCE_BYTES:
                 raise OperationDraftLimitExceeded(
                     "Operation Draft check evidence exceeds its fixed byte ceiling.",
@@ -1229,6 +1250,7 @@ class OperationDraftStore:
                         sequence=len(record.audit) + 1,
                         revision=record.revision + 1,
                         event_type="change_requested" if request_change else "checked",
+                        reviewed_change=_review_binding(reviewed) if request_change else None,
                         from_state=record.state,
                         to_state=record.state,
                         timestamp=checked_at,
@@ -1287,7 +1309,7 @@ class OperationDraftStore:
             )
             record = loaded.record
             record.require_standard_intent()
-            record.require_reviewed_change_policy(policy)
+            self._require_reviewed_policy_unlocked(record, policy)
             if record.schema_version != OPERATION_DRAFT_SCHEMA_VERSION:
                 raise OperationDraftRecreateRequired(
                     "This legacy Operation Draft must be recreated before it can be sealed."
@@ -1555,6 +1577,17 @@ class OperationDraftStore:
             raise _not_available()
         return self._require_unexpired(loaded, now=now)
 
+    def _require_reviewed_policy_unlocked(
+        self, record: OperationDraftRecord, policy: str | None
+    ) -> None:
+        record.require_reviewed_change_policy(policy)
+        # A baseline Save has its own authority and transaction, but its
+        # checked copy must still match the original review at check and seal.
+        origin = (record.composition or {}).get("source_copy_save_origin")
+        if origin is not None and origin["stage"] == "baseline":
+            parent = self._source_copy_parent_unlocked(origin).record
+            parent.require_reviewed_change_policy(policy)
+
     def _source_copy_parent_unlocked(self, origin):
         from .source_copy_proof import require, validate_origin, baseline_origin
         validate_origin(origin, origin.get('version') if isinstance(origin, dict) else None)
@@ -1598,7 +1631,7 @@ class OperationDraftStore:
             validate_return(child.composition.get(RETURN), origin)
             return child
 
-    def bind_source_copy_decision(self, origin, *, receipt=None, task_authority=None, expected_revision=None):
+    def bind_source_copy_decision(self, origin, *, policy, receipt=None, task_authority=None, expected_revision=None):
         """Atomic parent CAS with the existing child execution fence, no revocation."""
         from contextlib import nullcontext
         from .source_copy_proof import require, child_capability, ORIGIN, RETURN, DECISION, validate_return
@@ -1613,12 +1646,14 @@ class OperationDraftStore:
                 expected_decision = {'status': 'baseline_saved', 'request_digest': origin['parent']['request_digest'],
                     'origin': origin, 'receipt': receipt}
                 if candidate.composition.get(DECISION) == expected_decision:
+                    candidate.require_reviewed_change_policy(policy)
                     require(candidate.state is OperationDraftState.EDITABLE
                         and candidate.revision == origin['parent']['source_revision'] + 1
                         and candidate.audit[-1]['event_type'] == 'source_copy.baseline_decided', 'Baseline return is stale after parent progress')
                     return OperationDraftStart(candidate, parent_token)
             loaded = self._source_copy_parent_unlocked(origin)
             parent = loaded.record
+            parent.require_reviewed_change_policy(policy)
             child = None
             if self._record_path(child_id).exists():
                 child = self._inspect_unlocked(child_id, task_authority=child_token, now=_utc_datetime(None)).record
@@ -1748,6 +1783,13 @@ class OperationDraftStore:
         if record.state is OperationDraftState.EXPIRED:
             raise OperationDraftExpired(
                 "Operation Draft expired and cannot be resumed."
+            )
+        # Legacy audit chains remain readable offline, but cannot be used
+        # live, including by a previously generated baseline Save child.
+        if any(event["event_type"] == "change_requested" and "reviewed_change" not in event
+               for event in record.audit):
+            raise OperationDraftRecreateRequired(
+                "This change request predates durable review binding. Review a fresh design first."
             )
         if record.state not in {
             OperationDraftState.EDITABLE,
@@ -3156,6 +3198,40 @@ def _record_from_mapping(
             check=check,
             updated_at=payload["updated_at"],
         )
+        changes = [event for event in audit if event["event_type"] == "change_requested"]
+        if len(changes) > 1:
+            raise ValueError("duplicate reviewed change request")
+        if changes and "reviewed_change" in changes[0]:
+            change = changes[0]
+            review = change["reviewed_change"]
+            if payload.get("intent") != "standard":
+                raise ValueError("reviewed change intent differs")
+            if check is not None and "reviewed_design" in check:
+                if review != _review_binding(check["reviewed_design"]):
+                    raise ValueError("reviewed design differs from the requested change")
+            else:
+                from .source_copy_proof import DECISION
+                origin = composition.get(DECISION, {}).get("origin", {})
+                parent = origin.get("parent", {})
+                if (
+                    payload["operation"] != "object.copy"
+                    or parent.get("draft_id") != payload["draft_id"]
+                    or parent.get("source_revision") != change["revision"]
+                    or parent.get("audit_event_hash") != change["event_hash"]
+                    or len(audit) <= change["revision"]
+                    or audit[change["revision"]]["event_type"] != "source_copy.baseline_decided"
+                    or (check is not None and (
+                        check["source_revision"] != change["revision"] + 1
+                        or check["request_digest"] != parent.get("request_digest")
+                        or _review_binding_digest(check) != review["binding_digest"]
+                    ))
+                ):
+                    raise ValueError("copy decision differs from the reviewed change")
+            if seal is not None and (
+                seal["policy"] != review["policy"] or not seal["apply"]
+                or seal["source_revision"] != check["source_revision"] + 1
+            ):
+                raise ValueError("seal differs from the reviewed change")
         retired_audio_import = (
             allow_retired_audio_import_composition
             and payload["operation"] == "audio.import"
@@ -3241,6 +3317,22 @@ def _record_digest(payload: Mapping[str, Any]) -> str:
     )
 
 
+def _review_binding_digest(check: Mapping[str, Any]) -> str:
+    # A baseline decision changes prepared proof and file evidence only.
+    return canonical_sha256({key: check[key] for key in (
+        "request_digest", "project_guard_digest", "runtime_guard_fingerprint",
+        "schema_digest", "composer_digest", "live_version",
+    )})
+
+
+def _review_binding(reviewed: Mapping[str, Any]) -> dict[str, str]:
+    return {
+        "policy": reviewed["design_policy"],
+        "design_digest": canonical_sha256(reviewed),
+        "binding_digest": _review_binding_digest(reviewed),
+    }
+
+
 def _build_audit_event(
     *,
     draft_id: str,
@@ -3251,6 +3343,7 @@ def _build_audit_event(
     to_state: OperationDraftState,
     timestamp: str,
     previous_event_hash: str,
+    reviewed_change: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     event: dict[str, Any] = {
         "contract": OPERATION_DRAFT_AUDIT_EVENT_CONTRACT,
@@ -3263,6 +3356,8 @@ def _build_audit_event(
         "timestamp": timestamp,
         "to_state": to_state.value,
     }
+    if reviewed_change is not None:
+        event["reviewed_change"] = reviewed_change
     event["event_hash"] = canonical_sha256(event)
     return event
 
@@ -3300,7 +3395,21 @@ def _validate_audit(
         "to_state",
     }
     for sequence, raw_event in enumerate(value, start=1):
-        if not isinstance(raw_event, Mapping) or set(raw_event) != expected_fields:
+        if not isinstance(raw_event, Mapping):
+            raise ValueError("draft audit event must be an object")
+        fields = expected_fields
+        if raw_event.get("event_type") == "change_requested" and "reviewed_change" in raw_event:
+            fields = expected_fields | {"reviewed_change"}
+            review = raw_event["reviewed_change"]
+            if (
+                not isinstance(review, dict)
+                or set(review) != {"policy", "design_digest", "binding_digest"}
+                or review["policy"] not in ("ask_before_changes", "allow_changes")
+                or not all(isinstance(review[k], str) and _SHA256_PATTERN.fullmatch(review[k])
+                           for k in ("design_digest", "binding_digest"))
+            ):
+                raise ValueError("invalid change request binding")
+        if set(raw_event) != fields:
             raise ValueError("draft audit event fields are invalid")
         event = dict(raw_event)
         stored_hash = event.pop("event_hash")
