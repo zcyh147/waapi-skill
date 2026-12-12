@@ -793,12 +793,35 @@ def test_typed_operation_parser_has_no_legacy_switch_assignment_flags() -> None:
     assert "--state-or-switch" not in typed_operation._option_string_actions
 
 
-class _AdditionalSwitchPairTask:
-    uri = "ak.wwise.core.switchContainer.addAssignment"
+def test_switch_assignment_rejects_ambiguous_container_name_before_binding(tmp_path):
+    code, started = _offline(tmp_path, "draft-start", "switchContainer.addAssignment")
+    assert code == 0, started
+    container = {"name": "Footsteps", "type": "SwitchContainer"}
+    client = FakeClient({
+        "ak.wwise.core.getInfo": [_info()],
+        "ak.wwise.core.getProjectInfo": [_project(tmp_path)],
+        "ak.wwise.core.object.get": [{"return": [
+            {**container, "id": CONTAINER_ID, "path": r"\Containers\Player\Footsteps"},
+            {**container, "id": CHILD_ID, "path": r"\Containers\NPC\Footsteps"},
+        ]}],
+    })
+    code, result = gateway.execute_gateway(
+        ["--state-dir", str(tmp_path / "state"), "draft-bind-object",
+         started["draft"]["draft_id"], "--task-authority", started["task_authority"],
+         "--expected-revision", "1", "--role", "switch_container",
+         "--exact-type-name", "SwitchContainer", "Footsteps"],
+        env=_env(tmp_path), client_factory=lambda _: client,
+    )
+    assert code == 2 and result["error_code"] == "BUSINESS_OBJECT_NOT_UNIQUE", result
+    assert all(uri != "ak.wwise.core.switchContainer.addAssignment" for uri, _, _ in client.calls)
+
+
+class _SwitchPairTask:
     group_id = "{44444444-4444-4444-4444-444444444444}"
     old_value_id = "{55555555-5555-5555-5555-555555555555}"
 
-    def __init__(self, tmp_path, version):
+    def __init__(self, tmp_path, version, *, operation="switchContainer.addAssignment"):
+        self.uri = f"ak.wwise.core.{operation}"
         self.env = _env(tmp_path)
         from tests.support.gateway_config import set_gateway_config
         set_gateway_config(self.env, wwise_version=version)
@@ -819,7 +842,7 @@ class _AdditionalSwitchPairTask:
         self.assignments = [{"child": CHILD_ID, "stateOrSwitch": self.old_value_id}]
         self.calls = []
         self.prefix = ["--state-dir", str(tmp_path / "state")]
-        started = self.run("draft-start", "switchContainer.addAssignment")
+        started = self.run("draft-start", operation)
         self.draft = started["draft"]
         self.binding = [self.draft["draft_id"], "--task-authority", started["task_authority"]]
         handles = []
@@ -841,8 +864,11 @@ class _AdditionalSwitchPairTask:
                 result = {"return": [self.objects[identity] for identity in args["from"]["id"]]}
         elif uri == "ak.wwise.core.switchContainer.getAssignments":
             result = {"return": self.assignments}
-        elif uri == self.uri:
+        elif uri == "ak.wwise.core.switchContainer.addAssignment":
             self.assignments.append({"child": args["child"], "stateOrSwitch": args["stateOrSwitch"]})
+            result = {}
+        elif uri == "ak.wwise.core.switchContainer.removeAssignment":
+            self.assignments.remove({"child": args["child"], "stateOrSwitch": args["stateOrSwitch"]})
             result = {}
         else:
             raise AssertionError((uri, args, options))
@@ -867,21 +893,21 @@ class _AdditionalSwitchPairTask:
     def preview(self):
         self.step("draft-check")
         preview = self.step("preview-from-draft")
-        self.tx = preview["transaction_id"]
-        self.shown = self.run("transaction-show", self.tx)
+        self.shown = self.run(*preview["next_command"]["gateway_argv"])
         return preview
 
     def execute(self):
-        self.run("confirm", self.tx, "--confirmation-token", self.shown["confirmation"]["token"])
-        return self.raw("execute", self.tx)
+        confirmed = self.run(*self.shown["next_command"]["gateway_argv"])
+        return self.raw(*confirmed["next_command"]["gateway_argv"])
 
 
 @pytest.mark.parametrize("version", ["2021.1", "2022.1", "2023.1", "2024.1", "2025.1"])
 def test_switch_child_accepts_an_additional_distinct_value_and_preserves_old_pair(tmp_path, version):
-    task = _AdditionalSwitchPairTask(tmp_path, version)
+    task = _SwitchPairTask(tmp_path, version)
     task.preview()
-    assert task.execute()[0] == 0
-    verified = task.run("verify", task.tx)["verification"]
+    code, executed = task.execute()
+    assert code == 0, executed
+    verified = task.run(*executed["next_command"]["gateway_argv"])["verification"]
     assert verified["business_state_verified"] is True
     assert task.assignments == [
         {"child": CHILD_ID, "stateOrSwitch": task.old_value_id},
@@ -890,9 +916,21 @@ def test_switch_child_accepts_an_additional_distinct_value_and_preserves_old_pai
     assert sum(uri == task.uri for uri, _, _ in task.calls) == 1
 
 
-@pytest.mark.parametrize("damage", ["duplicate", "wrong-group", "prewrite-pair-drift", "lost-original-pair"])
+def test_remove_switch_pair_preserves_other_value_for_the_same_child(tmp_path):
+    task = _SwitchPairTask(tmp_path, "2025.1", operation="switchContainer.removeAssignment")
+    task.assignments.append({"child": CHILD_ID, "stateOrSwitch": VALUE_ID})
+    task.preview()
+    code, executed = task.execute()
+    assert code == 0, executed
+    verified = task.run(*executed["next_command"]["gateway_argv"])
+    assert verified["verification"]["business_state_verified"] is True
+    assert task.assignments == [{"child": CHILD_ID, "stateOrSwitch": task.old_value_id}]
+    assert sum(uri == task.uri for uri, _, _ in task.calls) == 1
+
+
+@pytest.mark.parametrize("damage", ["duplicate", "wrong-group", "prewrite-pair-drift", "moved-child", "lost-original-pair"])
 def test_additional_switch_pair_keeps_relationship_and_preservation_guards(tmp_path, damage):
-    task = _AdditionalSwitchPairTask(tmp_path, "2025.1")
+    task = _SwitchPairTask(tmp_path, "2025.1")
     if damage in {"duplicate", "wrong-group"}:
         if damage == "duplicate":
             task.assignments.append({"child": CHILD_ID, "stateOrSwitch": VALUE_ID})
@@ -902,15 +940,20 @@ def test_additional_switch_pair_keeps_relationship_and_preservation_guards(tmp_p
         assert code == 2, result
     else:
         task.preview()
-        if damage == "prewrite-pair-drift":
-            task.assignments.clear()
+        if damage in {"prewrite-pair-drift", "moved-child"}:
+            if damage == "moved-child":
+                task.objects[CHILD_ID]["path"] = r"\Containers\Elsewhere\Snow_Step"
+            else:
+                task.assignments.clear()
             code, result = task.execute()
-            assert code == 2, result
+            assert code == 2 and result["status"] == "repreview_required", result
         else:
-            assert task.execute()[0] == 0
+            code, executed = task.execute()
+            assert code == 0, executed
             task.assignments.pop(0)
-            code, result = task.raw("verify", task.tx)
+            code, result = task.raw(*executed["next_command"]["gateway_argv"])
             assert code == 2 and result["verified"] is False, result
+            assert result["verification"]["business_state_verified"] is False
             assert sum(uri == task.uri for uri, _, _ in task.calls) == 1
     if damage != "lost-original-pair":
         assert all(uri != task.uri for uri, _, _ in task.calls)

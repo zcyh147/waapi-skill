@@ -44,7 +44,7 @@ from .object_inline_curve import InlineCurveError, prepare_inline_curve, observe
 from .source_copy_observations import capture_source_copy, source_copy_scope, verify_source_copy
 from .object_lifecycle_graph import LifecycleGraphError, capture_lifecycle_graph, lifecycle_graph_matches, lifecycle_snapshot_equal
 from .business_adapters import business_adapter
-from .builders.identity import ObjectIdentity, ResolvedObject, plan_object_resolution
+from .builders.identity import OBJECT_GET_URI, ObjectIdentity, ResolvedObject, plan_object_resolution
 from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
@@ -72,7 +72,26 @@ from .builders.debug_lua import (
 )
 from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
 from .builders.soundbank import SoundBankBuilder
-from .builders.switchcontainer import SwitchContainerAssignmentBuilder
+from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
+from . import operation_switch_assignment as switch_assignment
+from .operation_switch_assignment import SWITCH_GROUP_REFERENCE
+from .switch_assignment_business_contracts import SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS
+from .operation_contracts import (
+    OperationContractError,
+    OperationRequest,
+    ReadCall,
+    json_mapping as _json_mapping,
+    object_contract as _object_contract,
+    selection_guidance as _selection_guidance,
+)
+from .operation_readbacks import (
+    field_value as _field_value,
+    identity_key as _identity_key,
+    object_rows as _rows,
+    parent_value as _parent_value,
+    reference_identity as _reference_identity,
+    same_identity as _same_identity,
+)
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
 from .filesystem_security import path_is_link_or_reparse
 from .host_paths import (
@@ -235,7 +254,6 @@ SUPPORTED_OPERATION_INPUT_MODES = frozenset(
         INLINE_TYPED_INPUT_MODE,
     }
 )
-OBJECT_GET_URI = "ak.wwise.core.object.get"
 OBJECT_GET_TYPES_URI = "ak.wwise.core.object.getTypes"
 OBJECT_IS_LINKED_URI = "ak.wwise.core.object.isLinked"
 OBJECT_IS_PROPERTY_ENABLED_URI = "ak.wwise.core.object.isPropertyEnabled"
@@ -243,7 +261,6 @@ OBJECT_SET_LINKED_URI = "ak.wwise.core.object.setLinked"
 OBJECT_SET_URI = "ak.wwise.core.object.set"
 GET_PROJECT_INFO_URI = "ak.wwise.core.getProjectInfo"
 SOUNDBANK_GET_INCLUSIONS_URI = "ak.wwise.core.soundbank.getInclusions"
-SWITCHCONTAINER_GET_ASSIGNMENTS_URI = "ak.wwise.core.switchContainer.getAssignments"
 REMOTE_GET_CONNECTION_STATUS_URI = "ak.wwise.core.remote.getConnectionStatus"
 REMOTE_GET_AVAILABLE_CONSOLES_URI = "ak.wwise.core.remote.getAvailableConsoles"
 REMOTE_CONNECT_URI = "ak.wwise.core.remote.connect"
@@ -368,7 +385,6 @@ UNDO_GROUP_INNER_URIS_BY_VERSION: Mapping[str, frozenset[str]] = {
     "2024.1": frozenset(_UNDO_GROUP_2024_INNER_URIS),
     "2025.1": frozenset(_UNDO_GROUP_2024_INNER_URIS),
 }
-SWITCH_GROUP_REFERENCE = "SwitchGroupOrStateGroup"
 IDENTITY_RETURN_FIELDS = ("id", "name", "type", "path", "parent", "notes")
 OBJECT_REPLACE_SNAPSHOT_FIELDS = ("id", "path")
 OBJECT_REPLACE_MAX_SUBTREE_NODES = 128
@@ -627,42 +643,6 @@ IDENTITY_ARGUMENT_SCHEMA: Mapping[str, Any] = {
             ),
         },
     ]
-}
-
-_SWITCH_REMOVE_CHILD_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    **IDENTITY_ARGUMENT_SCHEMA,
-    "description": (
-        "Identity of the existing direct child whose assignment will be removed. "
-        "Use an exact id or full path only when that identity was supplied or "
-        "proved directly. When the available evidence is the closed Switch "
-        "Container parent plus the child's exact name and type, use scoped-name "
-        "with that parent; do not synthesize a full path."
-    ),
-}
-_SWITCH_REMOVE_CONTAINER_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    **IDENTITY_ARGUMENT_SCHEMA,
-    "description": (
-        "Identity of the existing Switch Container. Prefer a canonical id "
-        "already returned by the Gateway (for example an import result's "
-        "parent.id); otherwise copy the complete Wwise path supplied or proved "
-        "earlier verbatim. If neither is practical, use exact-type-name with "
-        "type SwitchContainer and the exact display name so the Gateway can "
-        "prove uniqueness live. Never shorten, infer, or reconstruct a path: "
-        "a single display-name segment such as \\Player_Footsteps is not a "
-        "complete Wwise path and must not be sent as kind path."
-    ),
-}
-_SWITCH_REMOVE_VALUE_IDENTITY_SCHEMA: Mapping[str, Any] = {
-    **IDENTITY_ARGUMENT_SCHEMA,
-    "description": (
-        "Identity of the existing direct Switch/State value whose assignment "
-        "will be removed. Use an exact id or full path only when that identity "
-        "was supplied or proved directly. When the available evidence is the "
-        "closed Switch/State Group parent plus the value's exact name and type, "
-        "use scoped-name with that parent. Business wording such as Group/Value "
-        "describes the relationship; it does not add a Group display-name path "
-        "segment between the known parent and value."
-    ),
 }
 
 PLATFORM_ARGUMENT_SCHEMA: Mapping[str, Any] = {
@@ -1503,21 +1483,6 @@ _LUA_FILE_SCHEMA: Mapping[str, Any] = {
 }
 
 
-def _object_contract(
-    required: Sequence[str],
-    properties: Mapping[str, Any],
-    *,
-    optional: Sequence[str] = (),
-) -> Mapping[str, Any]:
-    return {
-        "type": "object",
-        "required": list(required),
-        "optional": list(optional),
-        "additionalProperties": False,
-        "properties": dict(properties),
-    }
-
-
 def _ui_command_descriptor_contract() -> Mapping[str, Any]:
     """Return the closed item shape shared by register and unregister."""
 
@@ -1714,34 +1679,6 @@ def _ui_command_source_authority_condition() -> Mapping[str, Any]:
     }
 
 
-class OperationContractError(ValueError):
-    """A closed operation request cannot be accepted safely."""
-
-    def __init__(self, error_code: str, message: str, *, details: Mapping[str, Any] | None = None) -> None:
-        super().__init__(message)
-        self.error_code = error_code
-        self.details = dict(details or {})
-
-    def as_dict(self) -> dict[str, Any]:
-        return {"error_code": self.error_code, "message": str(self), "details": dict(self.details)}
-
-
-@dataclass(frozen=True, slots=True)
-class OperationRequest:
-    contract: str
-    version: str
-    operation: str
-    arguments: Mapping[str, Any]
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "contract": self.contract,
-            "version": self.version,
-            "operation": self.operation,
-            "arguments": dict(self.arguments),
-        }
-
-
 @dataclass(frozen=True, slots=True)
 class OperationInputModeLane:
     """One explicit normal model-input choice for an operation/version lane.
@@ -1924,8 +1861,6 @@ class VerificationResult:
         }
 
 
-ReadCall = Callable[[str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
-
 MAX_OBJECT_SET_BATCH_CHECK_READS = 512
 MAX_OBJECT_SET_BATCH_CHECK_MESSAGE_CHARS = 1024
 MAX_OBJECT_SET_BATCH_CHECK_REPAIR_BYTES = 32768
@@ -2004,33 +1939,6 @@ NO_LOCAL_FILESYSTEM_OPERATIONS = frozenset(
         "waapi.undoGroup",
     }
 )
-
-
-def _selection_guidance(
-    *,
-    use_when: Sequence[str],
-    avoid_when: Sequence[str] = (),
-    preferred_over: Sequence[tuple[str, str]] = (),
-    choose_instead: Sequence[tuple[str, str]] = (),
-) -> Mapping[str, Any]:
-    """Describe business-intent routing without changing execution authority."""
-
-    return {
-        "principle": (
-            "Choose from the user's intended business outcome, not merely from "
-            "whether this native API can encode the request."
-        ),
-        "use_when": tuple(use_when),
-        "avoid_when": tuple(avoid_when),
-        "preferred_over": tuple(
-            {"target": target, "when": condition}
-            for target, condition in preferred_over
-        ),
-        "choose_instead": tuple(
-            {"target": target, "when": condition}
-            for target, condition in choose_instead
-        ),
-    }
 
 
 OPERATION_SPECS: Mapping[str, OperationSpec] = {
@@ -3630,68 +3538,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
             ),
         ),
     ),
-    "switchContainer.addAssignment": OperationSpec(
-        "switchContainer.addAssignment",
-        "ak.wwise.core.switchContainer.addAssignment",
-        "switchcontainer",
-        "Add one validated child/state-or-switch assignment and verify the exact pair appears.",
-        ("switch_container", "child", "state_or_switch"),
-        argument_contract=_object_contract(
-            ("switch_container", "child", "state_or_switch"),
-            {
-                "switch_container": IDENTITY_ARGUMENT_SCHEMA,
-                "child": IDENTITY_ARGUMENT_SCHEMA,
-                "state_or_switch": IDENTITY_ARGUMENT_SCHEMA,
-            },
-        ),
-        identity_arguments=("switch_container", "child", "state_or_switch"),
-        constraints=(
-            "switch_container must be a SwitchContainer",
-            "child must be a direct child of switch_container",
-            "state_or_switch must be a direct child of the group referenced by SwitchGroupOrStateGroup",
-            "the exact child/state-or-switch pair must be absent; other pairs for that child are preserved",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=("The user asks to add one Switch Container child assignment.",),
-            avoid_when=("The Agent would otherwise express the assignment as a generic object list/reference edit.",),
-            preferred_over=(
-                ("object.set", "the requested outcome is a Switch Container assignment"),
-                ("object.setReference", "the requested outcome is a Switch Container assignment"),
-            ),
-        ),
-    ),
-    "switchContainer.removeAssignment": OperationSpec(
-        "switchContainer.removeAssignment",
-        "ak.wwise.core.switchContainer.removeAssignment",
-        "switchcontainer",
-        "Remove one validated child/state-or-switch assignment and verify the exact pair disappears.",
-        ("switch_container", "child", "state_or_switch"),
-        argument_contract=_object_contract(
-            ("switch_container", "child", "state_or_switch"),
-            {
-                "switch_container": _SWITCH_REMOVE_CONTAINER_IDENTITY_SCHEMA,
-                "child": _SWITCH_REMOVE_CHILD_IDENTITY_SCHEMA,
-                "state_or_switch": _SWITCH_REMOVE_VALUE_IDENTITY_SCHEMA,
-            },
-        ),
-        identity_arguments=("switch_container", "child", "state_or_switch"),
-        constraints=(
-            "switch_container must be a SwitchContainer",
-            "child must be a direct child of switch_container",
-            "state_or_switch must be a direct child of the group referenced by SwitchGroupOrStateGroup",
-            "the exact child and state_or_switch pair must already exist",
-            "an exact child name plus a closed parent requires scoped-name; direct-child is only for one unnamed exactly-one child by type",
-            "an exact Switch or State value name plus its closed group parent requires scoped-name",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=("The user asks to remove one existing Switch Container child assignment.",),
-            avoid_when=("The Agent would otherwise express the removal as a generic object list/reference edit.",),
-            preferred_over=(
-                ("object.set", "the requested outcome is removal of a Switch Container assignment"),
-                ("object.setReference", "the requested outcome is removal of a Switch Container assignment"),
-            ),
-        ),
-    ),
+    **switch_assignment.operation_specs(OperationSpec, IDENTITY_ARGUMENT_SCHEMA),
 }
 
 
@@ -13271,11 +13118,12 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
         )
         roles.update(workflow_roles)
         metadata.update(workflow_state)
-    elif request.operation in {"switchContainer.addAssignment", "switchContainer.removeAssignment"}:
-        preview, workflow_roles, workflow_state, verification, cleanup = _prepare_switch_assignment(
+    elif request.operation in SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS:
+        preview, workflow_roles, workflow_state, verification, cleanup = switch_assignment.prepare(
             request,
             arguments=arguments,
             read=read,
+            resolve_identity=_resolve_identity,
         )
         roles.update(workflow_roles)
         metadata.update(workflow_state)
@@ -15843,7 +15691,7 @@ def _prepare_import_dialogue_association(target: dict[str, Any], *, index: int,
         value_name = "*"
         if condition["value"] != "*":
             value = _resolve_identity(condition["value"], role=f"import_dialogue[{index}].value[{position}]", read=read)
-            _require_switch_value_group(value, group)
+            switch_assignment.require_value_group(value, group)
             if value.row.get("type") != ("Switch" if root == "Switches" else "State"):
                 raise OperationContractError("INVALID_TARGET_TYPE", "Dialogue value class must match its group.")
             value_name = value.row.get("name", "")
@@ -15947,8 +15795,10 @@ def _prepare_import_switch_assignment(target: dict[str, Any], *, index: int,
     before_owner = target.get("pre_state_rows", [])
     if before_owner and not group_only_container and (container is None or not _same_identity(_parent_value(before_owner[0].get("parent")), container.object)):
         raise OperationContractError("INVALID_RELATIONSHIP", "The existing imported owner must be a direct child of the SwitchContainer.")
-    assignments = (_assignment_pairs(read(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, {"id": container.object}, {}))
-                   if container is not None else ())
+    assignments = (
+        switch_assignment.assignment_snapshot(read(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, {"id": container.object}, {}))
+        if container is not None else []
+    )
     if group_identity is not None or group_only or planned_container:
         if group_identity is None:
             group_type = "SwitchGroup" if parsed[0][2] == "Switch Group" else "StateGroup"
@@ -15970,13 +15820,13 @@ def _prepare_import_switch_assignment(target: dict[str, Any], *, index: int,
                 or not any(key in group_rows[0] for key in (SWITCH_GROUP_REFERENCE, "@" + SWITCH_GROUP_REFERENCE))
                 or not _reference_value_is_observed(_field_value(group_rows[0], SWITCH_GROUP_REFERENCE))):
             raise OperationContractError("INVALID_READBACK", "The existing container must expose its complete group reference before import.")
-        before_group_id = _reference_identity(_field_value(group_rows[0], SWITCH_GROUP_REFERENCE)) if group_rows else None
+        before_group_id = switch_assignment.group_reference(group_rows)
         replacing_container = replace_existing and group_only_container and bool(before_owner)
         if assignments and not _same_identity(before_group_id, group.object) and not replacing_container:
             raise OperationContractError("IMPORT_SWITCH_GROUP_CHANGE_WITH_ASSIGNMENTS_UNSUPPORTED",
                 "Changing an occupied container group without whole-container replacement requires an explicit pair-removal contract; no existing pair is silently discarded.")
     else:
-        group = _switch_assignment_group(container, read=read)
+        group = switch_assignment.resolve_group(container, read=read, resolve_identity=_resolve_identity)
         before_group_id = group.object
     value_type = "Switch" if group.row["type"] == "SwitchGroup" else "State"
     hierarchy = "Switches" if value_type == "Switch" else "States"
@@ -16005,7 +15855,7 @@ def _prepare_import_switch_assignment(target: dict[str, Any], *, index: int,
                                    "type": value_type, "name": value_name}, role=value_role, read=read)
         if state.row.get("type") != value_type or state.row.get("name") != value_name:
             raise OperationContractError("INVALID_TARGET_TYPE", "The exact import Switch value must match its group's value type and requested name.")
-        _require_switch_value_group(state, group)
+        switch_assignment.require_value_group(state, group)
         roles[value_role] = state
         states.append(state)
     if container is not None:
@@ -16022,7 +15872,7 @@ def _prepare_import_switch_assignment(target: dict[str, Any], *, index: int,
     target["switch_assignment_binding"] = {"container_id": container.object if container is not None else None,
         "container_path": container_path, "container_class_id": container_class.class_id, "group_id": group.object,
         "before_group_id": before_group_id,
-        "value_id": states[0].object if states else None, "before": _public_assignment_pairs(assignments),
+        "value_id": states[0].object if states else None, "before": assignments,
         "directive": descriptor + (states[0].row["name"] if states else "")}
     if group_metadata is not None:
         target["switch_assignment_binding"]["group_metadata"] = group_metadata
@@ -18304,154 +18154,6 @@ def _prepare_soundbank_inclusions(
     return preview, roles, state, verification, cleanup
 
 
-def _switch_assignment_group(container: ResolvedObject, *, read: ReadCall) -> ResolvedObject:
-    reference_result = read(
-        OBJECT_GET_URI,
-        {"from": {"id": [container.object]}},
-        {"return": ["id", "path", SWITCH_GROUP_REFERENCE]},
-    )
-    reference_rows = _rows(reference_result)
-    reference_id = _reference_identity(_field_value(reference_rows[0], SWITCH_GROUP_REFERENCE)) if len(reference_rows) == 1 else None
-    if reference_id is None:
-        raise OperationContractError(
-            "INVALID_RELATIONSHIP",
-            "SwitchContainer must expose one canonical SwitchGroupOrStateGroup reference before assignment mutation.",
-            details={"rows": reference_rows},
-        )
-    group_identity_kind = "path" if isinstance(reference_id, str) and reference_id.startswith("\\") else "id"
-    group = _resolve_identity(
-        {"kind": group_identity_kind, "value": reference_id},
-        role="switch_group_or_state_group",
-        read=read,
-    )
-    if group.row.get("type") not in {"SwitchGroup", "StateGroup"}:
-        raise OperationContractError(
-            "INVALID_TARGET_TYPE",
-            "SwitchGroupOrStateGroup must resolve to a SwitchGroup or StateGroup.",
-            details={"actual_type": group.row.get("type")},
-        )
-    return group
-
-
-def _require_switch_value_group(state: ResolvedObject, group: ResolvedObject) -> None:
-    if not _same_identity(_parent_value(state.row.get("parent")), group.object):
-        raise OperationContractError(
-            "INVALID_RELATIONSHIP",
-            "state_or_switch must be a direct child of the group referenced by the SwitchContainer.",
-            details={"state_parent": _parent_value(state.row.get("parent")), "reference_id": group.object},
-        )
-
-
-def _prepare_switch_assignment(
-    request: OperationRequest,
-    *,
-    arguments: Mapping[str, Any],
-    read: ReadCall,
-) -> tuple[SemanticPreview, dict[str, ResolvedObject], dict[str, Any], dict[str, Any], dict[str, Any]]:
-    roles = {
-        "switch_container": _resolve_identity(arguments.get("switch_container"), role="switch_container", read=read),
-        "child": _resolve_identity(arguments.get("child"), role="child", read=read),
-        "state_or_switch": _resolve_identity(arguments.get("state_or_switch"), role="state_or_switch", read=read),
-    }
-    container = roles["switch_container"]
-    child = roles["child"]
-    state = roles["state_or_switch"]
-    if container.row.get("type") != "SwitchContainer":
-        raise OperationContractError(
-            "INVALID_TARGET_TYPE",
-            "switch_container must resolve to a SwitchContainer.",
-            details={"actual_type": container.row.get("type")},
-        )
-    if not _same_identity(_parent_value(child.row.get("parent")), container.object):
-        raise OperationContractError(
-            "INVALID_RELATIONSHIP",
-            "child must be a direct child of switch_container.",
-            details={"child_parent": _parent_value(child.row.get("parent")), "container_id": container.object},
-        )
-    if state.row.get("type") not in {"Switch", "State"}:
-        raise OperationContractError(
-            "INVALID_TARGET_TYPE",
-            "state_or_switch must resolve to a Switch or State.",
-            details={"actual_type": state.row.get("type")},
-        )
-    group = _switch_assignment_group(container, read=read)
-    roles["switch_group_or_state_group"] = group
-    _require_switch_value_group(state, group)
-    assignments_result = read(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, {"id": container.object}, {})
-    assignments = _assignment_pairs(assignments_result)
-    child_key = _identity_key(child.object)
-    state_key = _identity_key(state.object)
-    exact = [row for row in assignments if row["child_key"] == child_key and row["state_key"] == state_key]
-    is_add = request.operation == "switchContainer.addAssignment"
-    if is_add and exact:
-        raise OperationContractError("NO_OP", "The exact Switch Container assignment already exists.", details={"assignment": exact})
-    if not is_add and not exact:
-        raise OperationContractError(
-            "NO_OP",
-            "The exact Switch Container assignment does not exist and cannot be removed.",
-            details={"assignments": _public_assignment_pairs(assignments)},
-        )
-    expected_assignments = [dict(row) for row in assignments]
-    if is_add:
-        expected_assignments.append(
-            {
-                "child": child.object,
-                "stateOrSwitch": state.object,
-                "child_key": child_key,
-                "state_key": state_key,
-            }
-        )
-    else:
-        expected_assignments = [
-            row
-            for row in expected_assignments
-            if not (row["child_key"] == child_key and row["state_key"] == state_key)
-        ]
-    builder = SwitchContainerAssignmentBuilder(version=request.version)
-    build_kwargs = {
-        "switch_container": container.object,
-        "child": child.object,
-        "state_or_switch": state.object,
-        "existing_assignments": assignments_result,
-    }
-    preview = builder.add_assignment(**build_kwargs) if is_add else builder.remove_assignment(**build_kwargs)
-    verification = {
-        "kind": "switch-assignment-pair",
-        "switch_container_id": container.object,
-        "child_id": child.object,
-        "state_or_switch_id": state.object,
-        "should_exist": is_add,
-        "reference_id": group.object,
-        "group_type": group.row.get("type"),
-        "state_or_switch_type": state.row.get("type"),
-        "expected_assignments": _public_assignment_pairs(expected_assignments),
-    }
-    cleanup = {
-        "kind": "remove-added-assignment" if is_add else "restore-removed-assignment",
-        "description": (
-            "Manual cleanup may remove the exact added pair after a fresh relationship preview."
-            if is_add
-            else "Manual cleanup may re-add the exact removed pair after a fresh relationship preview."
-        ),
-        "automatic": False,
-        "automatic_retry": False,
-        "pair": {"child": child.object, "stateOrSwitch": state.object},
-    }
-    state = {
-        "switch_assignment": {
-            "switch_container_id": container.object,
-            "reference_id": group.object,
-            "selectors": {
-                role: _json_mapping(arguments[role])
-                for role in ("switch_container", "child", "state_or_switch")
-            },
-            "assignments": _public_assignment_pairs(assignments),
-            "target_pair": {"child": child.object, "stateOrSwitch": state.object},
-        }
-    }
-    return preview, roles, state, verification, cleanup
-
-
 def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall, history_resolver=None, copy_proof_context=None) -> Mapping[str, Any]:
     """Re-read every canonical role and prove it still matches the preview snapshot."""
 
@@ -20238,8 +19940,10 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 continue
             reference_result = read_call(OBJECT_GET_URI, {"from": {"id": [binding["container_id"]]}}, {"return": ["id", SWITCH_GROUP_REFERENCE]})
             reference_rows = _rows(reference_result)
-            actual_group = _reference_identity(_field_value(reference_rows[0], SWITCH_GROUP_REFERENCE)) if len(reference_rows) == 1 else None
-            actual = _public_assignment_pairs(_assignment_pairs(read_call(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, {"id": binding["container_id"]}, {})))
+            actual_group = switch_assignment.group_reference(reference_rows)
+            actual = switch_assignment.assignment_snapshot(
+                read_call(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, {"id": binding["container_id"]}, {})
+            )
             assertions.append({"name": "import Switch group and assignments unchanged since Preview",
                 "passed": _same_identity(actual_group, binding.get("before_group_id", binding["group_id"])) and actual == binding["before"],
                 "evidence": {"expected": binding, "actual_group": actual_group, "actual_assignments": actual}})
@@ -20522,85 +20226,15 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 }
             )
 
-    if isinstance(pre_state, Mapping) and operation in {"switchContainer.addAssignment", "switchContainer.removeAssignment"}:
-        assignment_state = pre_state.get("switch_assignment")
-        if isinstance(assignment_state, Mapping):
-            container_id = assignment_state.get("switch_container_id")
-            selectors = assignment_state.get("selectors")
-            if not isinstance(selectors, Mapping):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    "Switch Container assignment selector evidence is missing.",
-                )
-            for role in ("switch_container", "child", "state_or_switch"):
-                selector = selectors.get(role)
-                expected_role = roles.get(role)
-                if not isinstance(selector, Mapping) or not isinstance(expected_role, Mapping):
-                    raise OperationContractError(
-                        "INVALID_PREVIEW",
-                        f"Switch Container assignment {role} selector evidence is malformed.",
-                    )
-                # Exact IDs are already covered by the bounded role GUID batch.
-                # Every other selector must still resolve uniquely to that same
-                # GUID, including its recursively resolved parent selector.
-                if selector.get("kind") == "id":
-                    continue
-                try:
-                    resolved = _resolve_identity(
-                        selector,
-                        role=f"{role}.execution_selector",
-                        read=read_call,
-                    )
-                    passed = _same_identity(
-                        resolved.object, expected_role.get("object")
-                    )
-                    evidence: Any = {
-                        "selector": dict(selector),
-                        "expected_object": expected_role.get("object"),
-                        "actual_object": resolved.object,
-                    }
-                except OperationContractError as exc:
-                    passed = False
-                    evidence = {
-                        "selector": dict(selector),
-                        "expected_object": expected_role.get("object"),
-                        "error": exc.as_dict(),
-                    }
-                assertions.append(
-                    {
-                        "name": f"{role} original selector remains unique and unchanged",
-                        "passed": passed,
-                        "evidence": evidence,
-                    }
-                )
-            reference_args = {"from": {"id": [container_id]}}
-            reference_options = {"return": ["id", "path", SWITCH_GROUP_REFERENCE]}
-            reference_result = read_call(OBJECT_GET_URI, reference_args, reference_options)
-            if not isinstance(reference_result, Mapping):
-                raise OperationContractError("INVALID_READBACK", "SwitchContainer reference execution guard must return an object.")
-            reference_rows = _rows(reference_result)
-            actual_reference = _reference_identity(_field_value(reference_rows[0], SWITCH_GROUP_REFERENCE)) if len(reference_rows) == 1 else None
-            readbacks.append({"role": "switch-container-reference", "uri": OBJECT_GET_URI, "args": reference_args, "options": reference_options, "result": dict(reference_result)})
-            assertions.append(
-                {
-                    "name": "SwitchGroupOrStateGroup reference unchanged",
-                    "passed": _same_identity(actual_reference, assignment_state.get("reference_id")),
-                    "evidence": {"expected": assignment_state.get("reference_id"), "actual": actual_reference},
-                }
-            )
-            assignment_args = {"id": container_id}
-            assignment_result = read_call(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, assignment_args, {})
-            if not isinstance(assignment_result, Mapping):
-                raise OperationContractError("INVALID_READBACK", "getAssignments execution guard must return an object.")
-            actual_assignments = _public_assignment_pairs(_assignment_pairs(assignment_result))
-            readbacks.append({"role": "switch-assignments", "uri": SWITCHCONTAINER_GET_ASSIGNMENTS_URI, "args": assignment_args, "options": {}, "result": dict(assignment_result)})
-            assertions.append(
-                {
-                    "name": "Switch Container assignments pre-state unchanged",
-                    "passed": actual_assignments == assignment_state.get("assignments"),
-                    "evidence": {"expected": assignment_state.get("assignments"), "actual": actual_assignments},
-                }
-            )
+    if isinstance(pre_state, Mapping) and operation in SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS:
+        switch_assignment.revalidate(
+            pre_state,
+            roles,
+            read_call=read_call,
+            resolve_identity=_resolve_identity,
+            assertions=assertions,
+            readbacks=readbacks,
+        )
 
     ok = bool(assertions) and all(item.get("passed") is True for item in assertions)
     return {
@@ -26105,7 +25739,7 @@ def verify_prepared_operation(
                         and _object_class_matches(container_rows[0].get("classId"), binding["container_class_id"]))
                     check(f"{label} Switch container exact identity and class match", container_ok,
                         {"expected_id": expected_container_id, "rows": container_rows})
-                    actual_group = _reference_identity(_field_value(container_rows[0], SWITCH_GROUP_REFERENCE)) if len(container_rows) == 1 else None
+                    actual_group = switch_assignment.group_reference(container_rows)
                     assignment_args = {"id": container_id}
                     assignment_result = (read_call(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, assignment_args, {})
                                          if container_ok else {"return": []})
@@ -26139,7 +25773,7 @@ def verify_prepared_operation(
                             if pair not in expected:
                                 expected.append(pair)
                     expected.sort(key=lambda row: (row["child"], row["stateOrSwitch"]))
-                    actual = _public_assignment_pairs(_assignment_pairs(assignment_result))
+                    actual = switch_assignment.assignment_snapshot(assignment_result)
                     switch_effect_ok = container_ok and _same_identity(actual_group, binding["group_id"]) and actual == expected
                     check(f"{label} Switch assignment effect and unrelated pairs preserved", switch_effect_ok,
                         {"expected_group": binding["group_id"], "actual_group": actual_group, "expected_pairs": expected, "actual_pairs": actual})
@@ -26974,90 +26608,14 @@ def verify_prepared_operation(
             actual == plan.get("expected"),
             {"mode": plan.get("mode"), "expected": plan.get("expected"), "actual": actual},
         )
-    elif kind == "switch-assignment-pair":
-        container_id = plan.get("switch_container_id")
-        args = {"id": container_id}
-        result = read_call(SWITCHCONTAINER_GET_ASSIGNMENTS_URI, args, {})
-        if not isinstance(result, Mapping):
-            raise OperationContractError("INVALID_READBACK", "Switch Container assignment verification must return an object.")
-        pairs = _assignment_pairs(result)
-        public_pairs = _public_assignment_pairs(pairs)
-        readbacks.append({"uri": SWITCHCONTAINER_GET_ASSIGNMENTS_URI, "args": args, "options": {}, "result": dict(result)})
-        present = any(
-            row["child_key"] == _identity_key(plan.get("child_id"))
-            and row["state_key"] == _identity_key(plan.get("state_or_switch_id"))
-            for row in pairs
+    elif kind == switch_assignment.VERIFICATION_KIND:
+        switch_assignment.verify(
+            plan,
+            read_call=read_call,
+            read_object=read_object,
+            check=check,
+            readbacks=readbacks,
         )
-        should_exist = plan.get("should_exist") is True
-        check(
-            "assignment pair is present" if should_exist else "assignment pair is absent",
-            present is should_exist,
-            {
-                "pair": {"child": plan.get("child_id"), "stateOrSwitch": plan.get("state_or_switch_id")},
-                "assignments": public_pairs,
-            },
-        )
-        check(
-            "complete Switch Container assignment state matches expected post-state",
-            public_pairs == plan.get("expected_assignments"),
-            {"expected": plan.get("expected_assignments"), "actual": public_pairs},
-        )
-
-        container_rows = read_object(
-            object_id=container_id,
-            fields=("id", "type", "path", SWITCH_GROUP_REFERENCE),
-        )
-        check("Switch Container resolves exactly once after assignment", len(container_rows) == 1, container_rows)
-        if len(container_rows) == 1:
-            container_row = container_rows[0]
-            actual_reference = _reference_identity(_field_value(container_row, SWITCH_GROUP_REFERENCE))
-            check("Switch Container type remains valid", container_row.get("type") == "SwitchContainer", container_row.get("type"))
-            check(
-                "SwitchGroupOrStateGroup reference remains unchanged",
-                _same_identity(actual_reference, plan.get("reference_id")),
-                {"expected": plan.get("reference_id"), "actual": actual_reference},
-            )
-
-        child_rows = read_object(
-            object_id=plan.get("child_id"),
-            fields=("id", "type", "path", "parent"),
-        )
-        check("assignment child resolves exactly once after assignment", len(child_rows) == 1, child_rows)
-        if len(child_rows) == 1:
-            check(
-                "assignment child remains directly under Switch Container",
-                _same_identity(_parent_value(child_rows[0].get("parent")), container_id),
-                {"expected": container_id, "actual": _parent_value(child_rows[0].get("parent"))},
-            )
-
-        group_rows = read_object(
-            object_id=plan.get("reference_id"),
-            fields=("id", "type", "path", "parent"),
-        )
-        check("Switch/State Group resolves exactly once after assignment", len(group_rows) == 1, group_rows)
-        if len(group_rows) == 1:
-            check(
-                "Switch/State Group type remains valid",
-                group_rows[0].get("type") == plan.get("group_type"),
-                {"expected": plan.get("group_type"), "actual": group_rows[0].get("type")},
-            )
-
-        state_rows = read_object(
-            object_id=plan.get("state_or_switch_id"),
-            fields=("id", "type", "path", "parent"),
-        )
-        check("State/Switch resolves exactly once after assignment", len(state_rows) == 1, state_rows)
-        if len(state_rows) == 1:
-            check(
-                "State/Switch type remains valid",
-                state_rows[0].get("type") == plan.get("state_or_switch_type"),
-                {"expected": plan.get("state_or_switch_type"), "actual": state_rows[0].get("type")},
-            )
-            check(
-                "State/Switch remains directly under referenced group",
-                _same_identity(_parent_value(state_rows[0].get("parent")), plan.get("reference_id")),
-                {"expected": plan.get("reference_id"), "actual": _parent_value(state_rows[0].get("parent"))},
-            )
     else:
         raise OperationContractError("INVALID_PREVIEW", f"Unknown verification plan kind {kind!r}.")
     if kind in {"object-create-graph", "object-set-batch"} and pre_state.get("control_surface_constructors"):
@@ -28358,8 +27916,8 @@ def _validate_nested_request_shape(
             _require_exact_keys(item, required=("object", "filters"), context=f"inclusions[{index}]")
             _validate_identity_payload_shape(item.get("object"), role=f"inclusions[{index}].object")
         return
-    if operation in {"switchContainer.addAssignment", "switchContainer.removeAssignment"}:
-        for field_name in ("switch_container", "child", "state_or_switch"):
+    if operation in SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS:
+        for field_name in switch_assignment.ROLES:
             _validate_identity_payload_shape(arguments.get(field_name), role=field_name)
         return
 
@@ -28754,12 +28312,6 @@ def _closed_inclusion_filters(value: Any, *, field: str) -> list[str]:
     return sorted(value)
 
 
-def _identity_key(value: Any) -> str:
-    if isinstance(value, bool) or not isinstance(value, (str, int)) or value == "":
-        raise OperationContractError("INVALID_READBACK", "A canonical object identity is required.", details={"value": value})
-    return str(value).casefold()
-
-
 def _inclusion_map(result: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
     values = result.get("inclusions")
     if not isinstance(values, list) or not all(isinstance(item, Mapping) for item in values):
@@ -28808,44 +28360,6 @@ def _inclusion_rows(values: Mapping[str, Mapping[str, Any]]) -> list[dict[str, A
         {"object": key, "filters": sorted(str(item) for item in value.get("filters", ()))}
         for key, value in sorted(values.items())
     ]
-
-
-def _assignment_pairs(result: Mapping[str, Any]) -> list[dict[str, Any]]:
-    values = result.get("return")
-    if not isinstance(values, list) or not all(isinstance(item, Mapping) for item in values):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "getAssignments runtime result must contain a return array of assignment rows.",
-            details={"result": dict(result)},
-        )
-    pairs: list[dict[str, Any]] = []
-    for index, row_value in enumerate(values):
-        row = dict(row_value)
-        child = _reference_identity(row.get("child"))
-        state_or_switch = _reference_identity(row.get("stateOrSwitch"))
-        if child is None or state_or_switch is None:
-            raise OperationContractError(
-                "INVALID_READBACK",
-                "getAssignments rows must expose canonical child and stateOrSwitch identities.",
-                details={"index": index, "row": row},
-            )
-        pairs.append(
-            {
-                "child": child,
-                "stateOrSwitch": state_or_switch,
-                "child_key": _identity_key(child),
-                "state_key": _identity_key(state_or_switch),
-            }
-        )
-    return pairs
-
-
-def _public_assignment_pairs(values: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
-    rows = [
-        {"child": str(value.get("child_key")), "stateOrSwitch": str(value.get("state_key"))}
-        for value in values
-    ]
-    return sorted(rows, key=lambda row: (row["child"], row["stateOrSwitch"]))
 
 
 def _execution_payload(result: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -29808,23 +29322,6 @@ def _execution_result_id(result: Mapping[str, Any]) -> Any:
     return None
 
 
-def _rows(result: Mapping[str, Any]) -> list[dict[str, Any]]:
-    values = result.get("return")
-    if not isinstance(values, list):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "object.get result must contain a return array.",
-            details={"result": dict(result)},
-        )
-    if not all(isinstance(row, Mapping) for row in values):
-        raise OperationContractError(
-            "INVALID_READBACK",
-            "object.get return must contain only object rows.",
-            details={"result": dict(result)},
-        )
-    return [dict(row) for row in values]
-
-
 def _require_exact_keys(
     payload: Mapping[str, Any],
     *,
@@ -29848,12 +29345,6 @@ def _require_exact_keys(
 def _non_empty_string(value: Any, *, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise OperationContractError("INVALID_ARGUMENT", f"{field} must be a non-empty string.")
-    return value
-
-
-def _parent_value(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return value.get("id") or value.get("path") or value.get("name")
     return value
 
 
@@ -29934,21 +29425,6 @@ def _has_field(row: Mapping[str, Any], field_name: str) -> bool:
     return any(key in row for key in (field_name, f"@{field_name}", f"@@{field_name}"))
 
 
-def _field_value(row: Mapping[str, Any], field_name: str) -> Any:
-    for key in (field_name, f"@{field_name}", f"@@{field_name}"):
-        if key in row:
-            return row[key]
-    return None
-
-
-def _reference_identity(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return value.get("id") or value.get("object") or value.get("path")
-    if isinstance(value, (str, int)) and not isinstance(value, bool):
-        return value
-    return None
-
-
 def _reference_value_is_observed(value: Any) -> bool:
     if value is None:
         return True
@@ -30017,22 +29493,6 @@ def _typed_value_equal(actual: Any, expected: Any, metadata_type: str) -> bool:
         if isinstance(actual, (int, float)) and isinstance(expected, (int, float)):
             return math.isclose(float(actual), float(expected), rel_tol=1e-6, abs_tol=1e-5)
     return actual == expected
-
-
-def _same_identity(left: Any, right: Any) -> bool:
-    if left is None or right is None:
-        return left is right
-    return str(left).casefold() == str(right).casefold()
-
-
-def _json_mapping(value: Any) -> Any:
-    if isinstance(value, Mapping):
-        return {str(key): _json_mapping(item) for key, item in value.items()}
-    if isinstance(value, tuple):
-        return [_json_mapping(item) for item in value]
-    if isinstance(value, list):
-        return [_json_mapping(item) for item in value]
-    return value
 
 
 _UNAVAILABLE_VERSION_SCHEMA = object()
