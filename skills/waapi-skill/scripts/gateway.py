@@ -14,7 +14,6 @@ from contextvars import ContextVar
 import stat
 import sys
 import time
-from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, Mapping, NoReturn, Sequence
@@ -25,6 +24,36 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi import gateway_config, gateway_copy, gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_business_context import (  # noqa: E402
+    _business_context_from_live,
+    _runtime_game_object_context_from_live,
+    _runtime_transport_context_from_live,
+)
+from wwise_waapi.gateway_created_root import (  # noqa: E402
+    _created_root_business_result,
+    _verified_created_root_identity,
+)
+from wwise_waapi.gateway_draft_binding import (  # noqa: E402
+    _open_business_binding,
+    preflight_retired_media_build_draft,
+)
+from wwise_waapi.gateway_draft_selector import (  # noqa: E402
+    _BusinessObjectSelector,
+    preflight_business_object_binding_input,
+)
+from wwise_waapi.gateway_json_input import (  # noqa: E402
+    MAX_GATEWAY_JSON_INPUT_BYTES,
+    parse_json_object,
+)
+from wwise_waapi.gateway_project_guard import (  # noqa: E402
+    gateway_history_resolver,
+    transaction_project_guard_spec,
+)
+from wwise_waapi.gateway_source_copy_context import (  # noqa: E402
+    source_copy_preview_context,
+    source_copy_proof_context,
+    source_copy_save_choice,
+)
 from wwise_waapi.gateway_request_schema import (  # noqa: E402
     core_business_schema_builder,
     describe_request_schema,
@@ -328,8 +357,6 @@ from wwise_waapi.execution_contracts import (  # noqa: E402  # pyright: ignore[r
     POST_EXECUTION_PROJECT_GUARD_POLICIES,
     POST_EXECUTION_PROJECT_GUARD_REVALIDATE,
     PROJECT_GUARD_INVARIANT,
-    PROJECT_GUARD_MODES,
-    PROJECT_GUARD_TRANSITION_TO_PATH,
 )
 from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     INLINE_TYPED_INPUT_MODE,
@@ -351,13 +378,6 @@ from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[re
     prepare_object_set_batch_check,
     validate_prepared_roles,
     verify_prepared_operation,
-)
-from wwise_waapi.operation_object import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    ObjectOperationContractError,
-    normalize_object_identity,
-)
-from wwise_waapi.waql import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    quote_waql_literal,
 )
 from wwise_waapi.typed_operations import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DRAFT_TYPED_OPERATIONS,
@@ -467,7 +487,6 @@ from wwise_waapi.runtime_inspection_business import (  # noqa: E402  # pyright: 
     profiler_pipeline_id_from_handle,
 )
 from wwise_waapi.runtime_transport_handles import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    RuntimeTransportContext,
     RuntimeTransportHandleError,
     RuntimeTransportHandleStore,
     validate_runtime_transport_handle,
@@ -505,7 +524,6 @@ from wwise_waapi.soundengine_business_contracts import (  # noqa: E402  # pyrigh
 )
 from wwise_waapi.documented_list_fields import discovery_contract as documented_list_discovery_contract
 from wwise_waapi.runtime_game_object_handles import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    RuntimeGameObjectContext,
     RuntimeGameObjectHandleError,
     RuntimeGameObjectHandleStore,
     validate_runtime_game_object_handle,
@@ -519,7 +537,6 @@ from wwise_waapi.runtime_playing_handles import (  # noqa: E402  # pyright: igno
 )
 from wwise_waapi.business_declarations import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     SUPPORTED_BUSINESS_KINDS,
-    BusinessContext,
     BusinessDeclarationError,
     BusinessHandleRegistry,
     BoundFieldHandle,
@@ -634,17 +651,6 @@ NAMED_OPERATION_WIRE_PATH_URIS: Mapping[str, str] = {
     ),
 }
 OBJECT_SET_BUSINESS_BATCH_MAX_ROWS = 8
-MAX_GATEWAY_JSON_INPUT_BYTES = 256 * 1024
-MAX_GATEWAY_JSON_DEPTH = 32
-MAX_GATEWAY_JSON_NODES = 10_000
-MAX_GATEWAY_JSON_STRING_BYTES = 64 * 1024
-# Transaction preview is the sole public JSON lane that accepts inline audio.
-# Keep its envelope well below macOS argv limits while allowing one reviewed
-# 180 KiB decoded WAV (roughly 240 KiB of canonical Base64).
-MAX_PREVIEW_JSON_INPUT_BYTES = 384 * 1024
-MAX_PREVIEW_JSON_STRING_BYTES = 256 * 1024
-
-
 # ``transaction-show --summary-only`` must carry the exact immutable request,
 # but every other review field has a closed projection.  This ceiling bounds
 # that summary fragment independently of request complexity; the small outer
@@ -3608,29 +3614,6 @@ def preflight_core_business_input(
     args.core_business_version = versions[0]
 
 
-def preflight_retired_media_build_draft(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> None:
-    """Reject archived shallow media/build Drafts before any live connection."""
-
-    try:
-        record = OperationDraftStore(
-            resolve_transaction_state_directory(args, env=env)
-        ).inspect(
-            args.draft_id,
-            task_authority=args.task_authority,
-        )
-    except OperationDraftNotAvailable:
-        return
-    if record.operation in media_build_business_operations():
-        raise GatewayInputError(
-            f"{record.operation} uses its closed Core business continuation; "
-            "the retired typed Draft cannot continue"
-        )
-
-
 def preflight_typed_operation_input(
     args: argparse.Namespace,
     *,
@@ -6277,11 +6260,6 @@ def dispatch_media_build_business_read(
            if is_peak and result.get("error_code") == "RESULT_TOO_LARGE" else {}),
         "agent_result": None if incomplete_media_pool else normalized,
     }
-
-
-def gateway_history_resolver(store: TransactionStore, project_guard: Mapping[str, Any]):
-    from wwise_waapi.edit_history_business import owned_history_resolver
-    return owned_history_resolver(store, project_guard)
 
 
 def dispatch_business_core_plan(
@@ -9018,29 +8996,6 @@ def dispatch_voice_source_continuation(args, *, env, connection, detected_versio
     return payload
 
 
-def source_copy_save_choice(next_command, *, stage, state_dir):
-    """Disclose refusal without changing the normal policy-owned continuation."""
-    return {
-        'contract': 'waapi-skill.source-copy-save-choice/v1',
-        'stage': stage,
-        'selection_source': 'explicit_decline_otherwise_existing_policy',
-        'save_notice': 'Save persists all pending changes in the current project, including changes outside this copy.',
-        'evaluate_in_order': [
-            {'choice': 'decline_save', 'condition': 'user_explicitly_declines_save',
-                'command_pointer': '/continuation/next_command'},
-            {'choice': 'prepare_save', 'condition': 'otherwise_continue_under_existing_policy',
-                'command_pointer': '/next_command'},
-        ],
-        'first_true_choice_is_the_only_next_action': True,
-        'decline_outcome': {'executes_save': False, 'complete_copy_preservation': False,
-            'remaining_scope': 'ordinary_live_copy_observations',
-            'remaining_action': ('normal_copy_preview_and_authorization' if stage == 'baseline'
-                else 'finalize_existing_copy_without_complete_saved_proof')},
-        'next_command': gateway_copy.transaction_next_command('continue-source-copy-proof',
-            [*next_command['gateway_argv'], '--decline-save'], state_dir=state_dir),
-    }
-
-
 def dispatch_source_copy_proof(args, *, env, connection, detected_version, live_info, dispatcher, common):
     try:
         return _dispatch_source_copy_proof(args, env=env, connection=connection, detected_version=detected_version,
@@ -9188,23 +9143,6 @@ def _source_copy_child_payload(args, child, origin, *, state_dir, common, detect
             'current_backend_guards_apply': True, 'valid_only_before_save_attempt': True},
         'complete_copy_preservation': False, 'automatic_retry': False}
     return payload
-
-
-def source_copy_proof_context(*, configuration, project_guard, state_dir):
-    return {'project_guard': dict(project_guard), 'state_dir': Path(state_dir),
-        'binding': {'project_guard': dict(project_guard), 'connection_configuration': configuration}}
-
-
-def source_copy_preview_context(*, request, configuration, project_guard, state_dir, draft, request_digest):
-    from wwise_waapi.source_copy_proof import DECISION, ORIGIN
-
-    composition = (draft.composition or {}) if draft is not None else {}
-    origin = composition.get(ORIGIN)
-    if origin is None and not (request["operation"] == "object.copy"
-            and request["arguments"].get("verify_saved_source") is True):
-        return None
-    return {**source_copy_proof_context(configuration=configuration, project_guard=project_guard, state_dir=state_dir),
-        "save_origin": origin, "proof_decision": composition.get(DECISION), "request_digest": request_digest}
 
 
 def dispatch_operation_draft_check(
@@ -11317,392 +11255,6 @@ def dispatch_business_compound_undo_plan(
         }
     )
     return payload
-
-
-def _business_context_from_live(
-    *,
-    task_authority: str,
-    project: Mapping[str, Any],
-    detected_version: str,
-    live_info: Mapping[str, Any],
-) -> BusinessContext:
-    version = live_info.get("version")
-    display_name = version.get("displayName") if isinstance(version, Mapping) else None
-    if not isinstance(display_name, str) or not display_name:
-        raise GatewayResultShapeError(
-            "Live Wwise build identity is unavailable for business handle binding.",
-            details={"required_field": "version.displayName"},
-            error_code="INVALID_STATUS_RESULT",
-        )
-    return BusinessContext.create(
-        task_authority=task_authority,
-        project_id=str(project["id"]),
-        project_path=str(project["path"]),
-        wwise_version=detected_version,
-        wwise_build=display_name,
-    )
-
-
-def _business_context_without_project(
-    *,
-    task_authority: str,
-    detected_version: str,
-    live_info: Mapping[str, Any],
-) -> BusinessContext:
-    """Bind a project-transition-only declaration while no project is open.
-
-    The host/UI project adapters do not expose object or field handles. Their
-    immutable transaction Preview captures the real ``state=none`` project
-    guard later, so this private sentinel cannot stand in for live project
-    identity in a mutation or verifier.
-    """
-
-    version = live_info.get("version")
-    display_name = version.get("displayName") if isinstance(version, Mapping) else None
-    if not isinstance(display_name, str) or not display_name:
-        raise GatewayResultShapeError(
-            "Live Wwise build identity is unavailable for business handle binding.",
-            details={"required_field": "version.displayName"},
-            error_code="INVALID_STATUS_RESULT",
-        )
-    return BusinessContext.create(
-        task_authority=task_authority,
-        project_id="waapi-skill:no-current-project",
-        project_path="waapi-skill:no-current-project",
-        wwise_version=detected_version,
-        wwise_build=display_name,
-    )
-
-
-def _runtime_transport_context_from_live(
-    *,
-    endpoint: Mapping[str, Any],
-    project: Mapping[str, Any],
-    detected_version: str,
-    live_info: Mapping[str, Any],
-) -> RuntimeTransportContext:
-    version = live_info.get("version")
-    display_name = version.get("displayName") if isinstance(version, Mapping) else None
-    endpoint_url = endpoint.get("url")
-    if not isinstance(endpoint_url, str) or not endpoint_url:
-        host = endpoint.get("host")
-        port = endpoint.get("port")
-        if not isinstance(host, str) or isinstance(port, bool) or not isinstance(port, int):
-            raise GatewayResultShapeError(
-                "Live endpoint identity is unavailable for transport handle binding.",
-                details={"required_fields": ["endpoint.url", "endpoint.host", "endpoint.port"],
-                    "binding": "runtime_transport_context"},
-                error_code="INVALID_STATUS_RESULT",
-            )
-        endpoint_url = f"ws://{host}:{port}/waapi"
-    if not isinstance(display_name, str) or not display_name:
-        raise GatewayResultShapeError(
-            "Live Wwise build identity is unavailable for transport handle binding.",
-            details={"required_field": "version.displayName", "binding": "runtime_transport_context"},
-            error_code="INVALID_STATUS_RESULT",
-        )
-    return RuntimeTransportContext(
-        endpoint_url=endpoint_url,
-        project_id=str(project["id"]),
-        project_path=str(project["path"]),
-        wwise_version=detected_version,
-        wwise_build=display_name,
-    )
-
-
-def _runtime_game_object_context_from_live(
-    *,
-    endpoint: Mapping[str, Any],
-    project: Mapping[str, Any],
-    detected_version: str,
-    live_info: Mapping[str, Any],
-) -> RuntimeGameObjectContext:
-    transport_context = _runtime_transport_context_from_live(
-        endpoint=endpoint,
-        project=project,
-        detected_version=detected_version,
-        live_info=live_info,
-    )
-    return RuntimeGameObjectContext(
-        endpoint_url=transport_context.endpoint_url,
-        project_id=transport_context.project_id,
-        project_path=transport_context.project_path,
-        wwise_version=transport_context.wwise_version,
-        wwise_build=transport_context.wwise_build,
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _BusinessObjectSelector:
-    request: Mapping[str, Any]
-    kind: str
-    expected_id: str | None = None
-    expected_path: str | None = None
-    expected_type: str | None = None
-    expected_name: str | None = None
-    expected_class_id: int | None = None
-
-
-def _business_object_selector_from_namespace(
-    args: argparse.Namespace,
-) -> _BusinessObjectSelector:
-    if getattr(args, "created_result_handle", None) is not None and args.verified_created_from is None:
-        raise GatewayInputError("A created result handle requires its exact --verified-created-from transaction")
-    parent_supplied = (
-        args.parent_id is not None or args.parent_path_segment is not None
-    )
-    if (
-        args.direct_child_type is None
-        and args.scoped_child_name is None
-        and parent_supplied
-    ):
-        raise GatewayInputError(
-            "Business object parent selectors require --direct-child-type or "
-            "--scoped-child-name."
-        )
-    if args.scoped_child_name is not None:
-        if args.parent_path_segment is None or args.parent_id is not None:
-            raise GatewayInputError(
-                "Business scoped-child binding requires one complete parent path."
-            )
-        complete_path = _business_object_path_from_segments(
-            [*args.parent_path_segment, args.scoped_child_name]
-        )
-        return _BusinessObjectSelector(
-            request={"from": {"path": [complete_path]}},
-            kind="scoped-child",
-            expected_path=complete_path,
-            expected_name=args.scoped_child_name,
-        )
-    if args.verified_created_from is not None:
-        return _BusinessObjectSelector(request={}, kind="verified-created-root")
-    if args.object_id is not None:
-        if not _canonical_guid(args.object_id):
-            raise GatewayInputError(
-                "Business object --object-id must be one canonical Wwise GUID."
-            )
-        return _BusinessObjectSelector(
-            request={"from": {"id": [args.object_id]}},
-            kind="id",
-            expected_id=args.object_id,
-        )
-    if args.object_path_segment is not None:
-        raw_identity = {
-            "kind": "path",
-            "value": _business_object_path_from_segments(
-                args.object_path_segment
-            ),
-        }
-    elif args.exact_type_name is not None:
-        raw_identity = {
-            "kind": "exact-type-name",
-            "type": args.exact_type_name[0],
-            "name": args.exact_type_name[1],
-        }
-    elif args.event_action_of_path_segment is not None:
-        raw_identity = {
-            "kind": "direct-child",
-            "type": "Action",
-            "parent": {
-                "kind": "path",
-                "value": _business_object_path_from_segments(
-                    args.event_action_of_path_segment
-                ),
-            },
-        }
-    elif args.direct_child_type is not None:
-        if args.parent_id is not None:
-            if not _canonical_guid(args.parent_id):
-                raise GatewayInputError(
-                    "Business direct-child --parent-id must be one canonical Wwise GUID."
-                )
-            parent = {"kind": "id", "value": args.parent_id}
-        elif args.parent_path_segment is not None:
-            parent = {
-                "kind": "path",
-                "value": _business_object_path_from_segments(
-                    args.parent_path_segment
-                ),
-            }
-        else:
-            raise GatewayInputError(
-                "Business direct-child binding requires one parent id or path."
-            )
-        raw_identity = {
-            "kind": "direct-child",
-            "type": args.direct_child_type,
-            "parent": parent,
-        }
-    else:  # pragma: no cover - argparse requires exactly one selector
-        raise GatewayInputError(
-            "Business object binding requires an exact GUID, literal path "
-            "segments, typed name, or direct-child type plus parent"
-        )
-    try:
-        identity = normalize_object_identity(
-            raw_identity,
-            path="draft-bind-object.selector",
-        )
-    except ObjectOperationContractError as exc:
-        raise GatewayInputError(str(exc)) from exc
-    if identity.kind == "path":
-        assert identity.value is not None
-        request: Mapping[str, Any] = {"from": {"path": [identity.value]}}
-    elif identity.kind == "direct-child":
-        assert identity.type is not None and identity.parent is not None
-        parent_literal = identity.parent.value
-        assert isinstance(parent_literal, (str, int)) and not isinstance(
-            parent_literal, bool
-        )
-        try:
-            request = {
-                "waql": (
-                    f"from object {quote_waql_literal(str(parent_literal))} "
-                    "select children where type = "
-                    f"{quote_waql_literal(identity.type)} take 2"
-                )
-            }
-        except ValueError as exc:
-            raise GatewayInputError(
-                "Business direct-child selector contains an unsupported literal."
-            ) from exc
-    else:
-        assert identity.type is not None and identity.name is not None
-        request = {
-            "waql": (
-                f"from type {identity.type} where name = "
-                f"{quote_waql_literal(identity.name)} take 2"
-            )
-        }
-    return _BusinessObjectSelector(
-        request=request,
-        kind=identity.kind,
-        expected_path=(
-            str(identity.value) if identity.kind == "path" else None
-        ),
-        expected_type=identity.type,
-        expected_name=identity.name,
-    )
-
-
-def preflight_business_object_binding_input(args: argparse.Namespace) -> None:
-    """Materialize one closed identity before opening a live client."""
-
-    args._business_object_selector = (  # noqa: SLF001 - argparse namespace cache
-        _business_object_selector_from_namespace(args)
-    )
-
-
-@dataclass(frozen=True, slots=True)
-class _BusinessBinding:
-    state_dir: Path
-    store: OperationDraftStore
-    record: OperationDraftRecord
-    project: Mapping[str, Any]
-    project_call: Any
-    context: BusinessContext
-    read_call: Callable[[str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
-
-
-def _open_business_binding(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-    connection: GatewayConnection,
-    detected_version: str,
-    live_info: Mapping[str, Any],
-    dispatcher: WwiseDispatcher,
-    allow_no_project: bool = False,
-) -> _BusinessBinding:
-    state_dir = resolve_transaction_state_directory(args, env=env)
-    store = OperationDraftStore(state_dir)
-    record = store.inspect(args.draft_id, task_authority=args.task_authority)
-    if not operation_uses_business_declaration(
-        record.operation,
-        record.version,
-    ):
-        raise GatewayInputError("This Draft has no Business Declaration Adapter")
-    if record.version != detected_version:
-        raise OperationDraftBindingDrift(
-            "Operation Draft version does not match the connected Wwise version."
-        )
-    project, project_call = current_project(
-        dispatcher,
-        connection=connection,
-        version=detected_version,
-        allow_none=allow_no_project,
-        no_project_operation=record.operation,
-        live_info=live_info,
-    )
-    record = attest_draft_live_connection(
-        args, env=env, live_info=live_info, project=project,
-    )
-    if project is None:
-        if not allow_no_project:  # pragma: no cover - current_project is strict above
-            raise GatewayInputError("A live Wwise project is required")
-        context = _business_context_without_project(
-            task_authority=args.task_authority,
-            detected_version=detected_version,
-            live_info=live_info,
-        )
-        # Only project transition business adapters can reach this sentinel,
-        # and none consumes ``binding.project``. Keeping the dataclass shape
-        # closed avoids making project identity optional for every other adapter.
-        bound_project: Mapping[str, Any] = {
-            "id": context.project_id,
-            "path": context.project_path,
-        }
-    else:
-        context = _business_context_from_live(
-            task_authority=args.task_authority,
-            project=project,
-            detected_version=detected_version,
-            live_info=live_info,
-        )
-        bound_project = project
-    return _BusinessBinding(
-        state_dir=state_dir,
-        store=store,
-        record=record,
-        project=bound_project,
-        project_call=project_call,
-        context=context,
-        read_call=transaction_read_call(
-            dispatcher,
-            connection=connection,
-            version=detected_version,
-        ),
-    )
-
-
-def _verified_created_root_identity(verification: Mapping[str, Any]) -> dict[str, str] | None:
-    from wwise_waapi.creation_observations import verified_created_root_identity
-    return verified_created_root_identity(verification)
-
-
-def _created_root_business_result(verification: Mapping[str, Any], transaction_id: str) -> dict[str, Any]:
-    identity = _verified_created_root_identity(verification)
-    from wwise_waapi.creation_observations import verified_created_objects
-    owned_roots = [row for row in verified_created_objects(verification)
-        if row.get("request_path") == "$" and row.get("list_name") == "Playlist"
-        and row.get("class_id") == 5636096 and row.get("name_role") == "declaration_label" and "owner_id" in row]
-    if identity is None and len(owned_roots) == 1:
-        return {"contract": "waapi-skill.verified-created-owned-list/v1", "identity_status": "verified_owned_list_member",
-            "verified_root": None, "verified_member": owned_roots[0]["object"], "configuration_complete": True,
-            "configuration_operations": ["object.setReference", "object.setNotes"],
-            "configuration_binding": {"append": ["--object-id", owned_roots[0]["object"]["id"]],
-                "requires_separate_Draft_and_Preview": True}, "repeat_creation": False}
-    return {
-        "contract": "waapi-skill.verified-created-root/v1",
-        "identity_status": "verified" if identity is not None else "unavailable",
-        "verified_root": identity,
-        "configuration_complete": verification.get("business_state_verified") is True,
-        "configuration_complete_scope": "this_creation_declaration_only_followup_fields_require_separate_verification",
-        "next_change": "bind_the_verified_creation_transaction_and_revalidate_live_name_type_path",
-        "configuration_binding": {"selector": "--verified-created-from", "transaction_id": transaction_id,
-                                  "scope": "created_root_only", "requires_separate_Draft_and_Preview": True},
-        "repeat_creation": False,
-    }
 
 
 def dispatch_switch_child_context_binding(args, *, env, connection, detected_version, live_info, dispatcher, common):
@@ -23082,39 +22634,6 @@ def execution_success_persistence_failure_payload(
     return payload
 
 
-def transaction_project_guard_spec(
-    request: Mapping[str, Any],
-    *,
-    version: str,
-) -> tuple[str, str | None]:
-    """Resolve the immutable project guard mode from the public API contract."""
-
-    if request.get("operation") != "waapi.call":
-        return PROJECT_GUARD_INVARIANT, None
-    arguments = request.get("arguments")
-    if not isinstance(arguments, Mapping):
-        return PROJECT_GUARD_INVARIANT, None
-    api = arguments.get("api")
-    if not isinstance(api, str):
-        return PROJECT_GUARD_INVARIANT, None
-    capability = transaction_capability(version, api)
-    mode = capability.execution_contract.get("project_guard_mode", PROJECT_GUARD_INVARIANT)
-    if not isinstance(mode, str) or mode not in PROJECT_GUARD_MODES:
-        raise GatewayInputError(
-            f"Execution contract for {api!r} has unsupported project_guard_mode {mode!r}"
-        )
-    target_project_path: str | None = None
-    if mode == PROJECT_GUARD_TRANSITION_TO_PATH:
-        call_args = arguments.get("args")
-        target_value = call_args.get("path") if isinstance(call_args, Mapping) else None
-        if not isinstance(target_value, str) or not target_value.strip():
-            raise GatewayInputError(
-                f"Project transition {api!r} requires an explicit target WPROJ path"
-            )
-        target_project_path = target_value
-    return mode, target_project_path
-
-
 def transaction_post_execution_project_guard_policy(
     request: Mapping[str, Any],
     prepared: Mapping[str, Any],
@@ -23271,24 +22790,6 @@ def strengthen_project_transition_verification(
     )
 
 
-def parse_json_object(
-    text: str,
-    option_name: str,
-    *,
-    max_document_bytes: int = MAX_GATEWAY_JSON_INPUT_BYTES,
-    max_string_bytes: int = MAX_GATEWAY_JSON_STRING_BYTES,
-) -> dict[str, Any]:
-    payload = parse_strict_json(
-        text,
-        option_name,
-        max_document_bytes=max_document_bytes,
-        max_string_bytes=max_string_bytes,
-    )
-    if not isinstance(payload, dict):
-        raise GatewayInputError(f"{option_name} must decode to a JSON object")
-    return payload
-
-
 def parse_operation_draft_cli_actions(
     args: argparse.Namespace,
 ) -> tuple[dict[str, Any], ...]:
@@ -23300,75 +22801,6 @@ def parse_operation_draft_cli_actions(
         return parse_typed_action_cli_argument_sequence(args.facts)
     except OperationComposerError as exc:
         raise GatewayInputError(str(exc)) from exc
-
-
-def parse_optional_json(text: str | None, option_name: str) -> Any:
-    if text is None:
-        return None
-    return parse_strict_json(text, option_name)
-
-
-def parse_strict_json(
-    text: str,
-    option_name: str,
-    *,
-    max_document_bytes: int = MAX_GATEWAY_JSON_INPUT_BYTES,
-    max_string_bytes: int = MAX_GATEWAY_JSON_STRING_BYTES,
-) -> Any:
-    """Parse one bounded strict JSON document and validate its value graph."""
-
-    if not isinstance(text, str):
-        raise GatewayInputError(f"{option_name} must be a JSON string")
-    try:
-        encoded_size = len(text.encode("utf-8"))
-    except UnicodeEncodeError as exc:
-        raise GatewayInputError(f"{option_name} must contain valid Unicode") from exc
-    if encoded_size > max_document_bytes:
-        raise GatewayInputError(
-            f"{option_name} exceeds the {max_document_bytes}-byte JSON input limit"
-        )
-    try:
-        payload = json.loads(
-            text,
-            parse_constant=_reject_non_json_constant,
-            parse_float=_parse_strict_json_float,
-            object_pairs_hook=_reject_duplicate_gateway_json_keys,
-        )
-    except json.JSONDecodeError as exc:
-        raise GatewayInputError(f"{option_name} must be valid JSON: {exc.msg}") from exc
-    except RecursionError as exc:
-        raise GatewayInputError(
-            f"{option_name} exceeds the {MAX_GATEWAY_JSON_DEPTH}-level JSON depth limit"
-        ) from exc
-    except ValueError as exc:
-        raise GatewayInputError(f"{option_name} must be strict JSON: {exc}") from exc
-    _validate_gateway_json_graph(
-        payload,
-        option_name=option_name,
-        max_string_bytes=max_string_bytes,
-    )
-    return payload
-
-
-def _reject_non_json_constant(token: str) -> Any:
-    raise ValueError(f"non-finite number {token!r} is not JSON")
-
-
-def _parse_strict_json_float(token: str) -> float:
-    value = float(token)
-    if not math.isfinite(value):
-        raise ValueError(f"non-finite number {token!r} is not JSON")
-    return value
-
-
-
-
-
-
-
-
-
-
 
 
 def canonicalize_bounded_direct_call_request(
@@ -23589,77 +23021,6 @@ def _is_finite_waapi_number(value: Any) -> bool:
     except (OverflowError, ValueError):
         return False
     return math.isfinite(converted)
-
-
-def _reject_duplicate_gateway_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
-    payload: dict[str, Any] = {}
-    for key, value in pairs:
-        if key in payload:
-            raise ValueError(f"duplicate JSON key {key!r}")
-        payload[key] = value
-    return payload
-
-
-def _validate_gateway_json_graph(
-    value: Any,
-    *,
-    option_name: str,
-    max_string_bytes: int = MAX_GATEWAY_JSON_STRING_BYTES,
-) -> None:
-    stack: list[tuple[Any, int]] = [(value, 1)]
-    nodes = 0
-    while stack:
-        current, depth = stack.pop()
-        if depth > MAX_GATEWAY_JSON_DEPTH:
-            raise GatewayInputError(
-                f"{option_name} exceeds the {MAX_GATEWAY_JSON_DEPTH}-level JSON depth limit"
-            )
-        nodes += 1
-        if nodes > MAX_GATEWAY_JSON_NODES:
-            raise GatewayInputError(
-                f"{option_name} exceeds the {MAX_GATEWAY_JSON_NODES}-node JSON input limit"
-            )
-        if isinstance(current, str):
-            _validate_gateway_json_string(
-                current,
-                option_name=option_name,
-                max_string_bytes=max_string_bytes,
-            )
-            continue
-        if isinstance(current, float) and not math.isfinite(current):
-            raise GatewayInputError(f"{option_name} must not contain non-finite numbers")
-        if isinstance(current, dict):
-            nodes += len(current)
-            if nodes > MAX_GATEWAY_JSON_NODES:
-                raise GatewayInputError(
-                    f"{option_name} exceeds the {MAX_GATEWAY_JSON_NODES}-node JSON input limit"
-                )
-            for key, item in current.items():
-                _validate_gateway_json_string(
-                    key,
-                    option_name=option_name,
-                    max_string_bytes=max_string_bytes,
-                )
-                stack.append((item, depth + 1))
-        elif isinstance(current, list):
-            stack.extend((item, depth + 1) for item in current)
-
-
-def _validate_gateway_json_string(
-    value: str,
-    *,
-    option_name: str,
-    max_string_bytes: int = MAX_GATEWAY_JSON_STRING_BYTES,
-) -> None:
-    try:
-        size = len(value.encode("utf-8"))
-    except UnicodeEncodeError as exc:
-        raise GatewayInputError(f"{option_name} must contain valid Unicode") from exc
-    if size > max_string_bytes:
-        raise GatewayInputError(
-            f"{option_name} contains a string longer than the "
-            f"{max_string_bytes}-byte string limit"
-        )
 
 
 def normalize_reflection_inventory_result(
