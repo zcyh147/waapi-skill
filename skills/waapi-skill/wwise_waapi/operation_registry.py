@@ -9,7 +9,6 @@ built, and every implemented operation has an operation-specific verifier.
 
 from __future__ import annotations
 
-import time
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -18,25 +17,22 @@ from .authoring_model_business import MODEL_OPERATIONS, MODEL_READ_URI, validate
 from .authoring_layout import LAYOUT_READ_URIS
 from .authoring_layout_business import LAYOUT_MUTATION_URIS, validate_layout_call
 
-from .console_project_operations import CLI_PROJECT_FILE_URIS, PROJECT_FILE_URIS
+from .console_project_operations import PROJECT_FILE_URIS
 from .canonical import canonical_json_bytes, canonical_sha256
 from .runtime_inspection_business_contracts import (
-    LOG_ADD_ITEM_URI, LOG_CLEAR_URI, LOG_GET_URI, runtime_log_observation_support,
+    LOG_GET_URI,
     PROFILER_ENABLE_DATA_URI,
-    PROFILER_CAPTURE_DATA_VERIFICATION,
     PROFILER_GET_CURSOR_TIME_URI,
-    PROFILER_MOVE_CURSOR_URI,
-    PROFILER_SET_CURSOR_TIME_URI,
+    TRANSPORT_DESTROY_URI,
+    TRANSPORT_GET_STATE_URI,
 )
 from .object_inline_curve import observe_inline_curve_proof
-from .object_lifecycle_graph import lifecycle_snapshot_equal
 from .business_adapters import business_adapter
 from .builders.identity import OBJECT_GET_URI, ResolvedObject
 from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
 )
-from .builders.common import SemanticEnvelope, SemanticPreview, SemanticValidationError
 from .builders.debug_lua import (
     CLI_LUA_RESERVED_FIELDS,
     CORE_LUA_RESERVED_FIELDS,
@@ -45,41 +41,58 @@ from .builders.debug_lua import (
     seal_inline_lua_source,
     seal_isolated_lua_file,
 )
-from .builders.schema import validate_semantic_payload, validate_semantic_result, validate_resolved_semantic_payload
+from .builders.schema import validate_semantic_payload, validate_resolved_semantic_payload
 from .builders.switchcontainer import GET_ASSIGNMENTS_URI as SWITCHCONTAINER_GET_ASSIGNMENTS_URI
 from . import (
-    operation_delete,
     operation_authoring_layout,
     operation_authoring_model,
+    operation_blend_assignment,
     operation_debug,
-    operation_lua,
-    operation_project_files,
-    operation_project_setting,
-    operation_replay_guard,
-    operation_source_control,
-    operation_tone,
-    operation_ui_capture,
-    operation_ui_command_workflow,
+    operation_delete,
     operation_graph_guard,
     operation_graph_verification,
+    operation_history,
     operation_import_contracts,
     operation_import_guard,
     operation_import_preview,
     operation_import_verification,
+    operation_log,
+    operation_lua,
+    operation_manifest_call,
     operation_object_create,
     operation_object_fields,
     operation_object_set,
     operation_object_text,
     operation_platform_link,
     operation_plugin_creation,
+    operation_profiler,
+    operation_project_files,
+    operation_project_setting,
+    operation_remote,
+    operation_replay_guard,
+    operation_result_schema,
     operation_rtpc,
     operation_soundbank_definition,
     operation_soundbank_external,
     operation_soundbank_generation,
     operation_soundbank_inclusions,
     operation_soundbank_workflow,
+    operation_soundengine,
+    operation_source_control,
+    operation_tone,
     operation_transfer,
+    operation_transport,
+    operation_ui_capture,
+    operation_ui_command_workflow,
+    operation_undo_group,
 )
+from .operation_preview import PREPARED_OPERATION_CONTRACT, PreparedOperation
+from .operation_transport import _valid_transport_id
+from .remote_transition import (
+    DISCOVERY_URI as REMOTE_GET_AVAILABLE_CONSOLES_URI,
+    STATUS_URI as REMOTE_GET_CONNECTION_STATUS_URI,
+)
+from .transport_action import LIST as TRANSPORT_GET_LIST_URI
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
@@ -90,8 +103,6 @@ from .operation_effect_placement import (
     _effect_shareset_placement_assertions,
 )
 from .operation_field_metadata import (
-    _compound_platform_guid,
-    _compound_project_platform,
     _non_empty_string,
     OBJECT_IS_PROPERTY_ENABLED_URI,
 )
@@ -114,15 +125,16 @@ from .operation_languages import (
 from .operation_object_reads import (
     _bounded_multi_identity_read,
     _import_object_get_options,
-    _PLUGIN_GUID,
-    _valid_object_id,
     OBJECT_GET_TYPES_URI,
 )
 from .operation_platform_link import OBJECT_IS_LINKED_URI
 from .operation_plugin_creation import _raise_plugin_operation_error
+from .operation_undo_group import (
+    UNDO_GROUP_INNER_URIS_BY_VERSION as UNDO_GROUP_INNER_URIS_BY_VERSION,
+    UNDO_GROUP_MAX_CALLS as UNDO_GROUP_MAX_CALLS,
+    UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH as UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH,
+)
 from .operation_verification import (
-    _execution_payload,
-    _execution_result_id,
     _verification,
     VERIFICATION_RESULT_CONTRACT,
     VerificationResult,
@@ -131,13 +143,12 @@ from . import operation_switch_assignment as switch_assignment
 from .switch_assignment_business_contracts import SWITCH_ASSIGNMENT_BUSINESS_OPERATIONS
 from .operation_contracts import (
     GET_INFO_URI,
+    ROLE_VALIDATION_CONTRACT,
     OperationContractError,
     OperationRequest,
     ReadCall,
     _mapping_sequence,
     json_mapping as _json_mapping,
-    object_contract as _object_contract,
-    selection_guidance as _selection_guidance,
 )
 from .operation_readbacks import (
     identity_key as _identity_key,
@@ -147,7 +158,6 @@ from .operation_readbacks import (
 )
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
 from .io_policy import IOPolicyError, validate_isolated_io
-from .profiler_capture_artifact import SAVE_CAPTURE_URI, prepare_capture_artifact, validate_capture_artifact, verify_capture_artifact
 from .media_build_business_contracts import SOUNDBANK_GET_INCLUSIONS_URI
 from .operation_import import (
     ImportContractError,
@@ -177,17 +187,12 @@ from .operation_ui_commands import (
     MAX_COMMANDS_PER_PLAN as UI_COMMAND_MAX_COMMANDS,
     USER_SUPPLIED_SOURCE_AUTHORITY as UI_COMMAND_SOURCE_AUTHORITY,
 )
-from .operation_soundbank import (
-    SoundBankContractError,
-)
-from .transaction_cleanup import build_transaction_cleanup_spec, persistent_project_cleanup
+from .transaction_cleanup import persistent_project_cleanup
 from .versions import SUPPORTED_WWISE_VERSION_KEYS
 from .owned_control_inputs import OwnedControlInputDescriptor
 
 
 OPERATION_REQUEST_CONTRACT = "waapi-skill.operation-request/v1"
-PREPARED_OPERATION_CONTRACT = "waapi-skill.prepared-operation/v1"
-ROLE_VALIDATION_CONTRACT = "waapi-skill.role-validation/v1"
 INTERNAL_CANONICAL_INPUT_MODE = "internal_canonical"
 COMPOSER_INPUT_MODE = "composer"
 BUSINESS_DECLARATION_INPUT_MODE = "business_declaration"
@@ -200,15 +205,6 @@ SUPPORTED_OPERATION_INPUT_MODES = frozenset(
         INLINE_TYPED_INPUT_MODE,
     }
 )
-REMOTE_GET_CONNECTION_STATUS_URI = "ak.wwise.core.remote.getConnectionStatus"
-REMOTE_GET_AVAILABLE_CONSOLES_URI = "ak.wwise.core.remote.getAvailableConsoles"
-REMOTE_CONNECT_URI = "ak.wwise.core.remote.connect"
-REMOTE_DISCONNECT_URI = "ak.wwise.core.remote.disconnect"
-TRANSPORT_CREATE_URI = "ak.wwise.core.transport.create"
-TRANSPORT_DESTROY_URI = "ak.wwise.core.transport.destroy"
-TRANSPORT_GET_LIST_URI = "ak.wwise.core.transport.getList"
-TRANSPORT_GET_STATE_URI = "ak.wwise.core.transport.getState"
-TRANSPORT_EXECUTE_ACTION_URI = "ak.wwise.core.transport.executeAction"
 CLI_CONVERT_EXTERNAL_SOURCE_URI = "ak.wwise.cli.convertExternalSource"
 AUTHORING_AUDIO_CONVERT_URI = "ak.wwise.core.audio.convert"
 UI_COMMAND_OPERATIONS = frozenset(
@@ -255,52 +251,6 @@ PACKAGED_TRANSACTION_READBACK_URIS = frozenset({MODEL_READ_URI}) | (LAYOUT_READ_
         UI_COMMAND_GET_COMMANDS_URI,
     }
 )
-TRANSPORT_STATES = frozenset({"playing", "stopped", "paused"})
-UNDO_BEGIN_GROUP_URI = "ak.wwise.core.undo.beginGroup"
-UNDO_END_GROUP_URI = "ak.wwise.core.undo.endGroup"
-UNDO_CANCEL_GROUP_URI = "ak.wwise.core.undo.cancelGroup"
-UNDO_GROUP_MAX_CALLS = 32
-UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH = 256
-UNDO_GROUP_MAX_REQUEST_BYTES = 128 * 1024
-UNDO_GROUP_MAX_PLAN_BYTES = 256 * 1024
-_UNDO_GROUP_2021_INNER_URIS = frozenset(
-    {
-        "ak.wwise.core.object.create",
-        "ak.wwise.core.object.setAttenuationCurve",
-        "ak.wwise.core.object.setName",
-        "ak.wwise.core.object.setNotes",
-        "ak.wwise.core.object.setProperty",
-        "ak.wwise.core.object.setRandomizer",
-        "ak.wwise.core.object.setReference",
-        "ak.wwise.core.soundbank.setInclusions",
-        "ak.wwise.core.switchContainer.addAssignment",
-        "ak.wwise.core.switchContainer.removeAssignment",
-    }
-)
-_UNDO_GROUP_2022_INNER_URIS = _UNDO_GROUP_2021_INNER_URIS | {
-    "ak.wwise.core.object.set",
-    "ak.wwise.core.object.pasteProperties",
-    "ak.wwise.core.sound.setActiveSource",
-}
-_UNDO_GROUP_2023_INNER_URIS = _UNDO_GROUP_2022_INNER_URIS | {
-    "ak.wwise.core.object.setLinked",
-    "ak.wwise.core.object.setStateGroups",
-    "ak.wwise.core.object.setStateProperties",
-}
-_UNDO_GROUP_2024_INNER_URIS = _UNDO_GROUP_2023_INNER_URIS | {
-    "ak.wwise.core.audio.setConversionPlugin",
-    "ak.wwise.core.blendContainer.addAssignment",
-    "ak.wwise.core.blendContainer.addTrack",
-    "ak.wwise.core.blendContainer.removeAssignment",
-    "ak.wwise.core.gameParameter.setRange",
-}
-UNDO_GROUP_INNER_URIS_BY_VERSION: Mapping[str, frozenset[str]] = {
-    "2021.1": _UNDO_GROUP_2021_INNER_URIS,
-    "2022.1": frozenset(_UNDO_GROUP_2022_INNER_URIS),
-    "2023.1": frozenset(_UNDO_GROUP_2023_INNER_URIS),
-    "2024.1": frozenset(_UNDO_GROUP_2024_INNER_URIS),
-    "2025.1": frozenset(_UNDO_GROUP_2024_INNER_URIS),
-}
 OBJECT_DEDICATED_LIST_NAMES = frozenset({"effects", "rtpc"})
 
 FORBIDDEN_MODEL_AUTHORED_COMMAND_FIELDS: Mapping[str, frozenset[str]] = {
@@ -439,35 +389,6 @@ class OperationSpec:
         return result
 
 
-@dataclass(frozen=True, slots=True)
-class PreparedOperation:
-    request: OperationRequest
-    semantic_preview: SemanticPreview
-    resolved_roles: Mapping[str, Any]
-    preflight_reads: tuple[Mapping[str, Any], ...]
-    pre_state: Mapping[str, Any]
-    verification_plan: Mapping[str, Any]
-    cleanup: Mapping[str, Any]
-    warnings: tuple[str, ...] = ()
-
-    def as_dict(self) -> dict[str, Any]:
-        return {
-            "contract": PREPARED_OPERATION_CONTRACT,
-            "request": self.request.as_dict(),
-            "operation": self.request.operation,
-            "version": self.request.version,
-            "dispatch": self.semantic_preview.dispatch_payload(),
-            "semantic_preview": self.semantic_preview.as_dict(),
-            "resolved_roles": {key: _json_mapping(value) for key, value in self.resolved_roles.items()},
-            "preflight_reads": [_json_mapping(item) for item in self.preflight_reads],
-            "pre_state": _json_mapping(self.pre_state),
-            "verification_plan": _json_mapping(self.verification_plan),
-            "cleanup": _json_mapping(self.cleanup),
-            "warnings": list(self.warnings),
-            "raw_dispatch_allowed": False,
-        }
-
-
 # Positive contract for dedicated operations whose adapters bind paths on the
 # gateway machine. Generic ``waapi.call`` locality is derived separately from
 # its versioned ``isolated_transaction`` execution route. Conditional UI
@@ -545,127 +466,8 @@ NO_LOCAL_FILESYSTEM_OPERATIONS = frozenset(
 
 
 OPERATION_SPECS: Mapping[str, OperationSpec] = {
-    "waapi.undoGroup": OperationSpec(
-        "waapi.undoGroup",
-        UNDO_BEGIN_GROUP_URI,
-        "same-connection-compound",
-        "Execute 1-32 reviewed project mutations inside one same-session Wwise Undo Group.",
-        ("display_name", "calls"),
-        ("failure_cancellation",),
-        argument_contract=_object_contract(
-            ("display_name", "calls"),
-            {
-                "display_name": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH,
-                },
-                "failure_cancellation": {"type": "string", "enum": ["undo-changes", "preserve-changes", "native-default"]},
-                "calls": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": UNDO_GROUP_MAX_CALLS,
-                    "items": _object_contract(
-                        ("schema_digest", "request"),
-                        {
-                            "schema_digest": {"type": "string", "pattern": r"^[0-9a-f]{64}$"},
-                            "request": {"type": "object"},
-                        },
-                    ),
-                },
-            },
-            optional=("failure_cancellation",),
-        ),
-        constraints=(
-            "beginGroup, every inner mutation, and endGroup execute on one existing WAAPI client",
-            "inner calls are selected from an immutable version-specific project-mutation allowlist",
-            "inner failure triggers same-connection cancelGroup; cancellation is not rollback verification",
-            "begin/end/cancel uncertainty is terminal and never retried automatically",
-        ),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "The user explicitly wants several heterogeneous allowlisted mutations to appear as one Wwise Undo step.",
-            ),
-            avoid_when=(
-                "One dedicated semantic operation already covers the complete batch and provides stronger operation-specific verification.",
-                "The Agent is grouping unrelated changes without an explicit one-Undo-step intent.",
-            ),
-            choose_instead=(
-                (
-                    "the matching dedicated batch operation",
-                    "one operation owns the complete requested outcome",
-                ),
-                (
-                    "separate ordered transactions",
-                    "the user requests several outcomes but not one Wwise Undo step",
-                ),
-            ),
-        ),
-    ),
-    "waapi.call": OperationSpec(
-        "waapi.call",
-        "manifest://waapi.call",
-        "public-execution-contract",
-        "Execute one manifest-registered guarded function without model-authored code.",
-        ("api",),
-        ("args", "options", "io_root", "result_projection", "layout_binding", "model_binding", "source_control_binding", "provider_profile_binding", "history_binding"),
-        argument_contract=_object_contract(
-            ("api",),
-            {
-                "api": {
-                    "type": "string",
-                    "pattern": r"^ak\.",
-                    "description": (
-                        "Reflected WAAPI URI at $.arguments.api; sibling of args, "
-                        "options, and io_root."
-                    ),
-                },
-                "args": {
-                    "type": "object",
-                    "description": (
-                        "Only the reflected API arguments at $.arguments.args; "
-                        "never place io_root or operation-envelope fields here."
-                    ),
-                },
-                "options": {
-                    "type": "object",
-                    "description": (
-                        "Reflected API options at $.arguments.options; use an empty "
-                        "object when the request needs no options."
-                    ),
-                },
-                "io_root": {
-                    "type": "string",
-                    "minLength": 1,
-                    "description": (
-                        "Absolute isolated I/O root at $.arguments.io_root; it is a "
-                        "sibling of api, args, and options and must never be nested "
-                        "inside args."
-                    ),
-                },
-                "source_control_binding": {"type": "object", "description": "Gateway-owned exact object-to-file scope proof; never forwarded."},
-                "history_binding": {"type": "object", "description": "Gateway-owned latest-history scoped expectation proof; never forwarded."},
-                "provider_profile_binding": {"type": "object", "description": "Gateway-owned protected provider profile recipe; native values resolve only during dispatch."},
-                "model_binding": {"type": "object", "description": "Gateway-owned Authoring resource and declaration proof."},
-                "layout_binding": {"type": "object", "description": "Gateway-owned scoped Authoring layout identity proof; never forwarded."},
-                "result_projection": {
-                    "type": "object",
-                    "description": (
-                        "Gateway-owned bounded result projection for the exact "
-                        "closed business route; never forwarded to WAAPI."
-                    ),
-                },
-            },
-            optional=("args", "options", "io_root", "result_projection", "layout_binding", "model_binding", "source_control_binding", "provider_profile_binding", "history_binding"),
-        ),
-        constraints=(
-            "api must be reflected by the requested Wwise version",
-            "api must resolve to transaction, managed_transaction, or isolated_transaction",
-            "args/options must pass the packaged reflected schema",
-            "isolated transactions audit absolute paths and confine explicit writes under io_root",
-            "execution is bound to immutable preview authorization",
-        ),
-    ),
+    **operation_undo_group.operation_specs(OperationSpec),
+    **operation_manifest_call.operation_specs(OperationSpec),
     **operation_import_contracts.operation_specs(OperationSpec),
     **operation_object_create.operation_specs(OperationSpec),
     **operation_delete.operation_specs(OperationSpec),
@@ -1090,188 +892,70 @@ def build_undo_group_execution_plan(
 ) -> dict[str, Any]:
     """Return the exact immutable same-connection Undo Group call plan."""
 
-    display_name = arguments.get("display_name")
-    try:
-        request_size = len(canonical_json_bytes(dict(arguments)))
-    except (TypeError, ValueError) as exc:
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            "waapi.undoGroup arguments must be a strict JSON document.",
-        ) from exc
-    if request_size > UNDO_GROUP_MAX_REQUEST_BYTES:
-        raise OperationContractError(
-            "UNDO_GROUP_REQUEST_TOO_LARGE",
-            "waapi.undoGroup arguments exceed the packaged compound-request byte limit.",
-            details={"size_bytes": request_size, "limit_bytes": UNDO_GROUP_MAX_REQUEST_BYTES},
-        )
-    if not isinstance(display_name, str) or not display_name.strip():
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            "waapi.undoGroup display_name must be a non-empty string.",
-        )
-    if len(display_name) > UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH:
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            f"waapi.undoGroup display_name must be at most {UNDO_GROUP_MAX_DISPLAY_NAME_LENGTH} characters.",
-            details={"length": len(display_name)},
-        )
-    raw_calls = arguments.get("calls")
-    if not isinstance(raw_calls, list) or not 1 <= len(raw_calls) <= UNDO_GROUP_MAX_CALLS:
-        raise OperationContractError(
-            "INVALID_ARGUMENT",
-            f"waapi.undoGroup calls must contain between 1 and {UNDO_GROUP_MAX_CALLS} items.",
-            details={"count": len(raw_calls) if isinstance(raw_calls, list) else None},
-        )
-    allowed = UNDO_GROUP_INNER_URIS_BY_VERSION.get(version)
-    if allowed is None:
-        raise OperationContractError(
-            "UNSUPPORTED_VERSION",
-            f"Unsupported Wwise version {version!r}.",
-        )
-    registry = ExecutionContractRegistry()
-    calls: list[dict[str, Any]] = []
-    for index, raw_child_binding in enumerate(raw_calls):
-        if not isinstance(raw_child_binding, Mapping):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                f"waapi.undoGroup calls[{index}] must be a JSON object.",
-            )
-        _require_exact_keys(
-            raw_child_binding,
-            required=("schema_digest", "request"),
-            context=f"waapi.undoGroup calls[{index}]",
-        )
-        child_payload = raw_child_binding.get("request")
-        if not isinstance(child_payload, Mapping):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                f"waapi.undoGroup calls[{index}].request must be an object.",
-            )
-        child = parse_operation_request(child_payload, expected_version=version)
-        if child.operation == "waapi.undoGroup":
-            raise OperationContractError(
-                "UNDO_GROUP_INNER_NOT_ALLOWED",
-                "Nested Undo Group child calls are not allowed.",
-                details={"index": index},
-            )
-        if child.operation == "waapi.call":
-            api_value = child.arguments.get("api")
-            if not isinstance(api_value, str):
-                raise OperationContractError(
-                    "INVALID_ARGUMENT", "Undo Group waapi.call child lacks its API."
-                )
-            from .typed_requests import request_contract
+    return operation_undo_group.execution_plan(version, arguments, parse_child=_parse_undo_child)
 
-            expected_child_schema_digest = request_contract(
-                version, api_value
-            ).schema_digest
-            api, args, options, _execution_contract = _public_call_arguments(
-                version, child.arguments
-            )
-            validation = validate_semantic_payload(
-                api, args, options, version=version
-            )
-        else:
-            child_spec = describe_operation(child.operation)
-            api = child_spec.uri
-            from .typed_operations import compound_child_request_contract
 
-            expected_child_schema_digest = compound_child_request_contract(
-                child.operation, version
-            ).schema_digest
-            # Dedicated children retain their closed semantic arguments here;
-            # live preparation below resolves them to the exact native call.
-            args = {}
-            options = {}
-        if raw_child_binding.get("schema_digest") != expected_child_schema_digest:
-            raise OperationContractError(
-                "UNDO_GROUP_CHILD_SCHEMA_MISMATCH",
-                "Undo Group child schema digest is stale or belongs to another contract.",
-                details={"index": index, "operation": child.operation},
-            )
-        if not isinstance(api, str) or api not in allowed:
-            raise OperationContractError(
-                "UNDO_GROUP_INNER_NOT_ALLOWED",
-                f"{api!r} is not an allowed waapi.undoGroup inner mutation for Wwise {version}.",
-                details={
-                    "index": index,
-                    "api": api,
-                    "version": version,
-                    "allowed": sorted(allowed),
-                },
-            )
-        contract = registry.describe(version, api)
-        if contract.route != "transaction" or contract.effect != "project_mutation":
-            raise OperationContractError(
-                "UNDO_GROUP_INNER_ROUTE_MISMATCH",
-                "Undo Group inner calls must remain ordinary packaged project-mutation transactions.",
-                details={
-                    "index": index,
-                    "api": api,
-                    "route": contract.route,
-                    "effect": contract.effect,
-                },
-            )
-        calls.append(
-            {
-                "child_operation": child.operation,
-                "child_request": child.as_dict(),
-                "child_schema_digest": expected_child_schema_digest,
-                "api": api,
-                "args": dict(args),
-                "options": dict(options),
-                "timeout_seconds": contract.timeout_seconds,
-                "result_limit_bytes": contract.result_limit_bytes,
-                **(
-                    {
-                        "request_validation": validation.as_dict(),
-                        "request_validation_strength": (
-                            "partial_reflected_schema"
-                            if validation.unresolved_refs
-                            else "complete_reflected_schema"
-                        ),
-                    }
-                    if child.operation == "waapi.call"
-                    else {"request_validation_strength": "dedicated_operation_preparation"}
-                ),
-            }
-        )
-    cancellation = arguments.get("failure_cancellation",
-                                 "native-default" if version in {"2021.1", "2022.1"} else "undo-changes")
-    if not isinstance(cancellation, str) or cancellation not in {"undo-changes", "preserve-changes", "native-default"}:
-        raise OperationContractError("INVALID_ARGUMENT", "Unknown failure_cancellation choice.")
-    if version in {"2021.1", "2022.1"} and cancellation != "native-default":
-        raise OperationContractError("UNSUPPORTED_CANCELLATION_OPTION",
-                                     "This pinned cancelGroup schema has no undo option; use native-default.")
-    cancel_args = {} if cancellation == "native-default" else {"undo": cancellation == "undo-changes"}
-    def phase(uri: str, args: Mapping[str, Any]) -> dict[str, Any]:
-        phase_contract = registry.describe(version, uri)
-        return {
-            "uri": uri,
-            "args": dict(args),
-            "options": {},
-            "timeout_seconds": phase_contract.timeout_seconds,
-            "result_limit_bytes": phase_contract.result_limit_bytes,
-        }
-
-    plan = {
-        "kind": "same_connection_undo_group",
-        "version": version,
-        "begin": phase(UNDO_BEGIN_GROUP_URI, {}),
-        "calls": calls,
-        "end": phase(UNDO_END_GROUP_URI, {"displayName": display_name}),
-        "cancel": phase(UNDO_CANCEL_GROUP_URI, cancel_args),
-        "same_connection_required": True,
-        "automatic_retry": False,
-    }
-    plan_size = len(canonical_json_bytes(plan))
-    if plan_size > UNDO_GROUP_MAX_PLAN_BYTES:
+def _parse_undo_child(raw_child_binding, *, version, index):
+    validation = None
+    if not isinstance(raw_child_binding, Mapping):
         raise OperationContractError(
-            "UNDO_GROUP_PLAN_TOO_LARGE",
-            "waapi.undoGroup immutable execution plan exceeds the packaged byte limit.",
-            details={"size_bytes": plan_size, "limit_bytes": UNDO_GROUP_MAX_PLAN_BYTES},
+            "INVALID_ARGUMENT",
+            f"waapi.undoGroup calls[{index}] must be a JSON object.",
         )
-    return plan
+    _require_exact_keys(
+        raw_child_binding,
+        required=("schema_digest", "request"),
+        context=f"waapi.undoGroup calls[{index}]",
+    )
+    child_payload = raw_child_binding.get("request")
+    if not isinstance(child_payload, Mapping):
+        raise OperationContractError(
+            "INVALID_ARGUMENT",
+            f"waapi.undoGroup calls[{index}].request must be an object.",
+        )
+    child = parse_operation_request(child_payload, expected_version=version)
+    if child.operation == "waapi.undoGroup":
+        raise OperationContractError(
+            "UNDO_GROUP_INNER_NOT_ALLOWED",
+            "Nested Undo Group child calls are not allowed.",
+            details={"index": index},
+        )
+    if child.operation == "waapi.call":
+        api_value = child.arguments.get("api")
+        if not isinstance(api_value, str):
+            raise OperationContractError(
+                "INVALID_ARGUMENT", "Undo Group waapi.call child lacks its API."
+            )
+        from .typed_requests import request_contract
+
+        expected_child_schema_digest = request_contract(
+            version, api_value
+        ).schema_digest
+        api, args, options, _execution_contract = _public_call_arguments(
+            version, child.arguments
+        )
+        validation = validate_semantic_payload(
+            api, args, options, version=version
+        )
+    else:
+        child_spec = describe_operation(child.operation)
+        api = child_spec.uri
+        from .typed_operations import compound_child_request_contract
+
+        expected_child_schema_digest = compound_child_request_contract(
+            child.operation, version
+        ).schema_digest
+        # Dedicated children retain their closed semantic arguments here;
+        # live preparation below resolves them to the exact native call.
+        args = {}
+        options = {}
+    if raw_child_binding.get("schema_digest") != expected_child_schema_digest:
+        raise OperationContractError(
+            "UNDO_GROUP_CHILD_SCHEMA_MISMATCH",
+            "Undo Group child schema digest is stale or belongs to another contract.",
+            details={"index": index, "operation": child.operation},
+        )
+    return child, expected_child_schema_digest, api, args, options, validation
 
 
 def _public_call_arguments(
@@ -1593,330 +1277,6 @@ def _enforce_versioned_public_call_boundaries(
         )
 
 
-def _public_call_verification_plan(
-    *,
-    api: str,
-    version: str,
-    args: Mapping[str, Any],
-    strategy: str,
-    result_projection: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    common = {"uri": api, "version": version}
-    if api in CLI_PROJECT_FILE_URIS:
-        return operation_project_files.process_plan(common, strategy)
-    if api == operation_project_setting.ACTIVE_SOURCE_URI:
-        return operation_project_setting.active_source_plan(common, args, strategy)
-    if api == operation_project_setting.RANGE_URI:
-        return operation_project_setting.range_plan(common, args, strategy)
-    if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
-        from .remote_transition import remote_target
-        return {
-            "kind": "remote-connection-state",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "expected_connected": api == REMOTE_CONNECT_URI,
-            **({"expected_target": remote_target(version, args)} if api == REMOTE_CONNECT_URI else {}),
-        }
-    if api in {PROFILER_MOVE_CURSOR_URI, PROFILER_SET_CURSOR_TIME_URI} and version == "2025.1":
-        return {
-            "kind": "profiler-user-cursor",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-        }
-    if api == TRANSPORT_EXECUTE_ACTION_URI:
-        return {"kind": "transport-action-state", **common,
-            "strategy": "operation_specific_readback", "base_result_strategy": strategy,
-            "action": args["action"],
-            **({"transport_id": args["transport"]} if "transport" in args else {})}
-    if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI} and version in {"2023.1", "2024.1", "2025.1"}:
-        return {"kind": "log-channel-effect", **common, "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy, "channel": args.get("channel", "general"),
-            **({"message": args["message"], "severity": args.get("severity", "Message")} if api == LOG_ADD_ITEM_URI else {})}
-    if api == TRANSPORT_CREATE_URI:
-        object_id = args.get("object")
-        if not isinstance(object_id, str) or _PLUGIN_GUID.fullmatch(object_id) is None:
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "Transport creation verification requires the selected object GUID.",
-            )
-        game_object_id = args.get("gameObject")
-        if "gameObject" in args and (
-            type(game_object_id) is not int or not 0 <= game_object_id <= 0xFFFFFFFFFFFFFFFF
-        ):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "Transport creation verification requires an explicit uint64 Game Object ID.",
-            )
-        return {
-            "kind": "transport-created",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "expected_object_id": object_id,
-            **({"expected_game_object_id": game_object_id} if "gameObject" in args else {}),
-        }
-    if api == TRANSPORT_DESTROY_URI:
-        transport_id = args.get("transport")
-        if not _valid_transport_id(transport_id):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "ak.wwise.core.transport.destroy requires a uint32 transport ID.",
-                details={"api": api, "transport": transport_id},
-            )
-        return {
-            "kind": "transport-destroyed",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "transport_id": transport_id,
-        }
-    return {
-        "kind": "result-schema",
-        **common,
-        "strategy": strategy,
-        **(
-            {"result_projection": dict(result_projection)}
-            if result_projection is not None
-            else {}
-        ),
-    }
-
-
-def _compound_business_outcome_key(plan: Mapping[str, Any]) -> str:
-    """Name one final business outcome that a child verifier owns."""
-
-    kind = plan.get("kind")
-    if kind == "same-guid-renamed":
-        identity = {"object_id": plan.get("object_id"), "field": "name"}
-    elif kind == "same-guid-notes":
-        identity = {"object_id": plan.get("object_id"), "field": "notes"}
-    elif kind in {"same-guid-property", "same-guid-reference"}:
-        identity = {
-            "object_id": plan.get("object_id"),
-            "field_kind": kind,
-            "field": plan.get("field"),
-            "platform": plan.get("platform"),
-        }
-    elif kind == "object-linked-state":
-        identity = {
-            "object_id": plan.get("object_id"),
-            "field_kind": kind,
-            "field": plan.get("property"),
-            "platform": plan.get("platform"),
-        }
-    elif kind == "soundbank-inclusions-exact":
-        identity = {
-            "soundbank_id": plan.get("soundbank_id"),
-            "field": "inclusions",
-        }
-    elif kind == "switch-assignment-pair":
-        identity = {
-            "switch_container_id": plan.get("switch_container_id"),
-            "child_id": plan.get("child_id"),
-            "field": "assignment",
-        }
-    else:
-        raise OperationContractError(
-            "UNDO_GROUP_CHILD_VERIFIER_REQUIRED",
-            "Compound Undo accepts only child operations with a supported "
-            "final business-outcome verifier.",
-            details={"verification_kind": kind},
-        )
-    # Preserve legal current-platform omission as a stable key value; do not
-    # invent a platform token. Other outcome identity components must exist.
-    if any(value is None for key, value in identity.items() if key != "platform"):
-        raise OperationContractError(
-            "UNDO_GROUP_CHILD_VERIFIER_REQUIRED",
-            "Compound Undo child verification lacks its complete outcome identity.",
-            details={"verification_kind": kind},
-        )
-    return canonical_sha256(identity)
-
-
-def _require_compound_ordinary_creation(prepared: PreparedOperation) -> None:
-    from .creation_observations import ordinary_creation_graph
-    from .edit_history_business import MAX_OBSERVATIONS
-    try:
-        if prepared.request.operation != "object.create":
-            raise ValueError("Creation history requires object.create")
-        ordinary_creation_graph(prepared.verification_plan, prepared.pre_state,
-            parent=prepared.resolved_roles.get("parent", {}).get("row"), max_observations=MAX_OBSERVATIONS)
-    except ValueError as exc:
-        raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED", str(exc)) from exc
-
-
-def _compound_field_outcome_scope(
-    prepared: PreparedOperation, *, version: str, read: ReadCall, evidence: dict[str, Any],
-) -> Mapping[str, Any] | None:
-    """Bind field scope without equating selector spelling with independence."""
-    plan = prepared.verification_plan
-    kind = plan.get("kind")
-    if kind not in {"same-guid-property", "same-guid-reference", "object-linked-state"}:
-        return None
-    evidence["compound_platform_scope_version"] = 1
-    object_id = plan.get("object_id")
-    field = plan.get("field", plan.get("property"))
-    platform = plan.get("platform")
-    scope: dict[str, Any] = {"object_id": object_id, "field": field, "platform": platform, "kind": "unknown"}
-    if kind == "object-linked-state":
-        return {**scope, "kind": "all"}
-    needs_current = kind == "same-guid-property" and platform is None
-    needs_alias = isinstance(platform, str) and not _compound_platform_guid(platform)
-    if needs_current or needs_alias:
-        if version == "2021.1":
-            raise OperationContractError("UNDO_GROUP_PLATFORM_SCOPE_UNPROVEN",
-                "The compound field needs a live effective-platform binding that this pinned lane does not yet provide.",
-                details={"field": field, "implementation_obligation": "current_platform_or_global_linkage_observer"})
-        context = read(GET_PROJECT_INFO_URI, {}, {})
-        if needs_current:
-            platform = context.get("currentPlatformId")
-            if not _compound_project_platform(context, platform):
-                raise OperationContractError("INVALID_READBACK", "Compound current-platform binding requires one non-null currentPlatformId matching exactly one project platform.")
-            expected = evidence.setdefault("compound_current_platform", platform)
-            if not _same_identity(expected, platform):
-                raise OperationContractError("UNDO_GROUP_PLATFORM_SCOPE_UNPROVEN", "Current platform changed during compound preparation.")
-        else:
-            rows = context.get("platforms")
-            matches = [row for row in rows if isinstance(row, Mapping) and row.get("name") == platform] if isinstance(rows, list) else []
-            if len(matches) != 1 or not _compound_project_platform(context, matches[0].get("id")):
-                raise OperationContractError("UNDO_GROUP_PLATFORM_SCOPE_UNPROVEN", "The explicit platform name did not resolve exactly in live project platforms.", details={"platform": platform})
-            previous = evidence.setdefault("compound_platform_aliases", {}).setdefault(str(platform), matches[0]["id"])
-            if not _same_identity(previous, matches[0]["id"]):
-                raise OperationContractError("UNDO_GROUP_PLATFORM_SCOPE_UNPROVEN", "A platform name changed identity during compound preparation.")
-            platform = matches[0]["id"]
-    scope["platform"] = platform
-    # setReference's platform links the reference; its omission is not documented
-    # as setProperty's current-platform shorthand. Do not share that inference.
-    if kind == "same-guid-property" and version in {"2023.1", "2024.1", "2025.1"}:
-        info = prepared.pre_state.get("field_info", {})
-        if isinstance(info, Mapping) and info.get("supports", {}).get("unlink") is True and _compound_platform_guid(platform):
-            args = {"object": object_id, "property": field, "platform": platform}
-            result = read(OBJECT_IS_LINKED_URI, args, {})
-            linked = result.get("linked")
-            if type(linked) is not bool:
-                raise OperationContractError("INVALID_READBACK", "Compound linkage observation requires an explicit linked boolean.")
-            evidence.setdefault("compound_linkage_guards", []).append({"args": args, "linked": linked})
-            scope["kind"] = "all" if linked else "platform"
-    return scope
-
-
-def _compound_outcome_scopes(prepared: PreparedOperation, *, version: str, read: ReadCall, evidence: dict[str, Any]):
-    """Own each materialized field, including Render-induced writes, separately."""
-    plan, state = prepared.verification_plan, prepared.pre_state
-    kind = plan.get("kind")
-    scopes = []
-    if kind == 'object-create-graph' and plan.get('list') is not None:
-        from .creation_observations import compound_root_list_creation_scope
-        try:
-            guard = compound_root_list_creation_scope(plan, state)
-        except ValueError as exc:
-            raise OperationContractError('UNDO_GROUP_CHILD_OBSERVATION_REQUIRED', str(exc)) from exc
-        return [{'object_id': plan['parent_id'], 'field': plan['list'], 'kind': 'all', 'platform': None},
-            {'object_id': plan['parent_id'], 'field': 'notes', 'kind': 'all', 'platform': None},
-            *({'object_id': row['id'], 'field': field, 'kind': 'all', 'platform': None}
-                for row in guard['members'] for field in ('name', 'notes'))]
-    if kind in {"object-create-graph", "object-set-batch"} and state.get("owned_result_stages"):
-        from .creation_observations import compound_source_creation_graphs
-        try:
-            groups = compound_source_creation_graphs(plan, state)
-        except ValueError as exc:
-            raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED", str(exc)) from exc
-        paths = state['owned_result_stages']['prospective_paths']
-        from .owned_result_stages import preservation_rows
-        def source_key(node):
-            path = paths[node['request_path']]
-            if path is not None:
-                return 'path:' + path.casefold()
-            owner_path = paths[node['parent_request_path']]
-            if not isinstance(owner_path, str) or node.get('collection') in {None, 'children'}:
-                raise OperationContractError('UNDO_GROUP_CHILD_OBSERVATION_REQUIRED', 'Owned List requires its exact ordinary source owner scope.')
-            return 'owned-list:' + owner_path.casefold() + ':' + node['collection']
-        # The complete fresh tree belongs to its ordinary root (or retained
-        # owner's List). Nested opaque members need no invented path scopes.
-        scopes = [{"object_id": source_key(node),
-            "field": "presence", "kind": "all", "platform": None} for group in groups
-            for node in group['nodes'] if node['request_path'] == group['root']] + [
-            {'object_id': row['id'], 'field': 'notes', 'kind': 'all', 'platform': None}
-            for row, _ in preservation_rows({'verification_plan': plan, 'pre_state': state})]
-        for node in plan['nodes']:
-            if node.get('existing_target') or node.get('preexisting_id'):
-                for kind, fields in (('same-guid-reference', node.get('references', [])),
-                        ('same-guid-property', node.get('properties', []))):
-                    for field in fields:
-                        child = replace(prepared, verification_plan={'kind': kind,
-                            'object_id': node.get('preexisting_id') or node['target_id'],
-                            'field': field['name'], 'platform': node.get('platform')})
-                        scopes.append(_compound_field_outcome_scope(child, version=version, read=read, evidence=evidence))
-        by_path = {node['request_path']: node for node in plan['nodes']}
-        for profile in state['owned_result_stages'].get('lists', []):
-            owner = by_path[profile['owner']]
-            if owner.get('existing_target') or owner.get('preexisting_id'):
-                scopes.append({'object_id': owner.get('preexisting_id') or owner['target_id'],
-                    'field': profile['name'], 'kind': 'all', 'platform': None})
-            # Append preserves these exact rows; replacement requires their
-            # absence. Neither may compose with a child changing those objects.
-            scopes.extend({'object_id': row['id'], 'field': field, 'kind': 'all', 'platform': None}
-                for row in profile['before'] for field in ('name', 'notes'))
-        from .creation_observations import compound_source_removed_ids
-        scopes.extend({'object_id': object_id, 'field': '*', 'kind': 'all', 'platform': None}
-            for object_id in sorted(compound_source_removed_ids(plan, state)))
-        return scopes
-    if kind == "object-create-graph":
-        _require_compound_ordinary_creation(prepared)
-        from .creation_observations import ordinary_creation_graph
-        _, paths = ordinary_creation_graph(plan, state, parent=prepared.resolved_roles.get("parent", {}).get("row"))
-        return [{"object_id": "path:" + path.casefold(), "field": "presence", "kind": "all", "platform": None}
-            for path in paths.values()]
-    elif kind == "object-set-batch":
-        nodes = plan.get("nodes", [])
-        if (prepared.request.operation != "object.set" or not nodes
-                or any(node.get("existing_target") is not True or node.get("preexisting_id") is not None
-                    or node.get("import") or node.get("children_request_paths") or node.get("list_request_paths")
-                    or node.get("list_snapshots") or node.get("requested_language") for node in nodes)
-                or plan.get("replaced_subtree_rows") or plan.get("replaced_list_subtree_rows")):
-            raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED",
-                "Compound object.set currently needs existing-only ordinary fields; graph/List/restoration remain implementation obligations.")
-        proofs = state.get("existing_field_observations", [])
-        for node in nodes:
-            if node.get("requested_name") != node.get("original_name"):
-                scopes.append({"object_id": node["target_id"], "field": "name", "platform": None, "kind": "all"})
-            if node.get("notes_supplied"):
-                scopes.append({"object_id": node["target_id"], "field": "notes", "platform": None, "kind": "all"})
-            for field_kind, key in (("same-guid-property", "properties"), ("same-guid-reference", "references")):
-                for field in node.get(key, []):
-                    if (field_kind == "same-guid-property" and ("value" not in field or not isinstance(field["value"], (str, bool, int, float)))
-                            or field_kind == "same-guid-reference" and ("target_id" not in field or not (field["target_id"] is None or isinstance(field["target_id"], str)))):
-                        raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED", "Compound field union needs its complete observation.")
-                    matching = [item for proof in proofs if proof.get("request_path") == node["request_path"]
-                        for item in proof.get("fields", []) if item.get("field") == field["name"]]
-                    info = matching[0].get("field_info", {}) if len(matching) == 1 else {}
-                    child = replace(prepared, verification_plan={"kind": field_kind, "object_id": node["target_id"],
-                        "field": field["name"], "platform": node.get("platform")}, pre_state={"field_info": info})
-                    scopes.append(_compound_field_outcome_scope(child, version=version, read=read, evidence=evidence))
-    elif kind in {"same-guid-property", "same-guid-reference", "object-linked-state"}:
-        scopes.append(_compound_field_outcome_scope(prepared, version=version, read=read, evidence=evidence))
-    elif kind in {"same-guid-notes", "same-guid-renamed"}:
-        scopes.append({"object_id": plan["object_id"], "field": "notes" if kind.endswith("notes") else "name",
-            "platform": None, "kind": "all"})
-    else:
-        scopes.append({"object_id": "business:" + _compound_business_outcome_key(plan), "field": "outcome",
-            "platform": None, "kind": "all"})
-    # A selected later Render can also write earlier slots. They participate in
-    # the same collision algebra as explicit property/object.set declarations.
-    for chain in state.get("effect_render_chains", []):
-        for item in chain.get("snapshots", []):
-            for field in item.get("after_changes", {}):
-                matches = [info for info in chain["metadata"]
-                    if str(info["scope"].get("object_id")).upper() == str(item["object_id"]).upper() and info["field"] == field]
-                info = matches[0]["normalized"] if matches else {}
-                child = replace(prepared, verification_plan={"kind": "same-guid-property", "object_id": item["object_id"],
-                    "field": field, "platform": chain.get("platform")}, pre_state={"field_info": info})
-                scopes.append(_compound_field_outcome_scope(child, version=version, read=read, evidence=evidence))
-    return scopes
-
-
 def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history_resolver=None, copy_proof_context=None, compound_child=False) -> PreparedOperation:
     """Resolve live identities/metadata and build one immutable semantic preview."""
 
@@ -1944,412 +1304,17 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
     warnings: list[str] = []
 
     if request.operation == "waapi.undoGroup":
-        execution_plan = build_undo_group_execution_plan(request.version, arguments)
-        prepared_children: list[Mapping[str, Any]] = []
-        platform_outcomes: dict[tuple[str, str], list[tuple[int, Mapping[str, Any]]]] = {}
-        for index, child_plan in enumerate(execution_plan["calls"]):
-            child_request = parse_operation_request(
-                child_plan["child_request"],
-                expected_version=request.version,
-            )
-            if child_request.operation == "waapi.call":
-                prepared_children.append(dict(child_plan))
-                continue
-            child_prepared = prepare_operation(child_request, read_call=read, compound_child=True)
-            child_scopes = _compound_outcome_scopes(child_prepared, version=request.version, read=read, evidence=metadata)
-            child_scopes.extend({'object_id': object_id, 'field': 'presence', 'kind': 'identity-read', 'platform': None}
-                for object_id in sorted({role['row']['id'] for role in child_prepared.resolved_roles.values()}))
-            for scope in child_scopes:
-                field_key = (_identity_key(scope["object_id"]), str(scope["field"]))
-                previous_scopes = platform_outcomes.setdefault(field_key, [])
-                matching_scopes = [row for key, rows in platform_outcomes.items()
-                    if key[0] == field_key[0] and (key[1] == field_key[1] or '*' in {key[1], field_key[1]})
-                    for row in rows]
-                for previous_index, previous_scope in matching_scopes:
-                    if previous_index == index:
-                        continue  # Explicit and induced writes within one sealed child are one outcome.
-                    if ('identity-read' in {scope['kind'], previous_scope['kind']}
-                            and '*' not in {scope['field'], previous_scope['field']}):
-                        continue  # Shared exact identities conflict only with their removal.
-                    same_platform = (_same_identity(scope["platform"], previous_scope["platform"])
-                        if _compound_platform_guid(scope["platform"]) and _compound_platform_guid(previous_scope["platform"])
-                        else scope["platform"] == previous_scope["platform"])
-                    if scope["kind"] == "all" or previous_scope["kind"] == "all" or same_platform:
-                        raise OperationContractError("UNDO_GROUP_OVERLAPPING_OUTCOME",
-                            "Compound children affect the same final field and effective platform scope.",
-                            details={"first_index": previous_index, "second_index": index, "field": scope["field"]})
-                    if scope["kind"] != "platform" or previous_scope["kind"] != "platform":
-                        raise OperationContractError("UNDO_GROUP_PLATFORM_SCOPE_UNPROVEN",
-                            "Distinct platform selectors need live unlinked scope evidence before their outcomes can be composed.",
-                            details={"first_index": previous_index, "second_index": index,
-                                "field": scope["field"], "implementation_obligation": "effective_platform_and_linkage_scope"})
-                previous_scopes.append((index, scope))
-            child_dispatch = child_prepared.semantic_preview.dispatch_payload()
-            if child_dispatch.get("uri") != child_plan["api"]:
-                raise OperationContractError(
-                    "UNDO_GROUP_INNER_ROUTE_MISMATCH",
-                    "Dedicated Undo child preparation changed its exact native URI.",
-                    details={"index": index, "operation": child_request.operation},
-                )
-            prepared_children.append(
-                {
-                    **dict(child_plan),
-                    "args": dict(child_dispatch.get("args", {})),
-                    "options": dict(child_dispatch.get("options", {})),
-                    "prepared_operation": child_prepared.as_dict(),
-                    "request_validation_strength": "dedicated_operation_preparation",
-                }
-            )
-        from .creation_observations import require_compound_creation_scope
-        require_compound_creation_scope(prepared_children)
-        if any(stage.get('lists') or any('targets' in field for field in stage.get('deferred', []))
-                or (child.get('prepared_operation', {}).get('verification_plan', {}).get('kind') == 'object-create-graph'
-                    and child['prepared_operation']['verification_plan'].get('list') is not None)
-                for child in prepared_children
-                for stage in [child.get('prepared_operation', {}).get('pre_state', {}).get('owned_result_stages', {})]):
-            warnings.append("This group's verification checks its requested child changes. Undo/redo restoration for created List members remains unobserved; "
-                'this source does not provide a supported history expectation receipt. Cancellation is not proof of rollback.')
-        from .object_graph_paths import prepare_compound_path_context
-        try:
-            compound_path_context = prepare_compound_path_context(prepared_children, read=read)
-        except ValueError as exc:
-            raise OperationContractError('UNDO_GROUP_GRAPH_PATH_DEPENDENCY_UNPROVEN', str(exc)) from exc
-        if compound_path_context is not None:
-            from .object_graph_paths import compound_phase_arguments
-            for index, child in enumerate(prepared_children):
-                child['args'] = compound_phase_arguments(prepared_children, index, compound_path_context)
-        execution_plan = {
-            **execution_plan,
-            "calls": prepared_children,
-            **({'path_context': compound_path_context} if compound_path_context is not None else {}),
-        }
-        prepared_plan_size = len(canonical_json_bytes(execution_plan))
-        if prepared_plan_size > UNDO_GROUP_MAX_PLAN_BYTES:
-            raise OperationContractError(
-                "UNDO_GROUP_PLAN_TOO_LARGE",
-                "waapi.undoGroup prepared execution plan exceeds the packaged byte limit.",
-                details={
-                    "size_bytes": prepared_plan_size,
-                    "limit_bytes": UNDO_GROUP_MAX_PLAN_BYTES,
-                },
-            )
-        begin = execution_plan["begin"]
-        preview = SemanticPreview(
-            envelope=SemanticEnvelope(
-                uri=str(begin["uri"]),
-                args=dict(begin["args"]),
-                options=dict(begin["options"]),
-                metadata={
-                    "compound_operation": "waapi.undoGroup",
-                    "execution_plan": execution_plan,
-                    "model_authored_code": False,
-                },
-            ),
-            source_note_family="same-connection-undo-group",
-            version=request.version,
-            requires_destructive_gate=True,
-            raw_dispatch_allowed=False,
+        preview, verification, cleanup = operation_undo_group.prepare(
+            request=request, arguments=arguments, read=read, metadata=metadata, warnings=warnings,
+            parse_child=parse_operation_request, prepare_child=prepare_operation,
+            build_plan=build_undo_group_execution_plan,
         )
-        verification = {
-            "kind": "undo-group-result-schemas",
-            "version": request.version,
-            "execution_plan": execution_plan,
-            "business_state_verified": False,
-        }
-        cleanup = {
-            "kind": "same_connection_cancel_on_inner_failure",
-            "cancel": dict(execution_plan["cancel"]),
-            "automatic_cleanup": "only_while_group_is_open_after_an_inner_failure",
-            "automatic_retry": False,
-            "rollback_verified": False,
-        }
-        metadata["execution_plan"] = execution_plan
     elif request.operation == "waapi.call":
-        api, call_args, call_options, execution_contract = _public_call_arguments(
-            request.version,
-            arguments,
+        preview, verification, cleanup = operation_manifest_call.prepare(
+            request=request, arguments=arguments, parsed_call=_public_call_arguments(request.version, arguments),
+            read=read, read_call=read_call, metadata=metadata, roles=roles,
+            history_resolver=history_resolver, warnings=warnings,
         )
-        call_metadata = {"execution_contract": execution_contract, "model_authored_code": False}
-        if api == "ak.wwise.core.audio.setConversionPlugin":
-            from .conversion_plugin import prepare as prepare_conversion, notice as conversion_notice, ConversionPluginError
-            try:
-                conversion_plan = prepare_conversion(call_args, read=read, version=request.version)
-            except ConversionPluginError as exc:
-                raise OperationContractError("INVALID_CONVERSION_PLUGIN_OBSERVATION", str(exc)) from exc
-            metadata["conversion_plugin"] = conversion_plan
-            call_metadata["conversion_plugin"] = conversion_notice(conversion_plan)
-            warnings.append(
-                "Conversion setter verification is result_schema_checked with business_state_verified=false. "
-                "Actual replacement, platform-to-codec GUID association and other-platform preservation "
-                "remain unverified; prior codec properties may reset. No codec GUID or automatic configuration follows.")
-        if api == operation_project_setting.ACTIVE_SOURCE_URI:
-            operation_project_setting.disclose_linkage(
-                call_metadata=call_metadata, warnings=warnings,
-            )
-        if api == "ak.wwise.core.object.pasteProperties" and "inclusion" in call_args and "exclusion" in call_args:
-            call_metadata["paste_selection"] = {
-                "verification_strength": "result_schema_only", "business_state_verified": False,
-                "boundary": "Combined inclusion/exclusion effect remains unverified; no selection precedence or copied-field effect is promised.",
-            }
-            warnings.append(
-                "Paste submits both documented selection lists; the combined inclusion/exclusion effect remains unverified. "
-                "Verification checks the native result schema only, not selection precedence or copied field effects.")
-        blend_plan = None
-        if api == "ak.wwise.core.blendContainer.addAssignment":
-            from .blend_assignment import prepare as prepare_blend, notice, materialize_index, BlendAssignmentError
-            try:
-                blend_plan = prepare_blend(call_args, read=read, version=request.version)
-            except BlendAssignmentError as exc:
-                raise OperationContractError("INVALID_BLEND_ASSIGNMENT_OBSERVATION", str(exc)) from exc
-            metadata["blend_assignment"] = blend_plan
-            call_metadata["blend_assignment"] = notice(blend_plan)
-            # Keep the raw request while sealing its documented native effect.
-            call_args = materialize_index(call_args, len(blend_plan["before"]["assignments"]))
-            if blend_plan["verification_scope"]["unobserved"]:
-                warnings.append("Blend assignment execution remains effect-unverified for: " + ", ".join(blend_plan["verification_scope"]["unobserved"]))
-        preview = SemanticPreview(
-            envelope=SemanticEnvelope(
-                uri=api,
-                args=call_args,
-                options=call_options,
-                metadata=call_metadata,
-            ),
-            source_note_family="public-execution-contract",
-            version=request.version,
-            requires_destructive_gate=True,
-            raw_dispatch_allowed=False,
-        )
-        verification = _public_call_verification_plan(
-            api=api,
-            version=request.version,
-            args=call_args,
-            strategy=str(execution_contract["verification_strategy"]),
-            result_projection=(
-                arguments.get("result_projection")
-                if isinstance(arguments.get("result_projection"), Mapping)
-                else None
-            ),
-        )
-        if api == TRANSPORT_EXECUTE_ACTION_URI:
-            from .transport_action import snapshot as transport_action_snapshot
-            try:
-                metadata["transport_action_before"] = transport_action_snapshot(call_args, version=request.version, read=read)
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_TRANSPORT_OBSERVATION", str(exc)) from exc
-            verification["before"] = metadata["transport_action_before"]
-        if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI}:
-            from .runtime_log_effects import channel_snapshot
-            host = read(GET_INFO_URI, {}, {})
-            if type(host.get("isCommandLine")) is not bool:
-                raise OperationContractError("INVALID_LOG_OBSERVATION", "Log verification requires the actual host kind.")
-            try:
-                before = channel_snapshot(read_call(LOG_GET_URI, {"channel": verification["channel"]}, {}), version=request.version)
-            except OperationContractError:
-                raise
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_LOG_OBSERVATION", "Log prestate did not match its pinned native schema.") from exc
-            if before["outcome"] != "complete":
-                raise OperationContractError("LOG_OBSERVATION_TOO_LARGE", "Log prestate exceeds the bounded complete-channel observation policy.", details=before)
-            verification["console"] = host["isCommandLine"]
-            verification['native_observation_support'] = runtime_log_observation_support(host)
-            if host['isCommandLine'] and verification['native_observation_support']['state'] == 'supported' and api == LOG_ADD_ITEM_URI:
-                from .runtime_inspection_business_contracts import CONSOLE_LOG_ADD_OBSERVER
-                verification['console_add_observer'] = dict(CONSOLE_LOG_ADD_OBSERVER)
-                warnings.append('Console add subscribes before one execution, waits at most 5 seconds for an exact matching addition event (64 events, 64 KiB per event), then unsubscribes. No exclusive writer or continuing contents proof.')
-            elif host['isCommandLine'] and verification['native_observation_support']['state'] != 'supported':
-                warnings.append('This Console build has no established log observation support; native acknowledgment does not prove an addition or removal (WG-80630, available from2025.1.4).')
-            metadata["log_channel_before"] = before
-            warnings.append("Log verification compares one bounded channel observation; concurrent identical messages cannot be attributed, and continuing channel state is unverified.")
-        if blend_plan is not None:
-            verification = {"kind": "blend-assignment", "uri": api, "version": request.version, **blend_plan}
-        if api == SAVE_CAPTURE_URI:
-            try:
-                verification = prepare_capture_artifact(call_args, arguments["io_root"], execution_contract["io_audit"], request.version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-            warnings.append("Capture save verifies only a nonempty created or content-changed destination and bounded output-directory file preservation. Native capture format and capture-data completeness remain unverified.")
-        if api == operation_project_setting.ACTIVE_SOURCE_URI:
-            operation_project_setting.prepare_source(
-                api=api, call_args=call_args, read=read, request=request, metadata=metadata, roles=roles,
-            )
-        if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
-            from .remote_transition import remote_connection_snapshot
-            try:
-                metadata["remote_connection_before"] = remote_connection_snapshot(request.version, read)
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_REMOTE_CONNECTION_OBSERVATION", str(exc)) from exc
-
-
-        if arguments.get("history_binding") is not None:
-            from .edit_history_business import observe_history_state, history_summary, REFERENCE_CONTRACT
-            observed = None
-            try:
-                history = arguments["history_binding"]
-                if history.get("contract") == REFERENCE_CONTRACT:
-                    if history_resolver is None:
-                        raise ValueError("History reference requires its owning Gateway resolver")
-                    history = history_resolver(api, request.version, history)
-                if history["source_receipt"] is not None:
-                    observed = observe_history_state(history, after_action=False, read=read)
-                    if not observed["matches"]:
-                        raise ValueError("Current scoped state differs from the owned history expectation")
-            except ValueError as exc:
-                raise OperationContractError("HISTORY_EXPECTATION_CHANGED", str(exc), details={
-                    "readbacks": getattr(exc, "readbacks", []),
-                    **({"history_observation": observed} if observed is not None else {}),
-                }) from exc
-            metadata["history_binding"] = dict(history)
-            metadata["history_expectation"] = history_summary(history)
-            preview = SemanticPreview(envelope=SemanticEnvelope(uri=api, args=call_args, options=call_options,
-                metadata={**dict(preview.envelope.metadata), "history_expectation": metadata["history_expectation"]}),
-                source_note_family="latest-project-history", version=request.version,
-                requires_destructive_gate=True, raw_dispatch_allowed=False)
-            verification = {"kind": "history-scoped-effect" if history["source_receipt"] is not None else "history-result-schema-only", "uri": api, "version": request.version,
-                "history_binding": dict(history)}
-        if arguments.get("provider_profile_binding") is not None:
-            verification = operation_source_control.prepare_provider(
-                api=api, request=request, arguments=arguments, metadata=metadata,
-            )
-        if arguments.get("source_control_binding") is not None:
-            operation_source_control.prepare_files(
-                api=api, arguments=arguments, metadata=metadata, read=read,
-            )
-        if api in operation_project_files.PREPARED_URIS:
-            preview, verification = operation_project_files.prepare(
-                api, call_args, execution_contract, request.version, preview, verification, metadata,
-            )
-        if api == operation_tone.TONE_URI:
-            verification = operation_tone.prepare(
-                call_args=call_args, execution_contract=execution_contract, request=request,
-            )
-        if api in MODEL_OPERATIONS:
-            verification = operation_authoring_model.prepare(
-                api=api, request=request, arguments=arguments, call_args=call_args, metadata=metadata, read=read,
-            )
-        if api in LAYOUT_MUTATION_URIS:
-            preview, verification = operation_authoring_layout.prepare(
-                api=api, request=request, arguments=arguments, call_args=call_args, call_options=call_options, preview=preview, metadata=metadata, read=read,
-            )
-        cleanup = build_transaction_cleanup_spec(
-            api,
-            call_args,
-            execution_contract,
-        )
-        soundengine_role_specs = {
-            "ak.soundengine.postEvent": (("event", "event", "Event"),),
-            "ak.soundengine.executeActionOnEvent": (
-                ("event", "event", "Event"),
-            ),
-            "ak.soundengine.seekOnEvent": (("event", "event", "Event"),),
-            "ak.soundengine.setState": (
-                ("stateGroup", "state_group", "StateGroup"),
-                ("state", "state", "State"),
-            ),
-            "ak.soundengine.setSwitch": (
-                ("switchGroup", "switch_group", "SwitchGroup"),
-                ("switchState", "switch", "Switch"),
-            ),
-            "ak.soundengine.postTrigger": (
-                ("trigger", "trigger", "Trigger"),
-            ),
-            "ak.soundengine.setRTPCValue": (
-                ("rtpc", "game_parameter", "GameParameter"),
-            ),
-            "ak.soundengine.resetRTPCValue": (
-                ("rtpc", "game_parameter", "GameParameter"),
-            ),
-            "ak.soundengine.loadBank": (
-                ("soundBank", "sound_bank", "SoundBank"),
-            ),
-            "ak.soundengine.unloadBank": (
-                ("soundBank", "sound_bank", "SoundBank"),
-            ),
-        }
-        for argument_name, role_name, expected_type in soundengine_role_specs.get(
-            api, ()
-        ):
-            resolved = _resolve_identity(
-                {"kind": "id", "value": call_args.get(argument_name)},
-                role=role_name,
-                read=read,
-            )
-            if resolved.row.get("type") != expected_type:
-                raise OperationContractError(
-                    "INVALID_IDENTITY",
-                    f"SoundEngine {role_name} target must remain {expected_type}.",
-                    details={
-                        "id": resolved.object,
-                        "actual_type": resolved.row.get("type"),
-                    },
-                )
-            roles[role_name] = resolved
-        if api == "ak.soundengine.setGameObjectAuxSendValues":
-            aux_rows = call_args.get("auxSendValues")
-            if not isinstance(aux_rows, list):
-                raise OperationContractError(
-                    "INVALID_IDENTITY",
-                    "SoundEngine auxiliary sends must remain one bounded row list.",
-                )
-            for index, row in enumerate(aux_rows, start=1):
-                aux_bus_id = row.get("auxBus") if isinstance(row, Mapping) else None
-                role_name = f"aux_bus_{index}"
-                resolved = _resolve_identity(
-                    {"kind": "id", "value": aux_bus_id},
-                    role=role_name,
-                    read=read,
-                )
-                if resolved.row.get("type") != "AuxBus":
-                    raise OperationContractError(
-                        "INVALID_IDENTITY",
-                        "SoundEngine auxiliary send target must remain an AuxBus.",
-                        details={
-                            "id": resolved.object,
-                            "actual_type": resolved.row.get("type"),
-                        },
-                    )
-                roles[role_name] = resolved
-        for group_role, value_role in (
-            ("state_group", "state"),
-            ("switch_group", "switch"),
-        ):
-            if group_role not in roles or value_role not in roles:
-                continue
-            group_path = roles[group_role].row.get("path")
-            value_path = roles[value_role].row.get("path")
-            if (
-                not isinstance(group_path, str)
-                or not isinstance(value_path, str)
-                or value_path.rsplit("\\", 1)[0] != group_path
-            ):
-                raise OperationContractError(
-                    "INVALID_IDENTITY",
-                    f"SoundEngine {value_role} must remain a direct child of {group_role}.",
-                    details={
-                        "group_id": roles[group_role].object,
-                        "value_id": roles[value_role].object,
-                    },
-                )
-        if api in {"ak.soundengine.setState", "ak.soundengine.setSwitch"}:
-            is_state = api.endswith("setState")
-            if request.version != "2021.1" and (is_state or "gameObject" in call_args):
-                group_field = "stateGroup" if is_state else "switchGroup"
-                verification = {
-                    "kind": "soundengine-state-effect", "uri": api, "version": request.version,
-                    "getter_uri": "ak.soundengine.getState" if is_state else "ak.soundengine.getSwitch",
-                    "getter_args": {group_field: call_args[group_field],
-                        **({"gameObject": call_args["gameObject"]} if not is_state else {})},
-                    "getter_options": {"return": ["id"]},
-                    "expected_value_id": call_args["state" if is_state else "switchState"],
-                    "observation_delay_seconds": 0.01,
-                }
-            else:
-                verification["business_observation_boundary"] = (
-                    "Matching 2021.1 WAAPI state/switch observer remains unresolved; SDK Query APIs exist but are not a Gateway route."
-                    if request.version == "2021.1" else
-                    "The setter's omitted transport-game-object scope is not proven equal to the getter's omitted scope."
-                )
-                warnings.append(verification["business_observation_boundary"])
-        metadata["execution_contract"] = execution_contract
     elif request.operation in {
         "lua.executeCliFile",
         "lua.executeCoreFile",
@@ -2563,403 +1528,15 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
     assertions: list[Mapping[str, Any]] = []
     readbacks: list[Mapping[str, Any]] = []
     if operation == "waapi.undoGroup":
-        request_payload = prepared.get("request")
-        dispatch_payload = prepared.get("dispatch")
-        pre_state = prepared.get("pre_state")
-        if (
-            not isinstance(request_payload, Mapping)
-            or not isinstance(dispatch_payload, Mapping)
-            or not isinstance(pre_state, Mapping)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "waapi.undoGroup preview lacks request, dispatch, or execution plan data.",
-            )
-        version = request_payload.get("version")
-        arguments = request_payload.get("arguments")
-        if not isinstance(version, str) or not isinstance(arguments, Mapping):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "waapi.undoGroup preview lacks versioned arguments.",
-            )
-        actual_plan = pre_state.get("execution_plan")
-        base_plan = build_undo_group_execution_plan(version, arguments)
-        expected_dispatch = {
-            key: base_plan["begin"][key] for key in ("uri", "args", "options")
-        }
-        passed = isinstance(actual_plan, Mapping)
-        child_assertions: list[Mapping[str, Any]] = []
-        child_readbacks: list[Mapping[str, Any]] = []
-        if passed:
-            actual_calls = actual_plan.get("calls")
-            base_calls = base_plan.get("calls")
-            passed = (
-                isinstance(actual_calls, list)
-                and isinstance(base_calls, list)
-                and len(actual_calls) == len(base_calls)
-                and actual_plan.get("begin") == base_plan.get("begin")
-                and actual_plan.get("end") == base_plan.get("end")
-                and actual_plan.get("cancel") == base_plan.get("cancel")
-                and dict(dispatch_payload) == expected_dispatch
-            )
-            if passed:
-                for index, (actual_child, base_child) in enumerate(
-                    zip(actual_calls, base_calls, strict=True)
-                ):
-                    if not isinstance(actual_child, Mapping):
-                        passed = False
-                        break
-                    binding_keys = (
-                        "child_operation",
-                        "child_request",
-                        "child_schema_digest",
-                        "api",
-                        "timeout_seconds",
-                        "result_limit_bytes",
-                    )
-                    binding_ok = all(
-                        actual_child.get(key) == base_child.get(key)
-                        for key in binding_keys
-                    )
-                    prepared_child = actual_child.get("prepared_operation")
-                    if isinstance(prepared_child, Mapping):
-                        child_validation = validate_prepared_roles(
-                            prepared_child, read_call=read_call
-                        )
-                        binding_ok = binding_ok and child_validation.get("ok") is True
-                        child_assertions.extend(
-                            {
-                                **dict(item),
-                                "name": f"child[{index}] {item.get('name', 'role validation')}",
-                            }
-                            for item in child_validation.get("assertions", [])
-                            if isinstance(item, Mapping)
-                        )
-                        child_readbacks.extend(
-                            item
-                            for item in child_validation.get("readbacks", [])
-                            if isinstance(item, Mapping)
-                        )
-                    else:
-                        binding_ok = binding_ok and all(
-                            actual_child.get(key) == base_child.get(key)
-                            for key in ("args", "options", "request_validation")
-                        )
-                    passed = passed and binding_ok
-        if passed and isinstance(actual_plan, Mapping):
-            from .object_graph_paths import prepare_compound_path_context
-            def path_guard_read(uri, args, options):
-                result = read_call(uri, args, options)
-                child_readbacks.append({'role': 'compound-path-context-before', 'uri': uri,
-                    'args': args, 'options': options, 'result': result})
-                return result
-            try:
-                rebuilt_context = prepare_compound_path_context(actual_plan['calls'], read=path_guard_read)
-                context_unchanged = lifecycle_snapshot_equal(rebuilt_context, actual_plan.get('path_context'))
-                from .object_graph_paths import compound_phase_arguments
-                context_unchanged = context_unchanged and all(lifecycle_snapshot_equal(
-                    child.get('args'), compound_phase_arguments(actual_plan['calls'], index, rebuilt_context))
-                    for index, child in enumerate(actual_plan['calls']) if 'prepared_operation' in child)
-            except ValueError:
-                context_unchanged = False
-            passed = passed and context_unchanged
-            child_assertions.append({'name': 'compound original GUID ancestry is unchanged', 'passed': context_unchanged})
-        current_platform_children = [
-            child for child in actual_plan.get("calls", [])
-            if isinstance(child, Mapping)
-            and isinstance(child.get("prepared_operation"), Mapping)
-            and child["prepared_operation"].get("verification_plan", {}).get("kind") == "same-guid-property"
-            and child["prepared_operation"]["verification_plan"].get("platform") is None
-        ] if isinstance(actual_plan, Mapping) else []
-        if current_platform_children or "compound_current_platform" in pre_state:
-            expected_platform = pre_state.get("compound_current_platform")
-            actual_platform = None
-            context = None
-            if version != "2021.1" and _compound_platform_guid(expected_platform):
-                context = read_call(GET_PROJECT_INFO_URI, {}, {})
-                actual_platform = context.get("currentPlatformId") if isinstance(context, Mapping) else None
-                child_readbacks.append({"role": "compound-current-platform", "uri": GET_PROJECT_INFO_URI,
-                    "args": {}, "options": {}, "result": dict(context) if isinstance(context, Mapping) else context})
-            platform_unchanged = (_compound_project_platform(context, actual_platform)
-                                  and _same_identity(actual_platform, expected_platform))
-            passed = passed and platform_unchanged
-            child_assertions.append({"name": "compound omitted property platform unchanged", "passed": platform_unchanged,
-                                     "evidence": {"expected": expected_platform, "actual": actual_platform}})
-        platform_field_children = [child for child in actual_plan.get("calls", [])
-            if isinstance(child, Mapping) and isinstance(child.get("prepared_operation"), Mapping)
-            and child["prepared_operation"].get("verification_plan", {}).get("kind") in
-                {"same-guid-property", "same-guid-reference", "object-linked-state"}
-        ] if isinstance(actual_plan, Mapping) else []
-        if platform_field_children:
-            scope_bound = pre_state.get("compound_platform_scope_version") == 1
-            passed = passed and scope_bound
-            child_assertions.append({"name": "compound effective platform scopes were prepared", "passed": scope_bound})
-        aliases = pre_state.get("compound_platform_aliases", {})
-        if aliases:
-            context = read_call(GET_PROJECT_INFO_URI, {}, {})
-            rows = context.get("platforms") if isinstance(context, Mapping) else None
-            child_readbacks.append({"role": "compound-platform-aliases", "uri": GET_PROJECT_INFO_URI,
-                "args": {}, "options": {}, "result": dict(context) if isinstance(context, Mapping) else context})
-            for name, expected_id in aliases.items():
-                matches = [row for row in rows if isinstance(row, Mapping) and row.get("name") == name] if isinstance(rows, list) else []
-                unchanged = (len(matches) == 1 and _compound_project_platform(context, matches[0].get("id"))
-                             and _same_identity(matches[0].get("id"), expected_id))
-                passed = passed and unchanged
-                child_assertions.append({"name": "compound platform name still resolves to its sealed GUID", "passed": unchanged,
-                    "evidence": {"name": name, "expected": expected_id, "actual": matches}})
-        for guard in pre_state.get("compound_linkage_guards", []):
-            args = guard["args"]
-            result = read_call(OBJECT_IS_LINKED_URI, args, {})
-            actual_linked = result.get("linked") if isinstance(result, Mapping) else None
-            unchanged = type(actual_linked) is bool and actual_linked is guard["linked"]
-            passed = passed and unchanged
-            child_readbacks.append({"role": "compound-linkage", "uri": OBJECT_IS_LINKED_URI,
-                "args": dict(args), "options": {}, "result": dict(result) if isinstance(result, Mapping) else result})
-            child_assertions.append({"name": "compound field linkage unchanged", "passed": unchanged,
-                "evidence": {"args": dict(args), "expected": guard["linked"], "actual": actual_linked}})
-        assertions.append(
-            {
-                "name": "waapi.undoGroup execution plan still matches the immutable reviewed composite",
-                "passed": passed,
-                "evidence": {
-                    "expected_plan": base_plan,
-                    "actual_plan": actual_plan,
-                    "expected_dispatch": expected_dispatch,
-                    "actual_dispatch": dict(dispatch_payload),
-                },
-            }
+        return operation_undo_group.guard(
+            operation=operation, prepared=prepared, assertions=assertions, read_call=read_call,
+            build_plan=build_undo_group_execution_plan, validate_child=validate_prepared_roles,
         )
-        return {
-            "contract": ROLE_VALIDATION_CONTRACT,
-            "operation": operation,
-            "ok": passed,
-            "status": "valid" if passed else "repreview_required",
-            "assertions": [
-                _json_mapping(item) for item in (*assertions, *child_assertions)
-            ],
-            "readbacks": [_json_mapping(item) for item in child_readbacks],
-        }
     if operation == "waapi.call":
-        request_payload = prepared.get("request")
-        dispatch_payload = prepared.get("dispatch")
-        if not isinstance(request_payload, Mapping) or not isinstance(dispatch_payload, Mapping):
-            raise OperationContractError("INVALID_PREVIEW", "waapi.call preview lacks request or dispatch data.")
-        version = request_payload.get("version")
-        arguments = request_payload.get("arguments")
-        if not isinstance(version, str) or not isinstance(arguments, Mapping):
-            raise OperationContractError("INVALID_PREVIEW", "waapi.call preview lacks versioned arguments.")
-        api, call_args, call_options, execution_contract = _public_call_arguments(version, arguments)
-        if api == TRANSPORT_EXECUTE_ACTION_URI:
-            from .transport_action import snapshot as transport_action_snapshot
-            def action_guard_read(uri, args, options):
-                result = read_call(uri, args, options)
-                readbacks.append({"uri": uri, "args": dict(args), "options": dict(options), "result": result})
-                return result
-            before = prepared.get("pre_state", {}).get("transport_action_before")
-            try:
-                current = transport_action_snapshot(call_args, version=version, read=action_guard_read)
-            except (ValueError, SemanticValidationError) as exc:
-                current = {"error": str(exc)}
-            if not isinstance(before, Mapping) or dict(before) != current:
-                return {"contract": ROLE_VALIDATION_CONTRACT, "operation": operation, "ok": False,
-                    "status": "repreview_required", "assertions": [{"name": "Transport targets and toggle prestate remain unchanged",
-                        "passed": False, "evidence": {"expected": before, "actual": current,
-                            "transport_mutation_dispatched": False}}], "readbacks": readbacks}
-        if api == SAVE_CAPTURE_URI:
-            try:
-                validate_capture_artifact(prepared.get("verification_plan", {}), call_args,
-                    arguments["io_root"], execution_contract["io_audit"], version)
-            except SoundBankContractError as exc:
-                raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        if api == "ak.wwise.core.blendContainer.addAssignment" and "blend_assignment" in prepared.get("pre_state", {}):
-            from .blend_assignment import observe as observe_blend, materialize_index, BlendAssignmentError
-            plan = prepared.get("pre_state", {}).get("blend_assignment")
-            if not isinstance(plan, Mapping):
-                raise OperationContractError("INVALID_PREVIEW", "Blend assignment lacks its immutable observation")
-            try:
-                current = observe_blend(call_args["object"], call_args["child"], read=read_call, version=version)
-            except BlendAssignmentError as exc:
-                raise OperationContractError("STALE_BLEND_ASSIGNMENT", str(exc)) from exc
-            if any(current[key] != value for key, value in plan["before"].items() if key != "native_assignments"):
-                raise OperationContractError("STALE_BLEND_ASSIGNMENT", "Blend identities, owner membership or assignments changed after Preview")
-            call_args = materialize_index(call_args, len(current["assignments"]))
-        if api == "ak.wwise.core.audio.setConversionPlugin":
-            from .conversion_plugin import PLAN_CONTRACT, observe as observe_conversion, ConversionPluginError
-            plan = prepared.get("pre_state", {}).get("conversion_plugin")
-            if not isinstance(plan, Mapping) or plan.get("contract") != PLAN_CONTRACT:
-                raise OperationContractError("INVALID_PREVIEW", "Conversion setter requires a new result-only Preview; historical placement previews cannot execute")
-            try:
-                current = observe_conversion(call_args, read=read_call, version=version)
-            except ConversionPluginError as exc:
-                raise OperationContractError("STALE_CONVERSION_PLUGIN", str(exc)) from exc
-            if current != plan["before"]:
-                raise OperationContractError("STALE_CONVERSION_PLUGIN", "Conversion, platform catalog or installed class changed after Preview")
-        if api in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI}:
-            from .runtime_log_effects import channel_snapshot, same_channel_contents
-            before = prepared.get("pre_state", {}).get("log_channel_before")
-            plan = prepared.get("verification_plan", {})
-            try:
-                current = channel_snapshot(read_call(LOG_GET_URI, {"channel": call_args.get("channel", "general")}, {}), version=version)
-            except OperationContractError:
-                raise
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_LOG_OBSERVATION", "Current log channel did not match its pinned native schema.") from exc
-            if current["outcome"] != "complete":
-                raise OperationContractError("LOG_OBSERVATION_TOO_LARGE", "Current log channel exceeds the complete observation policy.", details=current)
-            if not isinstance(before, Mapping) or not same_channel_contents(before, current) or plan.get("kind") != "log-channel-effect":
-                raise OperationContractError("STALE_LOG_CHANNEL", "Log channel changed after Preview; inspect and preview again before changing it.")
-        if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
-            from .remote_transition import remote_connection_snapshot
-            before = prepared.get("pre_state", {}).get("remote_connection_before")
-            try:
-                current = remote_connection_snapshot(version, read_call)
-            except (ValueError, SemanticValidationError) as exc:
-                raise OperationContractError("INVALID_REMOTE_CONNECTION_OBSERVATION", str(exc)) from exc
-            readbacks.append({"uri": REMOTE_GET_CONNECTION_STATUS_URI, "args": {}, "options": {}, "result": current})
-            if not isinstance(before, Mapping) or dict(before) != current:
-                raise OperationContractError("STALE_REMOTE_CONNECTION", "Remote connection changed after Preview; inspect and preview again.",
-                    details={"expected": before, "actual": current, "remote_mutation_dispatched": False})
-        if arguments.get("provider_profile_binding") is not None:
-            operation_source_control.guard_provider(
-                arguments=arguments, prepared=prepared,
-            )
-        if api in operation_project_files.PREPARED_URIS:
-            operation_project_files.guard(api, call_args, execution_contract, version, prepared)
-        if api == operation_tone.TONE_URI:
-            operation_tone.guard(
-                prepared=prepared, call_args=call_args, execution_contract=execution_contract, version=version,
-            )
-        if api in LAYOUT_MUTATION_URIS:
-            operation_authoring_layout.guard(
-                api=api, arguments=arguments, prepared=prepared, call_args=call_args, read_call=read_call, readbacks=readbacks,
-            )
-        if api == 'ak.wwise.ui.model.setState':
-            operation_authoring_model.guard(
-                prepared=prepared, call_args=call_args, read_call=read_call,
-            )
-        expected = {"uri": api, "args": dict(call_args), "options": dict(call_options)}
-        actual = {
-            "uri": dispatch_payload.get("uri"),
-            "args": dispatch_payload.get("args"),
-            "options": dispatch_payload.get("options"),
-        }
-        passed = actual == expected
-        assertions.append(
-            {
-                "name": "waapi.call dispatch still matches the reviewed versioned contract",
-                "passed": passed,
-                "evidence": {
-                    "expected": expected,
-                    "actual": actual,
-                    "route": execution_contract["route"],
-                },
-            }
+        return operation_manifest_call.guard(
+            prepared=prepared, operation=operation, roles=roles, read_call=read_call,
+            history_resolver=history_resolver, parse_call=_public_call_arguments,
         )
-        if arguments.get("history_binding") is not None:
-            from .edit_history_business import observe_history_state, resolved_prepared_history
-            try:
-                history_binding = resolved_prepared_history(prepared, history_resolver)
-                history_observation = (observe_history_state(history_binding, after_action=False, read=read_call)
-                    if history_binding["source_receipt"] is not None else {"matches": True, "readbacks": [], "effect_expectation": "none"})
-            except ValueError as exc:
-                history_observation = {"matches": False, "error": str(exc), "readbacks": getattr(exc, "readbacks", [])}
-            unchanged = history_observation["matches"]
-            passed = passed and unchanged
-            readbacks.extend(history_observation["readbacks"])
-            assertions.append({"name": "owned history expectation scoped prestate unchanged", "passed": unchanged,
-                "evidence": history_observation})
-        if arguments.get("source_control_binding") is not None:
-            binding_unchanged = operation_source_control.guard_files(
-                api=api, arguments=arguments, prepared=prepared, read_call=read_call, readbacks=readbacks, assertions=assertions,
-            )
-            passed = passed and binding_unchanged
-        role_snapshots: list[tuple[str, Any, Mapping[str, Any]]] = []
-        for role, snapshot_value in roles.items():
-            if not isinstance(snapshot_value, Mapping):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    f"Resolved role {role!r} is malformed.",
-                )
-            object_id = snapshot_value.get("object")
-            expected_row = snapshot_value.get("row")
-            if object_id is None or not isinstance(expected_row, Mapping):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    f"Resolved role {role!r} lacks object/row evidence.",
-                )
-            _identity_key(object_id)
-            role_snapshots.append((str(role), object_id, expected_row))
-        if role_snapshots:
-            role_batch = _bounded_multi_identity_read(
-                [object_id for _, object_id, _ in role_snapshots],
-                fields=operation_project_setting.role_fields(prepared),
-                read=read_call,
-                context="Prepared waapi.call business role validation",
-            )
-            readbacks.append(
-                {
-                    "role": "resolved-roles",
-                    "roles": [role for role, _, _ in role_snapshots],
-                    "uri": OBJECT_GET_URI,
-                    "args": role_batch["args"],
-                    "options": role_batch["options"],
-                    "result": role_batch["result"],
-                }
-            )
-            passed = passed and role_batch["exact"]
-            assertions.append(
-                {
-                    "name": "waapi.call resolved role GUID batch is exact",
-                    "passed": role_batch["exact"],
-                    "evidence": {
-                        "requested_unique_ids": role_batch["args"]["from"]["id"],
-                        "missing_ids": role_batch["missing_ids"],
-                        "duplicate_ids": role_batch["duplicate_ids"],
-                        "extra_rows": role_batch["extra_rows"],
-                        "malformed_rows": role_batch["malformed_rows"],
-                    },
-                }
-            )
-            for role, object_id, expected_row in role_snapshots:
-                rows = role_batch["rows_by_key"].get(_identity_key(object_id), [])
-                role_passed = len(rows) == 1
-                if role_passed:
-                    actual = rows[0]
-                    role_passed = all(
-                        (
-                            _same_identity(actual.get(field_name), expected_row.get(field_name))
-                            if field_name == "id"
-                            else actual.get(field_name) == expected_row.get(field_name)
-                        )
-                        for field_name in ("id", "name", "type", "path")
-                        if field_name in expected_row
-                    )
-                passed = passed and role_passed
-                assertions.append(
-                    {
-                        "name": f"waapi.call {role} identity is unchanged",
-                        "passed": role_passed,
-                        "evidence": {
-                            "expected": dict(expected_row),
-                            "actual": rows,
-                        },
-                    }
-                )
-        source_guard = prepared.get("pre_state", {}).get("active_source_plugin_binding")
-        if source_guard is not None:
-            unchanged = operation_project_setting.guard_source(
-                source_guard=source_guard, role_batch=role_batch, read_call=read_call,
-                readbacks=readbacks, call_args=call_args, assertions=assertions,
-            )
-            passed = passed and unchanged
-        return {
-            "contract": ROLE_VALIDATION_CONTRACT,
-            "operation": operation,
-            "ok": passed,
-            "status": "valid" if passed else "repreview_required",
-            "assertions": [_json_mapping(item) for item in assertions],
-            "readbacks": [_json_mapping(item) for item in readbacks] if api in LAYOUT_MUTATION_URIS or arguments.get("source_control_binding") is not None or arguments.get("history_binding") is not None or source_guard is not None else [],
-        }
     if operation in UI_COMMAND_OPERATIONS:
         operation_ui_command_workflow.guard(
             operation, prepared, parse_request=parse_operation_request,
@@ -3246,16 +1823,7 @@ def verify_prepared_operation(
             {key: value for key, value in platform_observation.items() if key != "readbacks"})
 
     def check_result_schema(uri: str, version: str) -> None:
-        try:
-            validation = validate_semantic_result(
-                uri,
-                execution_result.get("result"),
-                version=version,
-            )
-        except SemanticValidationError as exc:
-            check("WAAPI result matches the packaged reflected schema", False, exc.as_dict())
-        else:
-            check("WAAPI result matches the packaged reflected schema", True, validation.as_dict())
+        operation_result_schema.check_result(uri, version, execution_result=execution_result, check=check)
 
     def verified_readback(
         uri: str,
@@ -3263,26 +1831,9 @@ def verify_prepared_operation(
         *,
         version: str,
     ) -> Mapping[str, Any]:
-        result = read_call(uri, args, {})
-        if not isinstance(result, Mapping):
-            raise OperationContractError(
-                "INVALID_READBACK",
-                f"{uri} verification result must be an object.",
-                details={"actual_type": type(result).__name__},
-            )
-        normalized = dict(result)
-        readbacks.append({"uri": uri, "args": dict(args), "options": {}, "result": normalized})
-        try:
-            validation = validate_semantic_result(uri, normalized, version=version)
-        except SemanticValidationError as exc:
-            check(f"{uri} readback matches the packaged reflected schema", False, exc.as_dict())
-        else:
-            check(
-                f"{uri} readback matches the packaged reflected schema",
-                True,
-                validation.as_dict(),
-            )
-        return normalized
+        return operation_result_schema.verified_readback(
+            uri, args, version=version, read_call=read_call, readbacks=readbacks, check=check,
+        )
 
     curve_type_cache: dict[str, Any] = {}
     for expected in prepared.get("pre_state", {}).get("inline_curve_guards", []):
@@ -3311,199 +1862,14 @@ def verify_prepared_operation(
             plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
         )
     elif kind == "undo-group-result-schemas":
-        version = plan.get("version")
-        execution_plan = plan.get("execution_plan")
-        compound_payload = execution_result.get("result")
-        if (
-            not isinstance(version, str)
-            or not isinstance(execution_plan, Mapping)
-            or not isinstance(compound_payload, Mapping)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Undo Group verification lacks a versioned execution plan or recorded compound result.",
-            )
-        raw_phases = compound_payload.get("phases")
-        phases = raw_phases if isinstance(raw_phases, list) else []
-        inner_plan = execution_plan.get("calls")
-        if not isinstance(inner_plan, list):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Undo Group execution plan lacks its inner call list.",
-            )
-        expected_uris = [UNDO_BEGIN_GROUP_URI]
-        expected_uris.extend(
-            item.get("api") for item in inner_plan if isinstance(item, Mapping)
-        )
-        expected_uris.append(UNDO_END_GROUP_URI)
-        actual_uris = [
-            phase.get("uri") if isinstance(phase, Mapping) else None
-            for phase in phases
-        ]
-        check(
-            "Undo Group recorded the exact immutable phase order",
-            actual_uris == expected_uris,
-            {"expected": expected_uris, "actual": actual_uris},
-        )
-        partial_schema = False
-        child_business_state_verified = True
-        verified_child_count = 0
-        if actual_uris == expected_uris:
-            for index, phase in enumerate(phases):
-                if not isinstance(phase, Mapping):
-                    check(f"Undo Group phase {index} is structured", False, phase)
-                    continue
-                dispatch_result = phase.get("dispatch_result")
-                uri = phase.get("uri")
-                if not isinstance(dispatch_result, Mapping) or not isinstance(uri, str):
-                    check(
-                        f"Undo Group phase {index} recorded a structured dispatch result",
-                        False,
-                        dict(phase),
-                    )
-                    continue
-                check(
-                    f"Undo Group phase {index} dispatch succeeded",
-                    dispatch_result.get("ok") is True,
-                    {"uri": uri, "error_code": dispatch_result.get("error_code")},
-                )
-                try:
-                    validation = validate_semantic_result(
-                        uri,
-                        dispatch_result.get("result"),
-                        version=version,
-                    )
-                except SemanticValidationError as exc:
-                    check(
-                        f"Undo Group phase {index} result matches the packaged reflected schema",
-                        False,
-                        exc.as_dict(),
-                    )
-                else:
-                    partial_schema = partial_schema or bool(validation.unresolved_refs)
-                    check(
-                        f"Undo Group phase {index} result matches the packaged reflected schema",
-                        True,
-                        validation.as_dict(),
-                    )
-            path_context = execution_plan.get('path_context')
-            created_children = ()
-            if path_context is not None:
-                from .object_graph_paths import compound_created_child_roots
-                created_children = compound_created_child_roots(inner_plan, phases)
-            if path_context is not None:
-                from .object_graph_paths import compound_expected_context, observe_compound_path_context
-                path_context = compound_expected_context(path_context, inner_plan)
-                context_assertion, context_read = observe_compound_path_context(path_context, read=read_call)
-                assertions.append(context_assertion)
-                readbacks.append(context_read)
-            for index, child_plan in enumerate(inner_plan):
-                if not isinstance(child_plan, Mapping):
-                    child_business_state_verified = False
-                    continue
-                prepared_child = child_plan.get("prepared_operation")
-                child_phase = phases[index + 1]
-                dispatch_result = (
-                    child_phase.get("dispatch_result")
-                    if isinstance(child_phase, Mapping)
-                    else None
-                )
-                if not isinstance(prepared_child, Mapping) or not isinstance(
-                    dispatch_result, Mapping
-                ):
-                    child_business_state_verified = False
-                    continue
-                phase_path_context = None
-                if path_context is not None or prepared_child.get('pre_state', {}).get('owned_result_stages'):
-                    from .object_graph_paths import compound_rename_edits
-                    phase_path_context = {'edits': compound_rename_edits(inner_plan[:index + 1])}
-                child_verification = verify_prepared_operation(
-                    prepared_child,
-                    execution_result=dispatch_result,
-                    read_call=read_call,
-                    compound_path_context=path_context,
-                    compound_created_children=created_children,
-                    compound_phase_path_context=phase_path_context,
-                )
-                verified_child_count += 1
-                child_business_state_verified = (
-                    child_business_state_verified
-                    and child_verification.business_state_verified
-                )
-                assertion_start, readback_start = len(assertions), len(readbacks)
-                assertions.extend(
-                    {
-                        **dict(assertion),
-                        "compound_child_index": index,
-                        "name": (
-                            f"Undo Group child[{index}] "
-                            f"{assertion.get('name', 'postcondition')}"
-                        ),
-                    }
-                    for assertion in child_verification.assertions
-                )
-                readbacks.extend(
-                    {
-                        **dict(readback),
-                        "compound_child_index": index,
-                    }
-                    for readback in child_verification.readbacks
-                )
-                # The parent owns these exact flattened ranges. No independent
-                # child transaction or inferred after-state is manufactured.
-                child_header = child_verification.as_dict()
-                child_header.pop("assertions")
-                child_header.pop("readbacks")
-                assertions.append({
-                    "name": f"Undo Group child[{index}] actual observation association",
-                    "kind": "compound_child_observation",
-                    "passed": child_verification.business_state_verified,
-                    "evidence": {
-                        "index": index,
-                        "prepared_sha256": canonical_sha256(prepared_child),
-                        **({'path_context_sha256': canonical_sha256(path_context),
-                            'phase_args_sha256': canonical_sha256(child_plan['args']),
-                            'created_children_sha256': canonical_sha256(created_children)} if path_context is not None else {}),
-                        "dispatch_sha256": canonical_sha256(dispatch_result),
-                        "verification": child_header,
-                        "assertions": {"start": assertion_start, "count": len(assertions) - assertion_start,
-                            "sha256": canonical_sha256(assertions[assertion_start:])},
-                        "readbacks": {"start": readback_start, "count": len(readbacks) - readback_start,
-                            "sha256": canonical_sha256(readbacks[readback_start:])},
-                    },
-                })
-
-        business_state_verified = (
-            child_business_state_verified
-            and verified_child_count == len(inner_plan)
-        )
-        success_status = (
-            "verified" if business_state_verified else "result_schema_checked"
-        )
-        verification_strength = (
-            "compound_child_readback"
-            if business_state_verified
-            else "compound_mixed_child_verification"
-            if verified_child_count
-            else (
-                "partial_reflected_schema"
-                if partial_schema
-                else "complete_reflected_schema"
-            )
+        success_status, verification_strength, business_state_verified = operation_undo_group.verify(
+            plan=plan, execution_result=execution_result, read_call=read_call, check=check,
+            assertions=assertions, readbacks=readbacks, verify_child=verify_prepared_operation,
         )
     elif kind == "profiler-capture-artifact":
-        check_result_schema(plan["uri"], plan["version"])
-        business_state_verified = False
-        verification_strength = "profiler_capture_artifact"
-        try:
-            observed = verify_capture_artifact(plan)
-        except SoundBankContractError as exc:
-            check("Exact authorized capture artifact can be observed safely", False, exc.as_dict())
-        else:
-            readbacks.append(observed)
-            check("Exact authorized capture artifact was created or changed and is nonempty",
-                observed["changed"] and observed["nonempty"], observed)
-            business_state_verified = all(item.get("passed") is True for item in assertions)
+        success_status, verification_strength, business_state_verified = operation_profiler.verify_capture(
+            plan=plan, assertions=assertions, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == 'tone-wav-artifact':
         success_status, verification_strength, business_state_verified = operation_tone.verify(
             plan, check_result_schema=check_result_schema, check=check, assertions=assertions, readbacks=readbacks,
@@ -3521,78 +1887,18 @@ def verify_prepared_operation(
             plan, pre_state=pre_state, execution_result=execution_result, check_result_schema=check_result_schema, check=check, readbacks=readbacks,
         )
     elif kind == "soundengine-state-effect":
-        check_result_schema(plan["uri"], plan["version"])
-        roles = validate_prepared_roles(prepared, read_call=read_call)
-        readbacks.extend(roles.get("readbacks", ()))
-        check("Exact bound group and value identities still match the immutable Preview", roles.get("ok") is True, roles)
-        if roles.get("ok") is True:
-            # The matching getState documentation permits a brief asynchronous
-            # update delay. Observe once after a bounded 10ms settling interval;
-            # neither the original write nor a mismatching observation is retried.
-            time.sleep(plan["observation_delay_seconds"])
-            observed = read_call(plan["getter_uri"], plan["getter_args"], plan["getter_options"])
-            readbacks.append({"uri": plan["getter_uri"], "args": plan["getter_args"],
-                "options": plan["getter_options"], "result": observed})
-            try:
-                validation = validate_semantic_result(plan["getter_uri"], observed, version=plan["version"])
-            except SemanticValidationError as exc:
-                check("Independent SoundEngine observation matches its reflected result contract", False, exc.as_dict())
-            else:
-                check("Independent SoundEngine observation matches its reflected result contract", True, validation.as_dict())
-            value = observed.get("return") if isinstance(observed, Mapping) else None
-            actual_id = value.get("id") if isinstance(value, Mapping) else None
-            check("Independent runtime group value matches the requested State or Switch identity",
-                _valid_object_id(actual_id) and _same_identity(actual_id, plan["expected_value_id"]),
-                {"expected_value_id": plan["expected_value_id"], "actual_value_id": actual_id,
-                    "scope": plan["getter_args"]})
-        verification_strength = "independent_soundengine_state_observation"
+        verification_strength = operation_soundengine.verify(
+            prepared=prepared, plan=plan, read_call=read_call, readbacks=readbacks,
+            check=check, check_result_schema=check_result_schema, validate_roles=validate_prepared_roles,
+        )
     elif kind == "blend-assignment":
-        from .blend_assignment import observe as observe_blend, compare as compare_blend, BlendAssignmentError
-        check_result_schema(str(plan["uri"]), str(plan["version"]))
-        def blend_read(uri, args, options):
-            result = read_call(uri, args, options)
-            readbacks.append({"uri": uri, "args": dict(args), "options": dict(options), "result": result})
-            return result
-        try:
-            after = observe_blend(plan["before"]["track"]["id"], plan["before"]["child"]["id"], read=blend_read, version=plan["version"])
-        except BlendAssignmentError as exc:
-            check("Complete indexed Blend assignment readback is available", False, {"error": str(exc)})
-        else:
-            for item in compare_blend(plan, after):
-                check(item["name"], item["passed"], item.get("evidence", {}))
-        business_state_verified = not plan["verification_scope"]["unobserved"]
-        success_status = "verified" if business_state_verified else "result_schema_checked"
-        verification_strength = "blend_assignment_order_and_observed_preservation" if business_state_verified else "blend_assignment_partial_observation"
+        success_status, verification_strength, business_state_verified = operation_blend_assignment.verify(
+            plan=plan, read_call=read_call, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == "result-schema":
-        success_status = "result_schema_checked"
-        business_state_verified = False
-        uri = plan.get("uri")
-        version = plan.get("version")
-        if not isinstance(uri, str) or not isinstance(version, str):
-            raise OperationContractError("INVALID_PREVIEW", "result-schema verification lacks uri/version.")
-        try:
-            validation = validate_semantic_result(
-                uri,
-                execution_result.get("result"),
-                version=version,
-            )
-        except SemanticValidationError as exc:
-            check(
-                "WAAPI result matches the packaged reflected schema",
-                False,
-                exc.as_dict(),
-            )
-        else:
-            verification_strength = (
-                "partial_reflected_schema"
-                if validation.unresolved_refs
-                else "complete_reflected_schema"
-            )
-            check(
-                "WAAPI result matches the packaged reflected schema",
-                True,
-                validation.as_dict(),
-            )
+        success_status, verification_strength, business_state_verified = operation_result_schema.verify_only(
+            plan=plan, execution_result=execution_result, check=check,
+        )
     elif kind == "authoring-model-state":
         success_status, verification_strength, business_state_verified = operation_authoring_model.verify(
             plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
@@ -3611,257 +1917,33 @@ def verify_prepared_operation(
             read_object=read_object, check_result_schema=check_result_schema, check=check,
         )
     elif kind == "remote-connection-state":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        expected_connected = plan.get("expected_connected")
-        if (
-            uri not in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}
-            or not isinstance(version, str)
-            or not isinstance(expected_connected, bool)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Remote connection verification lacks a valid uri/version/postcondition.",
-            )
-        check_result_schema(str(uri), version)
-        status = verified_readback(REMOTE_GET_CONNECTION_STATUS_URI, {}, version=version)
-        actual_connected = status.get("isConnected")
-        check(
-            "remote connection state matches the requested postcondition",
-            isinstance(actual_connected, bool) and actual_connected is expected_connected,
-            {"expected": expected_connected, "actual": actual_connected, "status": status.get("status")},
+        success_status, verification_strength, business_state_verified = operation_remote.verify(
+            plan=plan, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+            verified_readback=verified_readback,
         )
-        if expected_connected:
-            from .remote_transition import DISCOVERY_URI, needs_remote_discovery, observe_remote_target
-            target = plan.get("expected_target")
-            if not isinstance(target, Mapping) or not isinstance(target.get("host"), str):
-                raise OperationContractError("INVALID_PREVIEW", "Remote verification lacks the exact requested target.")
-            discovery = (verified_readback(DISCOVERY_URI, {}, version=version)
-                if actual_connected is True and isinstance(status.get("console"), Mapping) and needs_remote_discovery(target) else None)
-            observation = observe_remote_target(target, status, discovery=discovery)
-            readbacks.append({"kind": "remote-target-observation", **observation})
-            for observed_check in observation["checks"]:
-                check(f"remote target {observed_check['field']} matches the requested identity", observed_check["passed"], observed_check)
-            if observation["unresolved"]:
-                business_state_verified = False
-                success_status = "result_schema_checked"
-                verification_strength = "partial_remote_target_observation"
     elif kind == "log-channel-effect":
-        from .runtime_log_effects import channel_snapshot, compare_channel
-        uri, version = plan.get("uri"), plan.get("version")
-        before = (pre_state or {}).get("log_channel_before")
-        if uri not in {LOG_ADD_ITEM_URI, LOG_CLEAR_URI} or version not in {"2023.1", "2024.1", "2025.1"} or not isinstance(before, Mapping) or before.get("outcome") != "complete" or type(plan.get("console")) is not bool:
-            raise OperationContractError("INVALID_PREVIEW", "Log effect verification lacks its bounded channel prestate and host.")
-        business_state_verified = False
-        verification_strength = "bounded_log_channel_observation"
-        check_result_schema(uri, version)
-        if all(item["passed"] for item in assertions) and plan['console'] and plan.get('native_observation_support', {}).get('state') == 'supported' and uri == LOG_ADD_ITEM_URI:
-            from .runtime_log_observer import event_observation
-            verification_strength = 'bounded_execute_time_log_event'
-            try:
-                observation = event_observation(execution_result, plan)
-            except (ValueError, SemanticValidationError):
-                check('Execute-time log event matches its pinned publish schema', False, {})
-                observation = {'outcome': 'malformed_event', 'effect_observed': False}
-            check('Execute-time log observer integrity and unsubscribe succeeded',
-                observation['outcome'] not in {'console_event_cleanup_failed', 'malformed_event',
-                    'overflow', 'invalid_event_ingress', 'console_event_mismatch'},
-                {'outcome': observation['outcome']})
-            readbacks.append({'kind': 'log-channel-observation', **observation})
-            business_state_verified = observation['effect_observed']
-            if not business_state_verified:
-                success_status = 'result_schema_checked'
-        elif all(item["passed"] for item in assertions):
-            try:
-                after = channel_snapshot(read_call(LOG_GET_URI, {"channel": plan["channel"]}, {}), version=version)
-            except OperationContractError:
-                raise
-            except (ValueError, SemanticValidationError) as exc:
-                check("Log channel readback matches its pinned schema", False, {"outcome": "malformed"})
-                readbacks.append({"kind": "log-channel-observation", "outcome": "malformed", "effect_observed": False})
-            else:
-                observation = compare_channel(plan, before, after)
-                readbacks.append({"kind": "log-channel-observation", **observation, "post_channel": after})
-                business_state_verified = observation["effect_observed"]
-                if not business_state_verified:
-                    success_status = "result_schema_checked"
+        success_status, verification_strength, business_state_verified = operation_log.verify(
+            plan=plan, pre_state=pre_state, execution_result=execution_result, read_call=read_call,
+            assertions=assertions, readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == "profiler-user-cursor":
-        uri, version = plan.get("uri"), plan.get("version")
-        if uri not in {PROFILER_MOVE_CURSOR_URI, PROFILER_SET_CURSOR_TIME_URI} or version != "2025.1":
-            raise OperationContractError("INVALID_PREVIEW", "Profiler cursor verification lacks its matching URI/version.")
-        business_state_verified = False
-        verification_strength = "independent_profiler_user_cursor_observation"
-        check_result_schema(uri, version)
-        returned_time = _execution_payload(execution_result).get("return")
-        valid_time = type(returned_time) is int and returned_time >= -1
-        check("Profiler control returned an available time or the unavailable sentinel", valid_time,
-            {"returned_time_ms": returned_time})
-        if valid_time and all(item["passed"] for item in assertions):
-            # One independent observation only. Native snapping, endpoints and
-            # concurrent cursor changes do not imply the requested time survives.
-            observed = verified_readback(PROFILER_GET_CURSOR_TIME_URI, {"cursor": "user"}, version=version)
-            observed_time = observed.get("return")
-            valid_observed_time = type(observed_time) is int and observed_time >= -1
-            check("Profiler user-cursor read returned an available time or the unavailable sentinel", valid_observed_time,
-                {"observed_time_ms": observed_time})
-            observation = {"kind": "profiler-user-cursor-observation", "returned_time_ms": returned_time,
-                "observed_time_ms": observed_time, "capture_data_verified": False,
-                "outcome": "malformed"}
-            if valid_observed_time and all(item["passed"] for item in assertions):
-                if returned_time == -1 or observed_time == -1:
-                    success_status = "result_schema_checked"
-                    observation["outcome"] = "unavailable"
-                else:
-                    matches = returned_time == observed_time
-                    observation["outcome"] = "matched" if matches else "changed"
-                    check("Independent user-cursor time matches the control's returned snapped time", matches,
-                        {"returned_time_ms": returned_time, "observed_time_ms": observed_time})
-                    business_state_verified = matches and all(item["passed"] for item in assertions)
-            readbacks.append(observation)
+        success_status, verification_strength, business_state_verified = operation_profiler.verify_cursor(
+            plan=plan, execution_result=execution_result, assertions=assertions, readbacks=readbacks,
+            check=check, check_result_schema=check_result_schema, verified_readback=verified_readback,
+        )
     elif kind == "transport-action-state":
-        from .transport_action import expected_state, snapshot as transport_action_snapshot
-        uri, version, action = plan.get("uri"), plan.get("version"), plan.get("action")
-        before = plan.get("before")
-        if (uri != TRANSPORT_EXECUTE_ACTION_URI or not isinstance(version, str)
-                or action not in {"play", "stop", "pause", "playStop", "playDirectly"}
-                or not isinstance(before, Mapping) or not isinstance(before.get("targets"), list)):
-            raise OperationContractError("INVALID_PREVIEW", "Transport action lacks its bound URI/version/action/targets.")
-        business_state_verified = False
-        success_status = "result_schema_checked"
-        verification_strength = "bounded_transport_state_observation"
-        check_result_schema(uri, version)
-        args = {"action": "stop", **({"transport": plan["transport_id"]} if "transport_id" in plan else {})}
-        def action_read(uri, args, options):
-            return verified_readback(uri, args, version=version)
-        try:
-            current = transport_action_snapshot(args, version=version, read=action_read)
-        except OperationContractError:
-            raise
-        except (ValueError, SemanticValidationError) as exc:
-            check("Transport target associations remain observable", False, {"error": str(exc)})
-            current = {"scope": before.get("scope"), "targets": []}
-        expected_rows = [{key: row[key] for key in ("transport", "object", "gameObject")} for row in before["targets"]]
-        same_targets = expected_rows == current["targets"] and before.get("scope") == current.get("scope")
-        check("Transport target associations match the bounded Preview scope", same_targets,
-            {"before": expected_rows, "observed": current["targets"]})
-        observation = {"kind": "transport-action-observation", "action": action,
-            "scope": before.get("scope"), "membership_matches": same_targets, "targets": []}
-        if same_targets:
-            for target in before["targets"]:
-                native_id = target["transport"]
-                observed = verified_readback(TRANSPORT_GET_STATE_URI, {"transport": native_id}, version=version)
-                state = observed.get("state")
-                expected, unresolved = expected_state(action, target)
-                valid_state = isinstance(state, str) and state in TRANSPORT_STATES
-                check("Selected transport has a valid observed state", valid_state, {"transport": native_id, "state": state})
-                outcome = ("malformed" if not valid_state else "semantics_unresolved" if unresolved else
-                    "matched" if state == expected else "transient_play_unobserved" if expected == "playing" else "different_state")
-                if outcome == "different_state":
-                    check("Selected transport matches the requested state at observation", False,
-                        {"transport": native_id, "expected": expected, "observed": state})
-                observation["targets"].append({"transport": native_id, "before_state": target.get("state"),
-                    "expected_state": expected, "observed_state": state, "outcome": outcome,
-                    **({"unresolved": unresolved} if unresolved else {})})
-        readbacks.append(observation)
-        business_state_verified = (bool(observation["targets"]) and same_targets
-            and all(row["outcome"] == "matched" for row in observation["targets"])
-            and all(item["passed"] for item in assertions))
-        success_status = "verified" if business_state_verified else "result_schema_checked"
+        success_status, verification_strength, business_state_verified = operation_transport.verify_action(
+            plan=plan, assertions=assertions, readbacks=readbacks, check=check,
+            check_result_schema=check_result_schema, verified_readback=verified_readback,
+        )
     elif kind == "transport-created":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        expected_object = plan.get("expected_object_id")
-        expected_game_object = plan.get("expected_game_object_id")
-        if (
-            uri != TRANSPORT_CREATE_URI
-            or not isinstance(version, str)
-            or not isinstance(expected_object, str)
-            or _PLUGIN_GUID.fullmatch(expected_object) is None
-            or ("expected_game_object_id" in plan and (
-                type(expected_game_object) is not int
-                or not 0 <= expected_game_object <= 0xFFFFFFFFFFFFFFFF
-            ))
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Transport creation verification lacks its URI, version, selected object GUID, or explicit Game Object ID.",
-            )
-        check_result_schema(uri, version)
-        transport_id = _execution_payload(execution_result).get("transport")
-        valid_transport_id = _valid_transport_id(transport_id)
-        check(
-            "transport.create returned a uint32 transport ID",
-            valid_transport_id,
-            {"transport": transport_id},
+        operation_transport.verify_creation(
+            plan=plan, execution_result=execution_result, check=check,
+            check_result_schema=check_result_schema, verified_readback=verified_readback,
         )
-        if valid_transport_id:
-            transport_list = verified_readback(TRANSPORT_GET_LIST_URI, {}, version=version)
-            rows, list_shape_ok = _transport_list_rows(transport_list)
-            check(
-                "transport.getList returned transport rows with valid IDs",
-                list_shape_ok,
-                {"list": transport_list.get("list")},
-            )
-            matches = [row for row in rows if row.get("transport") == transport_id]
-            check(
-                "created transport ID appears exactly once in transport.getList",
-                list_shape_ok and len(matches) == 1,
-                {"transport": transport_id, "matches": matches},
-            )
-            if list_shape_ok and len(matches) == 1:
-                actual_object = matches[0].get("object")
-                check(
-                    "created transport controls the selected object GUID",
-                    isinstance(actual_object, str)
-                    and _PLUGIN_GUID.fullmatch(actual_object) is not None
-                    and _same_identity(actual_object, expected_object),
-                    {"expected": expected_object, "actual": actual_object},
-                )
-                if "expected_game_object_id" in plan:
-                    actual_game_object = matches[0].get("gameObject")
-                    check(
-                        "created transport uses the explicit Game Object ID",
-                        type(actual_game_object) is int
-                        and actual_game_object == expected_game_object,
-                        {"expected": expected_game_object, "actual": actual_game_object},
-                    )
-            transport_state = verified_readback(
-                TRANSPORT_GET_STATE_URI,
-                {"transport": transport_id},
-                version=version,
-            )
-            state = transport_state.get("state")
-            check(
-                "created transport ID resolves through transport.getState",
-                isinstance(state, str) and state in TRANSPORT_STATES,
-                {"transport": transport_id, "state": state},
-            )
     elif kind == "transport-destroyed":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        transport_id = plan.get("transport_id")
-        if (
-            uri != TRANSPORT_DESTROY_URI
-            or not isinstance(version, str)
-            or not _valid_transport_id(transport_id)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Transport destruction verification lacks a valid uri/version/transport ID.",
-            )
-        check_result_schema(uri, version)
-        transport_list = verified_readback(TRANSPORT_GET_LIST_URI, {}, version=version)
-        rows, list_shape_ok = _transport_list_rows(transport_list)
-        check(
-            "transport.getList returned transport rows with valid IDs",
-            list_shape_ok,
-            {"list": transport_list.get("list")},
-        )
-        matches = [row for row in rows if row.get("transport") == transport_id]
-        check(
-            "destroyed transport ID is absent from transport.getList",
-            list_shape_ok and not matches,
-            {"transport": transport_id, "matches": matches},
+        operation_transport.verify_removal(
+            plan=plan, check=check, check_result_schema=check_result_schema, verified_readback=verified_readback,
         )
     elif kind == "soundbank-artifact-exact":
         return operation_soundbank_workflow.verify_artifacts(
@@ -3895,37 +1977,12 @@ def verify_prepared_operation(
     # Compatibility for already-persisted legacy previews only. Current public
     # object.create producers emit object-create-graph.
     elif kind == "created-guid-present":
-        created_id = _execution_result_id(execution_result)
-        if created_id is None:
-            check("execution returned created GUID", False, dict(execution_result))
-            return _verification(operation, assertions, readbacks)
-        rows = read_object(object_id=created_id, fields=("id", "name", "type", "path", "parent", "notes"))
-        check("created GUID resolves exactly once", len(rows) == 1, rows)
-        if len(rows) == 1:
-            row = rows[0]
-            expected = plan.get("expected", {})
-            check("created GUID is stable", _same_identity(row.get("id"), created_id), {"actual": row.get("id"), "expected": created_id})
-            check("created name matches", row.get("name") == expected.get("name"), {"actual": row.get("name"), "expected": expected.get("name")})
-            check(
-                "created parent matches",
-                _same_identity(_parent_value(row.get("parent")), expected.get("parent_id")),
-                {"actual": _parent_value(row.get("parent")), "expected": expected.get("parent_id")},
-            )
-            path = row.get("path")
-            check("created path ends with name", isinstance(path, str) and path.rstrip("\\").endswith("\\" + str(expected.get("name"))), path)
-            if expected.get("notes") is not None:
-                check("created notes match", row.get("notes") == expected.get("notes"), {"actual": row.get("notes"), "expected": expected.get("notes")})
-            assertions.append(
-                {
-                    "name": "created type is captured",
-                    "passed": True,
-                    "evidence": {
-                        "requested_type": expected.get("requested_type"),
-                        "reflected_type": row.get("type"),
-                        "boundary": "Wwise reflection may expose a canonical base type such as PropertyContainer.",
-                    },
-                }
-            )
+        terminal = operation_object_create.verify_legacy(
+            operation=operation, plan=plan, execution_result=execution_result,
+            assertions=assertions, readbacks=readbacks, check=check, read_object=read_object,
+        )
+        if terminal is not None:
+            return terminal
     elif kind == "guid-absent":
         operation_delete.verify(plan=plan, read_object=read_object, check=check)
     elif kind in {"copied-guid-under-parent", "moved-guid-under-parent"}:
@@ -3937,28 +1994,15 @@ def verify_prepared_operation(
     elif kind == "same-guid-renamed":
         operation_object_text.verify_name(plan=plan, pre_state=pre_state, check=check, read_object=read_object)
     elif kind == "history-result-schema-only":
-        from .edit_history_business import resolved_prepared_history
-        try:
-            resolved_prepared_history(prepared, history_resolver)
-        except ValueError as exc:
-            check("latest-history reference retains its owning context", False, {"error": str(exc)})
-        check_result_schema(str(plan["uri"]), str(plan["version"]))
-        success_status = "result_schema_checked"
-        verification_strength = "result_schema_only"
-        business_state_verified = False
+        success_status, verification_strength, business_state_verified = operation_history.verify_result(
+            plan=plan, prepared=prepared, history_resolver=history_resolver,
+            check=check, check_result_schema=check_result_schema,
+        )
     elif kind == "history-scoped-effect":
-        check_result_schema(str(plan["uri"]), str(plan["version"]))
-        from .edit_history_business import observe_history_state, resolved_prepared_history
-        try:
-            history_binding = resolved_prepared_history(prepared, history_resolver)
-            history_observation = observe_history_state(history_binding, after_action=True, read=read_call)
-            readbacks.extend(history_observation["readbacks"])
-            check("latest project history action matches the owned scoped state expectation", history_observation["matches"], history_observation)
-        except ValueError as exc:
-            readbacks.extend(getattr(exc, "readbacks", []))
-            check("latest project history action has complete scoped readback", False,
-                  {"error": str(exc), "stack_head_observed": False})
-        verification_strength = "scoped_history_effect_readback"
+        verification_strength = operation_history.verify_scope(
+            plan=plan, prepared=prepared, history_resolver=history_resolver, read_call=read_call,
+            readbacks=readbacks, check=check, check_result_schema=check_result_schema,
+        )
     elif kind == "same-guid-notes":
         operation_object_text.verify_notes(plan=plan, check=check, read_object=read_object)
     elif kind == "same-guid-property":
@@ -4022,79 +2066,29 @@ def verify_prepared_operation(
     )
 
     if kind == "result-schema" and plan.get("uri") == PROFILER_ENABLE_DATA_URI:
-        message = (
-            "Wwise acknowledged the submitted capture-data directives; the native result schema was checked. "
-            if outcome.ok else
-            "The capture-data control result did not match its native result schema. "
-        ) + PROFILER_CAPTURE_DATA_VERIFICATION["boundary"] + " Do not replay the executed control."
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, False,
-            dict(PROFILER_CAPTURE_DATA_VERIFICATION))
+        return operation_profiler.data_outcome(outcome)
     if kind == "blend-assignment" and not outcome.business_state_verified:
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions, outcome.readbacks,
-            "Blend assignment result and bounded observations were checked; complete effect remains unverified for the disclosed scope. Do not replay automatically.",
-            outcome.verification_strength, False, plan["verification_scope"])
+        return operation_blend_assignment.partial_outcome(outcome, plan)
     if kind == 'authoring-layout-reset-observation':
         return operation_authoring_layout.reset_outcome(outcome)
     if kind in {"history-scoped-effect", "history-result-schema-only"}:
-        message = ("Only the native result schema was checked. No effect expectation was selected; native history-entry identity, effects and preservation remain unobserved."
-                   if kind == "history-result-schema-only" and outcome.ok else
-                   "The owned receipt's scoped expected state matches. Native history-entry identity and effects outside this scope remain unobserved."
-                   if outcome.ok else "The history result or scoped expected state could not be verified. Do not replay or compensate automatically.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified)
+        return operation_history.history_outcome(outcome, kind)
     if kind == 'console-project-process':
         return operation_project_files.process_outcome(outcome)
     if kind == "profiler-capture-artifact":
-        message = ("The exact authorized capture destination was created or content-changed and is nonempty. "
-            if outcome.business_state_verified else
-            "The exact authorized capture artifact could not be verified. Do not replay the executed save. ")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions, outcome.readbacks,
-            message + "Native capture format validity, capture-data completeness, and unrelated file preservation remain unverified.",
-            outcome.verification_strength, outcome.business_state_verified, plan["verification_scope"])
+        return operation_profiler.capture_outcome(outcome, plan)
     if kind == 'tone-wav-artifact':
         return operation_tone.artifact_outcome(outcome, plan)
     if kind == "authoring-project-create":
         return operation_project_files.authoring_creation_outcome(outcome)
     if kind == "transport-action-state":
-        message = ("Requested transport states matched one bounded observation. Continuing playback, causality and an atomic all-transport snapshot are unverified."
-            if outcome.business_state_verified else
-            "The later transport observation did not establish every requested state. Transient playback may have ended before observation. State does not establish acoustic output or restart position. Do not replay the executed action.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            {"comparison": "one_state_read_per_preview_target", "continuous_state_verified": False,
-                "atomic_scope_verified": False, "causality_verified": False,
-                "observation": next((dict(row) for row in outcome.readbacks if row.get("kind") == "transport-action-observation"), {})})
+        return operation_transport.action_outcome(outcome)
     if kind == "log-channel-effect":
-        observation = next((dict(row) for row in outcome.readbacks if row.get("kind") == "log-channel-observation"), {"outcome": "malformed_control_result"})
-        message = ("The requested log addition was delivered in one bounded execute-time event. Exclusive writer causation, individual entry identity and continuing channel contents are unverified."
-            if outcome.business_state_verified and plan['console'] and plan.get('uri') == LOG_ADD_ITEM_URI else
-            "The requested log effect was observed in one bounded channel comparison. Concurrent identical writers, individual entry identity and continuing channel state are unverified."
-            if outcome.business_state_verified else
-            "The log effect remains unverified; inspect the bounded channel observation. Missing or indistinguishable content does not prove the call never took effect. Do not replay the executed control.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            {"log_observation": observation, "unrelated_channels": "not requested by the compiled native call; not independently observed"})
+        return operation_log.channel_outcome(outcome, plan)
     if kind == "profiler-user-cursor":
-        message = ("The user cursor matched the control's returned snapped time at one independent observation. "
-            "Capture data completeness and a continuing cursor position are unverified."
-            if outcome.business_state_verified else
-            "The cursor was unavailable; its effect remains unverified. Do not replay the executed control."
-            if outcome.status == "result_schema_checked" else
-            "The control result or later user-cursor observation did not verify the cursor effect. "
-            "A changed observation does not prove the control never took effect. Do not replay the executed control.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified,
-            {"comparison": "one_user_cursor_read_against_returned_snapped_time",
-                "continuing_cursor_position_verified": False,
-                "cursor_observation": next((dict(row) for row in outcome.readbacks
-                    if row.get("kind") == "profiler-user-cursor-observation"), {"outcome": "malformed_control_result"})})
+        return operation_profiler.cursor_outcome(outcome)
     if kind == "remote-connection-state" and not outcome.business_state_verified:
-        message = ("The requested remote target did not match independent observations; do not replay the executed transition."
-            if outcome.status == "verification_failed" else
-            "Connection state was observed; the exact requested remote target remains explicitly unresolved. Do not replay the executed transition.")
-        return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
-            outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified)
+        return operation_remote.unverified_outcome(outcome)
     return outcome
 
 
@@ -4860,18 +2854,6 @@ def _validate_nested_request_shape(
         for field_name in switch_assignment.ROLES:
             _validate_identity_payload_shape(arguments.get(field_name), role=field_name)
         return
-
-
-def _valid_transport_id(value: Any) -> bool:
-    return not isinstance(value, bool) and isinstance(value, int) and 0 <= value <= 0xFFFFFFFF
-
-
-def _transport_list_rows(result: Mapping[str, Any]) -> tuple[list[dict[str, Any]], bool]:
-    value = result.get("list")
-    if not isinstance(value, list) or not all(isinstance(item, Mapping) for item in value):
-        return [], False
-    rows = [dict(item) for item in value]
-    return rows, all(_valid_transport_id(row.get("transport")) for row in rows)
 
 
 _UNAVAILABLE_VERSION_SCHEMA = object()

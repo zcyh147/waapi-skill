@@ -206,7 +206,7 @@ def test_conversion_revalidates_exact_authority_after_preview(tmp_path, drift):
     assert not any(uri == URI for uri, _, _ in client.calls)
 
 
-def test_conversion_rejects_historical_placement_preview_before_write(tmp_path):
+def execute_stored_conversion_preview(tmp_path, change):
     from wwise_waapi.transactions import TransactionStore, new_transaction_id
 
     client = ConversionClient("2025.1")
@@ -214,8 +214,7 @@ def test_conversion_rejects_historical_placement_preview_before_write(tmp_path):
     _, shown = preview(step, env)
     historical = deepcopy(shown["artifact"])
     prepared = historical["prepared_operation"]
-    prepared["pre_state"]["conversion_plugin"].pop("contract")
-    prepared["verification_plan"]["kind"] = "conversion-plugin"
+    change(prepared)
     old_tx = new_transaction_id()
     store = TransactionStore(tmp_path / "state")
     store.create_preview(old_tx, historical)
@@ -226,8 +225,26 @@ def test_conversion_rejects_historical_placement_preview_before_write(tmp_path):
     assert code == 0, result
     code, result = gateway.execute_gateway(["execute", old_tx], env=env, client_factory=lambda _: client)
     assert code == 2, result
-    assert "result-only Preview" in result["message"]
     assert not any(uri == URI for uri, _, _ in client.calls)
+    return result
+
+
+def test_conversion_rejects_historical_placement_preview_before_write(tmp_path):
+    def historical(prepared):
+        prepared["pre_state"]["conversion_plugin"].pop("contract")
+        prepared["verification_plan"]["kind"] = "conversion-plugin"
+
+    result = execute_stored_conversion_preview(tmp_path, historical)
+    assert "result-only Preview" in result["message"]
+
+
+def test_conversion_rejects_unbound_active_source_guard_before_write(tmp_path):
+    def missing_roles(prepared):
+        prepared["pre_state"]["active_source_plugin_binding"] = {}
+        prepared["resolved_roles"] = {}
+
+    result = execute_stored_conversion_preview(tmp_path, missing_roles)
+    assert result["error_code"] == "INVALID_PREVIEW"
 
 
 @pytest.mark.parametrize("version", ["2021.1", "2022.1", "2023.1"])

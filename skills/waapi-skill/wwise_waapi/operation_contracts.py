@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 
+ROLE_VALIDATION_CONTRACT = "waapi-skill.role-validation/v1"
 GET_INFO_URI = "ak.wwise.core.getInfo"
 ReadCall = Callable[[str, Mapping[str, Any], Mapping[str, Any]], Mapping[str, Any]]
 
