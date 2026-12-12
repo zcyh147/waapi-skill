@@ -5,6 +5,9 @@ from __future__ import annotations
 from copy import deepcopy
 import importlib.util
 import json
+import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -436,6 +439,72 @@ def test_unknown_event_definition_is_rejected_before_subscription(tmp_path, monk
     )
     assert code != 0
     assert "Unpackaged same-version definition document" in payload["message"]
+
+
+def test_config_show_starts_with_unreadable_topic_inventory(tmp_path):
+    skill = tmp_path / "skill"
+    for directory in ("scripts", "wwise_waapi", "resources"):
+        shutil.copytree(
+            SCRIPT.parents[1] / directory, skill / directory,
+            ignore=shutil.ignore_patterns("__pycache__"),
+        )
+    (skill / "resources/manifest/2025.1/topics.json").write_text("{", encoding="utf-8")
+    config = tmp_path / "config.json"
+    config.write_text('{"wwise_version": "2025.1", "waapi_port": 31337}', encoding="utf-8")
+
+    completed = subprocess.run(
+        [sys.executable, str(skill / "scripts/gateway.py"), "config-show"],
+        env={**os.environ, "WAAPI_SKILL_CONFIG_PATH": str(config)},
+        capture_output=True, encoding="utf-8", timeout=20,
+    )
+
+    assert completed.returncode == 0, completed.stderr
+    result = json.loads(completed.stdout)
+    assert result["offline"] is True
+    assert result["effective"]["wwise_version"] == "2025.1"
+    assert result["effective"]["waapi_port"] == 31337
+
+
+def test_wait_topic_rejects_unknown_topic_before_connecting(tmp_path):
+    config = tmp_path / "config.json"
+    config.write_text('{"wwise_version": "2025.1", "waapi_port": 31337}', encoding="utf-8")
+
+    code, result = gateway.execute_gateway(
+        ["wait-topic", "ak.wwise.core.future.changed"],
+        env={"WAAPI_SKILL_CONFIG_PATH": str(config)},
+        client_factory=lambda _url: pytest.fail("unknown Topic tried to connect"),
+    )
+
+    assert code == 2
+    assert result["status"] == "unsupported_by_skill_interface"
+    assert "not reflected by Wwise 2025.1" in result["message"]
+
+
+def test_topic_schema_revalidates_authoring_topic_evidence_on_next_command(tmp_path, monkeypatch):
+    topic = "ak.wwise.ui.selectionChanged"
+    command = ["--version", "2025.1", "topic-schema", topic]
+    env = {"WAAPI_SKILL_CONFIG_PATH": str(tmp_path / "absent.json")}
+
+    code, result = gateway.execute_gateway(command, env=env)
+    assert code == 0, result
+    assert result["topic"] == topic
+
+    supplement = SCRIPT.parents[1] / "resources/manifest/2025.1/authoring-ui-topics-supplement.json"
+    read_bytes = Path.read_bytes
+
+    def substitute_topic(path):
+        data = read_bytes(path)
+        if path != supplement:
+            return data
+        payload = json.loads(data)
+        payload["schemas"]["ak.wwise.ui.future.changed"] = payload["schemas"].pop(topic)
+        return json.dumps(payload).encode("utf-8")
+
+    monkeypatch.setattr(Path, "read_bytes", substitute_topic)
+    code, result = gateway.execute_gateway(command, env=env)
+    assert code == 2
+    assert result["ok"] is False
+    assert "Authoring Topic evidence digest mismatch: 2025.1" in result["message"]
 
 
 def test_native_subscription_setup_exception_does_not_claim_unsubscribe(tmp_path, monkeypatch):

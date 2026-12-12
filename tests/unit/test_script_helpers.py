@@ -6,6 +6,7 @@ import signal
 import subprocess
 import sys
 import time
+from contextlib import redirect_stdout
 from pathlib import Path
 
 import pytest  # pyright: ignore[reportMissingImports]
@@ -19,6 +20,18 @@ setup_script = importlib.import_module("scripts.setup_environment")
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 SKILL_ROOT = REPO_ROOT / "skills" / "waapi-skill"
+
+
+def _test_venv_python(venv_root: Path) -> Path:
+    return venv_root / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+
+
+def _write_executable_test_python(venv_root: Path) -> Path:
+    python = _test_venv_python(venv_root)
+    python.parent.mkdir(parents=True, exist_ok=True)
+    python.write_text("fake interpreter", encoding="utf-8")
+    python.chmod(0o755)
+    return python
 
 
 class CompletedPopen:
@@ -52,6 +65,7 @@ def test_environment_ready_marker_binds_requirements_and_rejects_symlink(
     requirements = skill_root / "requirements.txt"
     requirements.write_text("waapi-client==0.8.1\n", encoding="utf-8")
 
+    _write_executable_test_python(venv_root)
     marker = script_config.write_environment_ready_marker(venv_root, skill_root)
 
     assert script_config.environment_is_ready(venv_root, skill_root) is True
@@ -376,6 +390,7 @@ def test_run_bootstrap_if_needed_invokes_setup_when_venv_missing(monkeypatch: py
     def fake_run(cmd, **options):
         invoked.append([str(part) for part in cmd])
         observed_options.update(options)
+        _write_executable_test_python(run_script.VENV_DIR)
         script_config.write_environment_ready_marker(
             run_script.VENV_DIR,
             run_script.SKILL_DIR,
@@ -406,6 +421,7 @@ def test_run_bootstrap_repairs_existing_venv_without_ready_marker(
     def fake_run(command, **options):
         del options
         invoked.append([str(part) for part in command])
+        _write_executable_test_python(run_script.VENV_DIR)
         script_config.write_environment_ready_marker(
             run_script.VENV_DIR,
             run_script.SKILL_DIR,
@@ -539,9 +555,7 @@ def test_setup_environment_ensure_creates_venv_and_installs(monkeypatch: pytest.
 
     def fake_venv_create(path, with_pip=True):
         created.append(Path(path))
-        (Path(path) / "bin").mkdir(parents=True, exist_ok=True)
-        (Path(path) / "bin" / "python").write_text("#!/usr/bin/env python3\n")
-        (Path(path) / "bin" / "pip").write_text("#!/usr/bin/env python3\n")
+        _write_executable_test_python(Path(path))
 
     installs: list[list[str]] = []
 
@@ -570,9 +584,7 @@ def test_setup_environment_ensure_without_requirements_skips_install(monkeypatch
     monkeypatch.setattr(setup_script, "VENV_DIR", skill_root / ".venv")
 
     def fake_venv_create(path, with_pip=True):
-        (Path(path) / "bin").mkdir(parents=True, exist_ok=True)
-        (Path(path) / "bin" / "python").write_text("#!/usr/bin/env python3\n")
-        (Path(path) / "bin" / "pip").write_text("#!/usr/bin/env python3\n")
+        _write_executable_test_python(Path(path))
 
     monkeypatch.setattr(setup_script.venv, "create", fake_venv_create)
     monkeypatch.setattr(setup_script.subprocess, "run", lambda *args, **kwargs: pytest.fail("install should be skipped"))
@@ -648,7 +660,7 @@ def test_setup_environment_run_rejects_symlinked_allowlisted_target(
 
 def test_setup_environment_main_check_branch(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(setup_script, "VENV_DIR", tmp_path / ".venv")
-    setup_script.VENV_DIR.mkdir(parents=True)
+    _write_executable_test_python(setup_script.VENV_DIR)
     script_config.write_environment_ready_marker(
         setup_script.VENV_DIR,
         setup_script.SKILL_DIR,
@@ -664,6 +676,137 @@ def test_setup_environment_check_rejects_partial_existing_venv(
     setup_script.VENV_DIR.mkdir(parents=True)
 
     assert setup_script.main(["--check"]) == 1
+
+
+def test_setup_environment_check_rejects_dangling_interpreter_with_current_marker(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    venv_root = tmp_path / ".venv"
+    python = _test_venv_python(venv_root)
+    python.parent.mkdir(parents=True)
+    create_symlink_or_skip(python, tmp_path / "missing-python")
+    monkeypatch.setattr(setup_script, "VENV_DIR", venv_root)
+    script_config.write_environment_ready_marker(venv_root, SKILL_ROOT)
+
+    assert setup_script.main(["--check"]) == 1
+    assert python.is_symlink()
+    python.unlink()
+    assert setup_script.main(["--check"]) == 1
+
+
+@pytest.mark.parametrize(
+    "scenario",
+    (
+        "healthy",
+        "recovered",
+        pytest.param(
+            "failed",
+            marks=pytest.mark.skipif(os.name == "nt", reason="POSIX execute bits"),
+        ),
+    ),
+)
+def test_launcher_checks_and_repairs_skill_interpreter(
+    scenario: str,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    skill_root = tmp_path / "skill"
+    scripts_root = skill_root / "scripts"
+    scripts_root.mkdir(parents=True)
+    gateway = scripts_root / "gateway.py"
+    setup = scripts_root / "setup_environment.py"
+    gateway.touch()
+    setup.touch()
+    requirements = skill_root / "requirements.txt"
+    requirements.write_text("waapi-client==0.8.1\n", encoding="utf-8")
+    config_path = tmp_path / "config.json"
+    config_path.write_text("saved config", encoding="utf-8")
+    monkeypatch.setenv("WAAPI_SKILL_CONFIG_PATH", str(config_path))
+    venv_root = skill_root / ".venv"
+    for script in (run_script, setup_script):
+        monkeypatch.setattr(script, "SKILL_DIR", skill_root)
+        monkeypatch.setattr(script, "VENV_DIR", venv_root)
+
+    python = _test_venv_python(venv_root)
+    python.parent.mkdir(parents=True)
+    external_python = tmp_path / "external-python"
+    if scenario == "healthy":
+        if os.name == "nt":
+            _write_executable_test_python(venv_root)
+        else:
+            create_symlink_or_skip(python, Path(sys.executable))
+    elif scenario == "recovered":
+        create_symlink_or_skip(python, tmp_path / "missing-python")
+    else:
+        external_python.write_text("non-executable interpreter", encoding="utf-8")
+        external_python.chmod(0o644)
+        create_symlink_or_skip(python, external_python)
+    marker = script_config.write_environment_ready_marker(venv_root, skill_root)
+    evidence = venv_root / "existing-evidence"
+    evidence.write_text("retained evidence", encoding="utf-8")
+
+    def fake_create(path, *, with_pip, **options):
+        assert scenario != "healthy"
+        assert path == venv_root
+        assert with_pip and not options.get("clear")
+        assert not python.is_symlink()
+        assert not marker.exists()
+        _write_executable_test_python(path)
+
+    children: list[list[str]] = []
+
+    def fake_run(command, *, check, stdout=None):
+        assert check
+        children.append(command)
+        if command[0] == sys.executable:
+            assert command == [sys.executable, str(setup)]
+            assert stdout is sys.stderr
+            with redirect_stdout(stdout):
+                exit_code = setup_script.main([])
+            if exit_code:
+                raise subprocess.CalledProcessError(exit_code, command)
+        else:
+            assert command == [str(python), "-m", "pip", "install", "-r", str(requirements)]
+            assert not marker.exists()
+            if scenario == "failed":
+                raise subprocess.CalledProcessError(7, command)
+        return subprocess.CompletedProcess(command, 0)
+
+    def fake_launch(command):
+        children.append(command)
+        assert scenario != "failed"
+        assert command == [str(python), str(gateway), "config-show"]
+        assert marker.exists()
+        return CompletedPopen()
+
+    monkeypatch.setattr(setup_script.venv, "create", fake_create)
+    monkeypatch.setattr(run_script.subprocess, "run", fake_run)
+    monkeypatch.setattr(run_script.subprocess, "Popen", fake_launch)
+
+    assert setup_script.main(["--check"]) == (0 if scenario == "healthy" else 1)
+    capsys.readouterr()
+    if scenario == "failed":
+        with pytest.raises(SystemExit) as error:
+            run_script.main(["gateway.py", "config-show"])
+        assert error.value.code != 0
+        captured = capsys.readouterr()
+        assert captured.out == ""
+        assert "setup_environment.py" in captured.err
+        assert "7" in captured.err
+        assert "Traceback" not in captured.err
+        assert not marker.exists()
+        assert external_python.read_text(encoding="utf-8") == "non-executable interpreter"
+        assert external_python.stat().st_mode & 0o111 == 0
+        assert len(children) == 2
+    else:
+        assert run_script.main(["gateway.py", "config-show"]) == 0
+        assert capsys.readouterr().out == ""
+        assert setup_script.main(["--check"]) == 0
+        assert len(children) == (1 if scenario == "healthy" else 3)
+    assert config_path.read_text(encoding="utf-8") == "saved config"
+    assert evidence.read_text(encoding="utf-8") == "retained evidence"
 
 
 def test_setup_environment_parser_exists() -> None:
