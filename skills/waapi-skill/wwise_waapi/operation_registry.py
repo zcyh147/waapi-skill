@@ -72,18 +72,21 @@ from . import (
     operation_plugin_creation,
     operation_rtpc,
     operation_soundbank_definition,
+    operation_soundbank_external,
     operation_soundbank_inclusions,
     operation_transfer,
 )
 from .operation_import_contracts import IMPORT_ITEM_OPTIONAL_FIELDS, IMPORT_ITEM_REQUIRED_FIELDS
 from .operation_soundbank_evidence import (
+    _artifact_candidate_evidence,
     _read_named_type_rows,
-    _resolved_waql_row,
     _soundbank_input_file_proofs,
 )
-from .operation_import_originals import (
-    _path_is_within,
+from .operation_soundbank_external import (
+    _external_source_output_settings,
+    _resolve_external_source_conversions,
 )
+from .operation_soundbank_project import _soundbank_project_info
 from .operation_object_set import OBJECT_SET_IMPORT_VERSIONS
 from .operation_conditions import (
     _condition_metadata_assertions,
@@ -117,7 +120,6 @@ from .operation_object_reads import (
     _bounded_multi_identity_read,
     _import_object_get_options,
     _PLUGIN_GUID,
-    _read_object_id_rows,
     _read_object_type_catalog,
     _resolve_object_type,
     _valid_object_id,
@@ -154,11 +156,6 @@ from .operation_readbacks import (
     same_identity as _same_identity,
 )
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
-from .host_paths import (
-    HostPathError,
-    parse_absolute_host_path,
-    parse_relative_host_path,
-)
 from .io_policy import IOPolicyError, validate_isolated_io
 from .profiler_capture_artifact import SAVE_CAPTURE_URI, prepare_capture_artifact, validate_capture_artifact, verify_capture_artifact
 from .media_build_business_contracts import SOUNDBANK_GET_INCLUSIONS_URI
@@ -225,7 +222,6 @@ from .operation_soundbank import (
     build_process_definition_operation_plan,
     capture_artifact_tree,
     compare_artifact_trees,
-    parse_wwise_2021_project_file,
     verify_file_proof as verify_soundbank_file_proof,
 )
 from .transaction_cleanup import build_transaction_cleanup_spec, persistent_project_cleanup
@@ -1501,48 +1497,7 @@ OPERATION_SPECS: Mapping[str, OperationSpec] = {
             ),
         ),
     ),
-    "soundbank.convertExternalSources": OperationSpec(
-        "soundbank.convertExternalSources",
-        "ak.wwise.core.soundbank.convertExternalSources",
-        "soundbank",
-        "Convert strict proven .wsources inputs into exact non-empty WEM artifacts under isolated per-platform output roots.",
-        ("sources", "io_root"),
-        argument_contract=_object_contract(
-            ("sources", "io_root"),
-            {
-                "sources": {
-                    "type": "array",
-                    "minItems": 1,
-                    "maxItems": 32,
-                    "items": _object_contract(
-                        ("input", "platform"),
-                        {
-                            "input": {"type": "string", "absoluteRegularFile": True},
-                            "platform": {"type": "string", "minLength": 1},
-                            "output": {"type": "string", "minLength": 1},
-                        },
-                        optional=("output",),
-                    ),
-                },
-                "io_root": {"type": "string", "minLength": 1},
-            },
-        ),
-        constraints=(
-            "every .wsources document and WAV source is parsed and hashed before preview",
-            "different platforms cannot share an output root and every derived .wem remains inside io_root",
-            "execution rejects input, project, or output-tree drift; verification requires every exact WEM output and rejects partial success",
-        ),
-        supported_versions=("2022.1", "2023.1", "2024.1", "2025.1"),
-        selection_guidance=_selection_guidance(
-            use_when=(
-                "The user wants the connected Authoring project to convert existing .wsources manifests.",
-            ),
-            avoid_when=("The user explicitly requests WwiseConsole or CLI conversion.",),
-            choose_instead=(
-                ("waapi.call", "explicit CLI intent selects the versioned ak.wwise.cli.convertExternalSource route"),
-            ),
-        ),
-    ),
+    **operation_soundbank_external.operation_specs(OperationSpec),
     **operation_soundbank_definition.operation_specs(OperationSpec),
     **switch_assignment.operation_specs(OperationSpec, IDENTITY_ARGUMENT_SCHEMA),
 }
@@ -4281,254 +4236,6 @@ def _prepare_closed_soundbank_operation(
     return preview, roles, {"soundbank_guard": guard}, verification, cleanup
 
 
-def _soundbank_project_info(
-    version: str,
-    *,
-    io_root: str,
-    roles: dict[str, ResolvedObject],
-    read: ReadCall,
-) -> tuple[dict[str, Any], str, Mapping[str, Any]]:
-    if version == "2021.1":
-        query = "from type Project take 2"
-        options = {
-            "return": [
-                "id",
-                "name",
-                "type",
-                "path",
-                "filePath",
-                "workunitIsDirty",
-            ]
-        }
-        result = read(OBJECT_GET_URI, {"waql": query}, options)
-        rows = _rows(result)
-        if len(rows) != 1:
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "Wwise 2021.1 must expose exactly one live Project row with file evidence.",
-                details={"query": query, "rows": rows},
-            )
-        row = rows[0]
-        if row.get("type") != "Project" or row.get("path") != "\\":
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "The Wwise 2021.1 Project query must return the unique Project root at path \\.",
-                details={"row": row},
-            )
-        project_file = _localize_waapi_file_path(row.get("filePath"))
-        try:
-            project_info = parse_wwise_2021_project_file(
-                project_file,
-                io_root=io_root,
-                live_project_id=row.get("id"),
-                live_project_name=row.get("name"),
-                workunit_is_dirty=row.get("workunitIsDirty"),
-            )
-        except SoundBankContractError as exc:
-            raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
-        roles["active_project"] = _resolved_waql_row(query, row)
-        source = project_info.get("wwiseProjectFile")
-        return project_info, "waapi_object_get_filePath_plus_hashed_wproj", {
-            "strategy": "live_object_get_filePath_plus_hashed_strict_wproj",
-            "query": query,
-            "options": options,
-            "active_project_id": row.get("id"),
-            "file_proof_sha256": (
-                source.get("file_proof", {}).get("proof_sha256")
-                if isinstance(source, Mapping)
-                and isinstance(source.get("file_proof"), Mapping)
-                else None
-            ),
-        }
-
-    result = read(GET_PROJECT_INFO_URI, {}, {})
-    try:
-        validation = validate_semantic_result(GET_PROJECT_INFO_URI, result, version=version)
-    except SemanticValidationError as exc:
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            "core.getProjectInfo did not match the packaged versioned result schema.",
-            details=exc.as_dict(),
-        ) from exc
-    localized = _localize_soundbank_project_info(result, io_root=io_root)
-    return localized, "waapi_getProjectInfo", validation.as_dict()
-
-
-def _localize_soundbank_project_info(
-    value: Mapping[str, Any],
-    *,
-    io_root: str,
-) -> dict[str, Any]:
-    """Bind live ``getProjectInfo`` paths to the selected project.
-
-    Wwise running through Wine reports absolute host paths with ``Y:``/``Z:``
-    spellings.  Some builds also report project-setting directories relative to
-    the project root.  Neither form may be interpreted relative to this
-    process' current working directory: the live project file is the authority
-    for the relative base, and every localized path must remain under the
-    already explicit transaction ``io_root``.
-    """
-
-    normalized = dict(value)
-    project_file = Path(
-        _localize_waapi_file_path(
-            value.get("path"),
-            field="project_info.path",
-        )
-    )
-    io_path = Path(
-        _localize_waapi_file_path(
-            io_root,
-            field="io_root",
-        )
-    )
-    project_file_resolved = project_file.resolve(strict=False)
-    io_resolved = io_path.resolve(strict=False)
-    if not _path_is_within(project_file_resolved, io_resolved):
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            "The active project file is outside the explicit SoundBank I/O root.",
-            details={
-                "project_info.path": str(project_file),
-                "localized_project_path": str(project_file_resolved),
-                "io_root": str(io_resolved),
-            },
-        )
-    project_root = project_file.parent
-
-    raw_directories = value.get("directories")
-    if not isinstance(raw_directories, Mapping):
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            "project_info.directories must be a JSON object.",
-        )
-    directories = dict(raw_directories)
-    localized_root = _localize_soundbank_project_directory(
-        raw_directories.get("root"),
-        field="project_info.directories.root",
-        project_root=project_root,
-        io_root=io_path,
-        allow_parent_segments=False,
-    )
-    if localized_root.resolve(strict=False) != project_root.resolve(strict=False):
-        raise OperationContractError(
-            "PROJECT_PATH_MISMATCH",
-            "project_info.directories.root does not identify the directory containing the active project file.",
-            details={
-                "project_info.path": str(project_file),
-                "reported_root": raw_directories.get("root"),
-                "localized_root": str(localized_root),
-                "expected_root": str(project_root),
-            },
-        )
-    directories["root"] = str(localized_root)
-    for field_name in (
-        "cache",
-        "originals",
-        "soundBankOutputRoot",
-        "commands",
-        "properties",
-    ):
-        if field_name not in raw_directories:
-            continue
-        directories[field_name] = str(
-            _localize_soundbank_project_directory(
-                raw_directories[field_name],
-                field=f"project_info.directories.{field_name}",
-                project_root=localized_root,
-                io_root=io_path,
-            )
-        )
-
-    raw_platforms = value.get("platforms")
-    if not isinstance(raw_platforms, list):
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            "project_info.platforms must be a JSON array.",
-        )
-    platforms: list[dict[str, Any]] = []
-    for index, raw_platform in enumerate(raw_platforms):
-        if not isinstance(raw_platform, Mapping):
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                "project_info.platforms entries must be JSON objects.",
-                details={"index": index},
-            )
-        platform = dict(raw_platform)
-        for field_name in ("soundBankPath", "copiedMediaPath"):
-            if field_name not in raw_platform:
-                continue
-            platform[field_name] = str(
-                _localize_soundbank_project_directory(
-                    raw_platform[field_name],
-                    field=f"project_info.platforms[{index}].{field_name}",
-                    project_root=localized_root,
-                    io_root=io_path,
-                )
-            )
-        platforms.append(platform)
-
-    normalized["path"] = str(project_file)
-    normalized["directories"] = directories
-    normalized["platforms"] = platforms
-    return normalized
-
-
-def _localize_soundbank_project_directory(
-    value: Any,
-    *,
-    field: str,
-    project_root: Path,
-    io_root: Path,
-    allow_parent_segments: bool = True,
-) -> Path:
-    if not isinstance(value, str) or not value or value != value.strip() or "\x00" in value:
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            f"{field} must be a non-empty path string.",
-            details={field: value},
-        )
-    try:
-        parse_absolute_host_path(value, allow_trailing_separator=True)
-    except HostPathError:
-        try:
-            relative = parse_relative_host_path(
-                value,
-                allow_current_directory=True,
-                allow_parent_segments=allow_parent_segments,
-            )
-        except HostPathError as exc:
-            raise OperationContractError(
-                "INVALID_PROJECT_CONTEXT",
-                f"{field} contains an unsafe relative path.",
-                details={field: value, "path_error": str(exc)},
-            ) from exc
-        candidate = project_root.joinpath(*relative.components)
-    else:
-        candidate = Path(_localize_waapi_file_path(value, field=field))
-    try:
-        resolved = candidate.resolve(strict=False)
-        io_resolved = io_root.resolve(strict=False)
-    except (OSError, RuntimeError) as exc:
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            f"{field} could not be resolved safely.",
-            details={field: value, "localized": str(candidate), "error": str(exc)},
-        ) from exc
-    if not _path_is_within(resolved, io_resolved):
-        raise OperationContractError(
-            "INVALID_PROJECT_CONTEXT",
-            f"{field} resolves outside the explicit SoundBank I/O root.",
-            details={
-                field: value,
-                "localized": str(candidate),
-                "resolved": str(resolved),
-                "io_root": str(io_resolved),
-            },
-        )
-    return resolved
-
-
 def _normalize_generate_arguments(
     arguments: Mapping[str, Any],
     *,
@@ -4621,50 +4328,6 @@ def _normalize_generate_arguments(
     return result
 
 
-def _external_source_output_settings(project_info: Mapping[str, Any], arguments: Mapping[str, Any], *,
-        io_root: str, read: ReadCall) -> dict[str, Any]:
-    """Bind the Project's platform-specific live property, including omission."""
-    settings = {}
-    for raw in arguments["sources"]:
-        if "output" in raw:
-            continue
-        matches = [row for row in project_info["platforms"]
-            if any(row.get(alias) == raw["platform"] for alias in ("id", "name", "baseName"))]
-        if len(matches) != 1:
-            continue  # The planner retains its exact platform-uniqueness error.
-        platform = matches[0]
-        if platform["id"] in settings:
-            continue
-        rows = _read_object_id_rows(project_info["id"],
-            fields=["id", "@ExternalSourcesOutputPath"], platform=platform["id"], read=read)
-        if (len(rows) != 1 or not _same_identity(rows[0].get("id"), project_info["id"])
-                or not isinstance(rows[0].get("@ExternalSourcesOutputPath"), str)):
-            raise OperationContractError("INVALID_READBACK", "Project ExternalSourcesOutputPath requires one exact platform-specific string readback.")
-        value = rows[0]["@ExternalSourcesOutputPath"]
-        if value:
-            if any(token in value for token in ("$", "%")) or value.startswith("~"):
-                raise OperationContractError("INVALID_PROJECT_CONTEXT", "External Sources output requires a literal owned project path.")
-            effective = _localize_soundbank_project_directory(value,
-                field="Project.ExternalSourcesOutputPath", project_root=Path(project_info["directories"]["root"]),
-                io_root=Path(io_root))
-            source = "live_Project_ExternalSourcesOutputPath"
-        else:
-            # The Core conversion definition documents this literal fallback;
-            # it is independent of the configurable converted-media cache.
-            name = platform["name"]
-            try:
-                segment = parse_relative_host_path(name)
-            except HostPathError as exc:
-                raise OperationContractError("INVALID_PROJECT_CONTEXT", "Default External Sources output needs one safe platform name.") from exc
-            if len(segment.components) != 1 or name in {".", ".."}:
-                raise OperationContractError("INVALID_PROJECT_CONTEXT", "Default External Sources output needs one safe platform name.")
-            effective = Path(project_info["directories"]["root"]) / ".cache" / "ExternalSources" / name
-            source = "documented_Core_project_cache_default"
-        settings[platform["id"]] = {"raw_value": value, "effective_path": str(effective),
-            "platform_id": platform["id"], "source": source}
-    return {**project_info, "externalSourcesOutputPaths": settings}
-
-
 def _build_soundbank_plan(
     operation: str,
     arguments: Mapping[str, Any],
@@ -4729,29 +4392,6 @@ def _capture_soundbank_artifact_snapshots(
     except SoundBankContractError as exc:
         raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
     return snapshots
-
-
-def _resolve_external_source_conversions(
-    plan: Mapping[str, Any],
-    *,
-    roles: dict[str, ResolvedObject],
-    read: ReadCall,
-) -> None:
-    oracle = plan.get("oracle")
-    names = oracle.get("explicit_conversion_names_require_live_resolution") if isinstance(oracle, Mapping) else None
-    if not isinstance(names, list):
-        return
-    for index, name in enumerate(names):
-        if not isinstance(name, str):
-            raise OperationContractError("INVALID_PREVIEW", "External Source conversion name must be a string.")
-        query, rows = _read_named_type_rows("Conversion", name, read=read, take=2)
-        if len(rows) != 1:
-            raise OperationContractError(
-                "AMBIGUOUS_IDENTITY",
-                "Every explicit External Sources Conversion setting must resolve live to exactly one object.",
-                details={"name": name, "rows": rows},
-            )
-        roles[f"conversion[{index}]"] = _resolved_waql_row(query, rows[0])
 
 
 def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall, history_resolver=None, copy_proof_context=None) -> Mapping[str, Any]:
@@ -7106,50 +6746,10 @@ def verify_prepared_operation(
                             },
                         )
         else:
-            raw_requests = closed_plan.get("requests")
-            if not isinstance(raw_requests, list):
-                raise OperationContractError("INVALID_PREVIEW", "External Sources output oracle is malformed.")
-            allowed_by_root: dict[str, set[str]] = {}
-            for request_index, raw_request in enumerate(raw_requests):
-                if not isinstance(raw_request, Mapping):
-                    raise OperationContractError("INVALID_PREVIEW", "External Sources request oracle is malformed.")
-                output_root = raw_request.get("output_root")
-                outputs = raw_request.get("expected_outputs")
-                if not isinstance(output_root, str) or not isinstance(outputs, list):
-                    raise OperationContractError("INVALID_PREVIEW", "External Sources output rows are malformed.")
-                allowed = allowed_by_root.setdefault(str(Path(output_root).resolve(strict=False)), {"Wwise.dat"})
-                for output_index, raw_output in enumerate(outputs):
-                    if not isinstance(raw_output, Mapping):
-                        raise OperationContractError("INVALID_PREVIEW", "External Sources expected output is malformed.")
-                    absolute_path = raw_output.get("absolute_path")
-                    relative_path = raw_output.get("relative_path")
-                    evidence = _artifact_candidate_evidence(absolute_path, before_snapshots, after_snapshots)
-                    check(
-                        f"External Sources output {request_index}:{output_index} was created or modified and is non-empty",
-                        evidence.get("after_nonempty") is True and evidence.get("created_or_modified") is True,
-                        evidence,
-                    )
-                    if isinstance(relative_path, str):
-                        allowed.add(relative_path)
-            for before, after in zip(before_snapshots, after_snapshots, strict=False):
-                root = str(Path(str(before.get("root"))).resolve(strict=False))
-                allowed = sorted(allowed_by_root.get(root, {"Wwise.dat"}))
-                try:
-                    delta = compare_artifact_trees(
-                        before,
-                        after,
-                        allowed_relative_paths=allowed,
-                        require_expected_change=False,
-                        enforce_no_unexpected_changes=True,
-                    )
-                except SoundBankContractError as exc:
-                    check(f"External Sources output tree {root} delta is closed", False, exc.as_dict())
-                else:
-                    check(
-                        f"External Sources output tree {root} changed only at reviewed paths",
-                        bool(delta.get("verified")),
-                        delta,
-                    )
+            operation_soundbank_external.verify_outputs(
+                closed_plan=closed_plan, before_snapshots=before_snapshots,
+                after_snapshots=after_snapshots, check=check,
+            )
     elif kind == "soundbank-definition-exact":
         return operation_soundbank_definition.verify(
             operation=operation, plan=plan, read_call=read_call, assertions=assertions,
@@ -7453,71 +7053,6 @@ def verify_prepared_operation(
         return VerificationResult(outcome.operation, outcome.status, outcome.assertions,
             outcome.readbacks, message, outcome.verification_strength, outcome.business_state_verified)
     return outcome
-
-
-def _artifact_candidate_evidence(
-    value: Any,
-    before_snapshots: Sequence[Mapping[str, Any]],
-    after_snapshots: Sequence[Mapping[str, Any]],
-) -> dict[str, Any]:
-    if not isinstance(value, str):
-        return {"path": value, "after_nonempty": False, "created_or_modified": False, "error": "candidate path is not a string"}
-    candidate = Path(value).resolve(strict=False)
-    matches: list[tuple[int, Path, Mapping[str, Any], Mapping[str, Any]]] = []
-    for index, before in enumerate(before_snapshots):
-        if index >= len(after_snapshots):
-            continue
-        after = after_snapshots[index]
-        if not isinstance(after, Mapping):
-            continue
-        root_value = before.get("resolved_root", before.get("root"))
-        if not isinstance(root_value, str):
-            continue
-        root = Path(root_value).resolve(strict=False)
-        try:
-            candidate.relative_to(root)
-        except ValueError:
-            continue
-        matches.append((len(root.parts), root, before, after))
-    if not matches:
-        return {
-            "path": str(candidate),
-            "after_nonempty": False,
-            "created_or_modified": False,
-            "error": "candidate is not represented by a reviewed artifact snapshot",
-        }
-    _, root, before, after = max(matches, key=lambda item: item[0])
-    relative = candidate.relative_to(root).as_posix()
-
-    def row(snapshot: Mapping[str, Any]) -> Mapping[str, Any] | None:
-        files = snapshot.get("files")
-        if not isinstance(files, list):
-            return None
-        for item in files:
-            if isinstance(item, Mapping) and item.get("path") == relative:
-                return item
-        return None
-
-    before_row = row(before)
-    after_row = row(after)
-    nonempty = bool(after_row and isinstance(after_row.get("size"), int) and after_row["size"] > 0)
-    changed = bool(
-        after_row
-        and (
-            before_row is None
-            or before_row.get("size") != after_row.get("size")
-            or before_row.get("sha256") != after_row.get("sha256")
-        )
-    )
-    return {
-        "path": str(candidate),
-        "snapshot_root": str(root),
-        "relative_path": relative,
-        "before": None if before_row is None else dict(before_row),
-        "after": None if after_row is None else dict(after_row),
-        "after_nonempty": nonempty,
-        "created_or_modified": changed,
-    }
 
 
 def _validate_import_source_control_option(

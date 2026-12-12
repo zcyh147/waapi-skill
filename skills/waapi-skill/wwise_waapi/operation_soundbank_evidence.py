@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import json
-from typing import Any, Mapping
+from pathlib import Path
+from typing import Any, Mapping, Sequence
 
 from .builders.identity import OBJECT_GET_URI, ObjectIdentity, ResolvedObject
 from .operation_contracts import OperationContractError, ReadCall
@@ -69,3 +70,68 @@ def _soundbank_input_file_proofs(
 
     visit(plan)
     return found
+
+
+def _artifact_candidate_evidence(
+    value: Any,
+    before_snapshots: Sequence[Mapping[str, Any]],
+    after_snapshots: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    if not isinstance(value, str):
+        return {"path": value, "after_nonempty": False, "created_or_modified": False, "error": "candidate path is not a string"}
+    candidate = Path(value).resolve(strict=False)
+    matches: list[tuple[int, Path, Mapping[str, Any], Mapping[str, Any]]] = []
+    for index, before in enumerate(before_snapshots):
+        if index >= len(after_snapshots):
+            continue
+        after = after_snapshots[index]
+        if not isinstance(after, Mapping):
+            continue
+        root_value = before.get("resolved_root", before.get("root"))
+        if not isinstance(root_value, str):
+            continue
+        root = Path(root_value).resolve(strict=False)
+        try:
+            candidate.relative_to(root)
+        except ValueError:
+            continue
+        matches.append((len(root.parts), root, before, after))
+    if not matches:
+        return {
+            "path": str(candidate),
+            "after_nonempty": False,
+            "created_or_modified": False,
+            "error": "candidate is not represented by a reviewed artifact snapshot",
+        }
+    _, root, before, after = max(matches, key=lambda item: item[0])
+    relative = candidate.relative_to(root).as_posix()
+
+    def row(snapshot: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        files = snapshot.get("files")
+        if not isinstance(files, list):
+            return None
+        for item in files:
+            if isinstance(item, Mapping) and item.get("path") == relative:
+                return item
+        return None
+
+    before_row = row(before)
+    after_row = row(after)
+    nonempty = bool(after_row and isinstance(after_row.get("size"), int) and after_row["size"] > 0)
+    changed = bool(
+        after_row
+        and (
+            before_row is None
+            or before_row.get("size") != after_row.get("size")
+            or before_row.get("sha256") != after_row.get("sha256")
+        )
+    )
+    return {
+        "path": str(candidate),
+        "snapshot_root": str(root),
+        "relative_path": relative,
+        "before": None if before_row is None else dict(before_row),
+        "after": None if after_row is None else dict(after_row),
+        "after_nonempty": nonempty,
+        "created_or_modified": changed,
+    }
