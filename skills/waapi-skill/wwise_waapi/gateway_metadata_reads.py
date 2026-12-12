@@ -6,7 +6,7 @@ import argparse
 import os
 import stat
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Any, Callable, Mapping, Sequence
 
 from .builders.common import SemanticValidationError
 from .builders.metadata import (
@@ -240,3 +240,15 @@ def prepare_read_only_metadata_cache_state_directory(
     ):
         return None
     return state_dir
+
+
+def metadata_call_evidence_projection(
+    calls: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    """Keep metadata stdout bounded while pointing to complete dispatcher evidence."""
+
+    return {
+        "metadata_call_count": len(calls),
+        "calls": [dict(calls[-1])] if calls else [],
+        "metadata_evidence_scope": "all calls retained in dispatcher evidence directory",
+    }
