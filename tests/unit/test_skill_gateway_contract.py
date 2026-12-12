@@ -22,25 +22,22 @@ def test_public_loading_contract_has_no_fixed_install_path_or_launcher_retry() -
     assert ".agents\\skills\\waapi-skill" not in skill
     assert "CreateProcessAsUserW" not in skill
     assert "standalone `cat`" not in operate
-    assert "UTF-8" in skill
     assert "copy_instruction.source_field" in skill
-    assert "Mutations always require immutable Preview plus confirmation or policy authorization" in skill
 
 
 def test_skill_declares_fixed_gateway_before_discovery_and_no_code_fallback() -> None:
     skill = (SKILL_ROOT / "SKILL.md").read_text(encoding="utf-8")
 
-    for command in ("status", "config-show", "buses", "selected", "operations"):
-        assert f"python scripts/run.py gateway.py {command}" in skill
-    assert "before `ls`, `find`, `rg`" in skill
-    assert "inline Python" in skill
+    assert "packaged Gateway" in skill
+    assert "run the absolute `scripts/run.py` before `ls`, `find`, `rg`" in skill
+    assert "Live operations and Drafts use only the selected saved connection" in skill
+    assert "Never hand-edit config or scan unrelated ports/processes" in skill
+    assert "Do not search the repository to recover from a gateway error" in skill
     assert "never synthesize a route" in skill
     assert "Mutations always require immutable Preview plus confirmation or policy authorization" in skill
     assert "run one `operations` lookup" in skill
     assert "run `request-schema` and follow its sole typed continuation" in skill
     assert "typed continuations still require exact copying" in skill
-    assert "A missing or truncated read stops the workflow" in " ".join(skill.split())
-    assert "Never reconstruct fields or run another command" in skill
 
 
 def test_loading_uses_supplied_skill_root_and_allows_complete_host_injection() -> None:
@@ -49,7 +46,10 @@ def test_loading_uses_supplied_skill_root_and_allows_complete_host_injection() -
     assert "Read the supplied `SKILL.md` completely before Gateway use unless already loaded" in compact
     assert "The directory containing `SKILL.md` is the Skill root" in compact
     assert "Resolve `scripts/` and `references/` there" in compact
+    assert "call the absolute `scripts/run.py`" in compact
     assert "Missing location or incomplete content stops; never search another installation" in compact
+    assert "Read the current task reference once, completely as UTF-8" in compact
+    assert "A missing or truncated read stops the workflow" in compact
     assert "environment's file-reading tool or a compatible shell" in compact
     assert "Get-Content -Raw -Encoding UTF8 '<absolute-file>'" in skill
     assert "Reuse complete instructions already visible in the conversation" in compact
@@ -63,7 +63,6 @@ def test_public_skill_distinguishes_structured_recovery_from_incomplete_launch_f
     assert "without another permission question" in skill
     assert "never replay the original write" in skill
     assert "Unresolved cleanup" in skill
-    assert "CreateProcessAsUserW" not in skill
 
 
 def test_runtime_game_object_registration_never_routes_to_object_create() -> None:

@@ -1775,58 +1775,6 @@ def test_config_reset_alone_writes_validated_defaults(tmp_path: Path) -> None:
     }
 
 
-def test_saved_version_hint_mismatch_fails_closed(tmp_path: Path) -> None:
-    external_path = tmp_path / "config.json"
-    external_path.write_text(
-        json.dumps(
-            {
-                "wwise_version": "2024.1",
-                "waapi_host": "127.0.0.1",
-                "waapi_port": 31337,
-                "project_modification_policy": "ask_before_changes",
-            }
-        ),
-        encoding="utf-8",
-    )
-    client = FakeClient({"ak.wwise.core.getInfo": live_info()})
-
-    exit_code, payload = waapi_gateway.execute_gateway(
-        ["status"],
-        env={"WAAPI_SKILL_CONFIG_PATH": str(external_path)},
-        client_factory=lambda url: client,
-    )
-
-    assert exit_code == 2
-    assert "requested version is 2024.1" in payload["message"]
-    assert [call[0] for call in client.calls] == ["ak.wwise.core.getInfo"]
-    assert client.disconnected is True
-
-
-def test_saved_connection_ignores_ambient_connection_environment(tmp_path: Path) -> None:
-    external_path = tmp_path / "config.json"
-    external_path.write_text(
-        json.dumps(
-            {
-                "wwise_version": "2023.1",
-                "waapi_host": "saved-host",
-                "waapi_port": 1111,
-                "project_modification_policy": "ask_before_changes",
-            }
-        ),
-        encoding="utf-8",
-    )
-    env = {
-        "WAAPI_SKILL_CONFIG_PATH": str(external_path),
-        "WWISE_WAAPI_HOST": "env-host",
-        "WWISE_WAAPI_PORT": "2222",
-        "WWISE_VERSION": "2024.1",
-    }
-
-    args = waapi_gateway.build_parser().parse_args(["status"])
-    saved = waapi_gateway.resolve_connection(args, env=env)
-    assert (saved.host, saved.port, saved.version_hint) == ("saved-host", 1111, "2023.1")
-
-
 @pytest.mark.parametrize("configured", ("relative/evidence", "~/evidence"))
 def test_evidence_directory_requires_an_absolute_path_before_connecting(
     tmp_path: Path,

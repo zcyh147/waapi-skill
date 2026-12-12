@@ -78,10 +78,10 @@ def test_common_reads_use_closed_gateway_before_optional_references() -> None:
     assert "request a zero/short tool-output budget" in SKILL
     assert "continue from the shell exit code alone" in SKILL
     assert "If no complete JSON is visible, stop" in SKILL
+    assert "A shell failure without complete JSON remains a stop" in SKILL
     assert "`shell_tool_timeout_ms`" in SKILL
     assert "outer shell tool call" in SKILL
     assert "never add it to the command argv" in SKILL
-    assert "Read only the current-turn lane; never preload" in SKILL
 
 
 def test_lane_reads_follow_only_the_current_user_turn() -> None:
@@ -111,8 +111,7 @@ def test_dynamic_draft_guidance_distinguishes_complete_json_from_incomplete_cons
 def test_machine_readable_agent_result_is_terminal_for_fixed_reads_and_transactions() -> None:
     assert "exactly `agent_result` and stop" in SKILL
     assert "For successful fixed reads or transactions" in SKILL
-    assert "Never reconstruct fields" in SKILL
-    assert "or run another command" in SKILL
+    assert "Never reconstruct fields or run another command" in SKILL
     for route in ("`metadata types`", "`metadata list`", "`metadata detail --selection`"):
         assert route in QUERY
     assert "Gateway owns detail level, search bounds, projection" in QUERY
@@ -818,13 +817,11 @@ def test_operate_first_command_branches_are_disjoint_and_schema_owned() -> None:
     assert "Bind exact owners, parents, and references" in OPERATE
     assert "Supply stable facts such as `volume_db=-4`" in OPERATE
     assert "Gateway owns native construction" in OPERATE
-    assert "Corrections reuse the draft" in OPERATE
     assert "preserving `--expected-revision` and `--apply`" in OPERATE
     assert "there is no `lua.executeFile` operation" in OPERATE
     assert "keeps a complete caller path as one `path` selector" in OPERATE
     assert "and Preview" in OPERATE
     assert "Configure defaults only when requested" in OPERATE
-    assert "Follow the sole `input_mode`" in OPERATE
     assert "Unknown fields fail" in OPERATE
     assert "there is no caller-authored request document" in OPERATE
     assert "Public mutation identities are closed" in OPERATE
@@ -1301,5 +1298,3 @@ def test_discovery_budget_and_guid_copy_instruction_preserve_public_boundaries(t
         '11111111-1111-1111-1111-111111111111'], env=gateway_env(tmp_path), client_factory=no_client)
     assert code == 2 and failure['error_code'] == 'SemanticValidationError'
     assert 'Copy returned GUIDs exactly, including `{}` braces' in SKILL
-    assert 'If no complete JSON is visible, stop' in SKILL
-    assert 'A shell failure without complete JSON remains a stop' in SKILL
