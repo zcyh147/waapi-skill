@@ -87,7 +87,7 @@ def ordinary_creation_graph(plan, state, *, parent, max_observations=128):
 
 def require_compound_creation_scope(calls):
     """Bound complete source scopes independently of optional history eligibility."""
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     from .edit_history_business import MAX_OBSERVATIONS
     prepared = [row.get('prepared_operation', {}) for row in calls]
     if not any(child.get('verification_plan', {}).get('kind') == 'object-create-graph'
@@ -356,7 +356,7 @@ def compound_root_list_creation_scope(plan, state):
 
 def capture_created_field_metadata(node: Mapping[str, Any], object_id: str, *, read: Any) -> list[dict[str, Any]]:
     """Retain optional exact-object facts without changing source-write verification."""
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     fields = ordinary_creation_fields(node)
     if not fields:
         return []

@@ -47,7 +47,9 @@ def materialized_fields(node: Mapping[str, Any], metadata: Mapping[str, Any]) ->
 def capture_before(node, metadata, *, version, catalog, read):
     """Certify a view before reading; unavailable evidence leaves source usable."""
     from .edit_history_business import capture_field_read_platform, _identity, _read_error, _reference_value
-    from .operation_registry import OperationContractError, _has_field, _field_value
+    from .operation_contracts import OperationContractError
+    from .operation_field_values import _has_field
+    from .operation_readbacks import field_value as _field_value
 
     proof = {"contract": CONTRACT, "version": version, "request_path": node["request_path"],
         "object_id": node["target_id"], "status": "unobserved", "readbacks": []}
@@ -113,7 +115,7 @@ def capture_before(node, metadata, *, version, catalog, read):
 def capture_after(proof, *, read, platform_view_unchanged=True):
     """Keep a controlled postread and raw metadata in the existing source journal."""
     from .edit_history_business import NAMES, INFO, GET, _read_error
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
 
     record = {"role": ROLE, "source_proof_sha256": canonical_sha256(proof),
         "request_path": proof["request_path"], "status": "unobserved", "readbacks": []}
@@ -156,7 +158,8 @@ def receipt_observations(prepared, verification, *, exclude_fields=None, path_co
     from .edit_history_business import _identity, _scalar_matches, _reference_value, NAMES, INFO, GET
     from .builders.metadata import bind_get_property_info_result, parse_property_and_reference_names_result
     from .object_lifecycle_graph import lifecycle_snapshot_equal
-    from .operation_registry import _has_field, _field_value
+    from .operation_field_values import _has_field
+    from .operation_readbacks import field_value as _field_value
 
     plan, state = prepared["verification_plan"], prepared["pre_state"]
     nodes = plan.get("nodes", [])

@@ -127,7 +127,7 @@ def list_profiles(specs, guards, version):
 
 def replacement_scopes(specs, snapshots, path_snapshots):
     """Associate existing authorized replacement snapshots with one root stage."""
-    from .operation_registry import _same_identity, _parent_value
+    from .operation_readbacks import parent_value as _parent_value, same_identity as _same_identity
     by_path = {node['request_path']: node for node in specs}
     scopes = []
     for snapshot in snapshots:
@@ -390,7 +390,8 @@ def prospective_paths(specs, *, root_parent=None):
 
 def bind(prepared, result, *, read):
     """Prove every actual returned occurrence and complete direct membership."""
-    from .operation_registry import _same_identity, _object_type_matches
+    from .operation_object_reads import _object_type_matches
+    from .operation_readbacks import same_identity as _same_identity
     specs = prepared['verification_plan']['nodes']
     plan = prepared['pre_state']['owned_result_stages']
     by_path = {node['request_path']: node for node in specs}
@@ -509,7 +510,8 @@ def bind(prepared, result, *, read):
 
 
 def observe_reference_metadata(prepared, identities, *, read):
-    from .operation_registry import _read_property_info, _same_identity
+    from .operation_field_metadata import _read_property_info
+    from .operation_readbacks import same_identity as _same_identity
     plan = prepared['pre_state']['owned_result_stages']
     by_path = {node['request_path']: node for node in prepared['verification_plan']['nodes']}
     context = prepared['pre_state'].get('planned_reference_context') or {'metadata': []}
@@ -644,7 +646,11 @@ def observe_before_creation(prepared, identities, *, read, context, binding, sta
     observe_owned_roster(prepared, identities, read=observed)
     for field in (stage or {}).get('constructor_references', []):
         from .constructor_inputs import authority
-        from .operation_registry import _read_property_info, _same_identity, _reference_identity
+        from .operation_field_metadata import _read_property_info
+        from .operation_readbacks import (
+            reference_identity as _reference_identity,
+            same_identity as _same_identity,
+        )
         source = next(node for node in prepared['verification_plan']['nodes'] if node['request_path'] == field['source'])
         proof = authority(source, version=prepared['pre_state']['owned_result_stages']['version'])
         parent, target = identities.get(source.get('parent_request_path')), identities.get(field['target'])
@@ -960,7 +966,7 @@ def preservation_rows(prepared):
 
 def observe_preservation(prepared, identities, *, read, context=None):
     from .object_graph_paths import project_compound_snapshot
-    from .operation_registry import _same_identity
+    from .operation_readbacks import same_identity as _same_identity
     records = []
     plan = prepared['pre_state']['owned_result_stages']
     removed = active_replaced_ids(plan, identities)

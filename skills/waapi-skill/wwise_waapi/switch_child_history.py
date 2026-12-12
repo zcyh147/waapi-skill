@@ -9,7 +9,8 @@ KIND = "switch_child_property"
 
 def receipt_observations(prepared):
     from .edit_history_business import _receipt_platform, _scalar_matches
-    from .operation_registry import _has_field, _field_value
+    from .operation_field_values import _has_field
+    from .operation_readbacks import field_value as _field_value
     state, plan, request = prepared["pre_state"], prepared["verification_plan"], prepared["request"]
     proof = state["switch_child_context"]
     # Re-derive the pinned seals and structural facts from the owned receipt;
@@ -73,7 +74,9 @@ def receipt_observations(prepared):
 
 def observe(expected, side, *, read):
     from .edit_history_business import _scalar_matches
-    from .operation_registry import _condition_metadata_assertions, _related_condition_assertions, _field_value, _has_field
+    from .operation_conditions import _condition_metadata_assertions, _related_condition_assertions
+    from .operation_field_values import _has_field
+    from .operation_readbacks import field_value as _field_value
     guards = expected["guards"]
     checks = _condition_metadata_assertions(guards, read=read)
     related, _ = _related_condition_assertions(guards.get("related_conditions", []), read=read)
@@ -89,7 +92,8 @@ def observe(expected, side, *, read):
     row = rows[0]
     actual = _field_value(row, field)
     identity = {key: value for key, value in row.items() if key in FIELDS}
-    from .operation_registry import condition_values_equal, _reference_requirement_matches
+    from .operation_field_values import _reference_requirement_matches
+    from .metadata_restrictions import condition_values_equal
     active = all(_has_field(row, key) and condition_values_equal(_field_value(row, key), value) for key, value in activators.items())
     active = active and all(_reference_requirement_matches(row, key, value) for key, value in references.items())
     return {"object": obj, "field": field, "platform": expected["platform"], "value_view": expected["value_view"],

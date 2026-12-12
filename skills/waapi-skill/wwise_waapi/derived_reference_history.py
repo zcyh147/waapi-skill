@@ -20,7 +20,8 @@ def applies(object_type, field):
 
 
 def frame(row):
-    from .operation_registry import _reference_value_is_observed, _reference_identity
+    from .operation_field_values import _reference_value_is_observed
+    from .operation_readbacks import reference_identity as _reference_identity
     identity = normalize_live_object_identity(row)
     parent = row.get("parent")
     parent_id = _reference_identity(parent)
@@ -46,7 +47,7 @@ def capture_before(row, source):
 
 
 def matches(expected, row, *, after_write=False):
-    from .operation_registry import _native_snapshot_equal
+    from .operation_field_values import _native_snapshot_equal
     try:
         actual = frame(row)
     except (ValueError, TypeError):
@@ -77,7 +78,8 @@ def witness(row, prepared_state):
 def receipt_context(prepared, verification):
     """Use only the original verified source read and its tagged association."""
     from .edit_history_business import _reference_value
-    from .operation_registry import _native_snapshot_equal, _same_identity
+    from .operation_field_values import _native_snapshot_equal
+    from .operation_readbacks import same_identity as _same_identity
     state, plan = prepared["pre_state"], prepared["verification_plan"]
     before = state.get("derived_reference_context")
     if not isinstance(before, Mapping) or not isinstance(verification, Mapping):

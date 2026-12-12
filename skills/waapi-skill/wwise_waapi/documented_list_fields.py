@@ -430,7 +430,7 @@ def inner_result_candidate(spec, object_id, name):
     profile = spec.get("inner_identity")
     if profile is None:
         return None
-    from .operation_registry import _same_identity
+    from .operation_readbacks import same_identity as _same_identity
     retained = spec.get("preexisting_id")
     if retained is not None:
         return _same_identity(object_id, retained) and name == spec["pre_state"]["name"]
@@ -508,7 +508,7 @@ def prove_source_owned_empty_list(evidence, owner_row, *, read, platform=None):
             or set(owner_row) != {"id"} or owner_row.get("id", "").upper() != owner
             or not isinstance(evidence.get("source_sha256"), str)):
         raise ValueError("Missing List projection requires its exact documented owner/source and supported empty-list representation")
-    from .operation_registry import _prove_omitted_object_list_empty
+    from .operation_object_reads import _prove_omitted_object_list_empty
     empty = _prove_omitted_object_list_empty(owner, name, read=read, platform=platform,
         **({"documented_list": evidence} if name in {"Metadata", "Playlist", "Markers"} else {}))
     return {"kind": "missing-empty-object-list", "version": evidence["version"],
@@ -738,7 +738,7 @@ def validate_owned_empty_identity(proof):
         descriptor.get('class_id'), descriptor.get('owner_class_id'))
     owner = proof['owner']
     members = proof['members']
-    from .operation_registry import _ordinary_object_type_matches
+    from .operation_object_reads import _ordinary_object_type_matches
     guid = r'\{[0-9A-F]{8}(?:-[0-9A-F]{4}){3}-[0-9A-F]{12}\}'
     if (expected is None or descriptor != expected or not isinstance(owner, Mapping)
             or set(owner) != {'id', 'name', 'type', 'path', 'classId'}

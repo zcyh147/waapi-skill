@@ -86,7 +86,7 @@ def exact(identity, fields, read):
 
 
 def secure_path(raw, *, directory=False):
-    from .operation_registry import _secure_import_filesystem_path
+    from .operation_import_paths import _secure_import_filesystem_path
     path = Path(localize_waapi_host_path(raw))
     _secure_import_filesystem_path(path, field='live project model read', require_directory=directory)
     return path
@@ -524,7 +524,7 @@ def validate_pending_files(baseline, context, read):
     return binding
 
 
-def revalidate_origin(origin, context, *, read=None, before_write=True):
+def revalidate_origin(origin, context, *, read=None, before_write=True, verify_copy=None):
     from .transactions import TransactionStore, TransactionState
     validate_origin(origin, context['project_guard']['version'])
     if origin['stage'] == 'baseline': require_graph_format(origin['file_binding'])
@@ -538,8 +538,8 @@ def revalidate_origin(origin, context, *, read=None, before_write=True):
             documents, _ = read_documents(binding)
             nodes = source_nodes(documents, baseline['source_id'], baseline['source_owner'], version=context['project_guard']['version'])
             require(lifecycle_snapshot_equal(live_roles(nodes, baseline['source_owner'], read, version=context['project_guard']['version']), baseline['roles']), 'Original owned live state changed before optional Save')
-            from .operation_registry import verify_prepared_operation
-            require(verify_prepared_operation(snapshot.preview.artifact['prepared_operation'],
+            require(callable(verify_copy), 'Final Save needs an independent copy verifier')
+            require(verify_copy(snapshot.preview.artifact['prepared_operation'],
                 execution_result=execution(snapshot)['details']['dispatch_result'], read_call=read).status == 'verified',
                 'Source/owner preservation changed before optional Save')
     else:

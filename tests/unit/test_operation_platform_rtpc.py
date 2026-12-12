@@ -6,13 +6,12 @@ from typing import Any, Mapping
 
 import pytest  # pyright: ignore[reportMissingImports]
 
+from wwise_waapi.operation_object_reads import _read_object_list_rows_with_evidence
+from wwise_waapi.operation_rtpc_rows import _is_rtpc_control_input, _read_rtpc_rows_with_evidence
 from wwise_waapi.operation_registry import (  # pyright: ignore[reportMissingImports]
     OPERATION_REQUEST_CONTRACT,
     OPERATION_SPECS,
     OperationContractError,
-    _is_rtpc_control_input,
-    _read_rtpc_rows_with_evidence,
-    _read_object_list_rows_with_evidence,
     parse_operation_request,
     prepare_operation,
     validate_prepared_roles,

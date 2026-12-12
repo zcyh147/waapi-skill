@@ -17,7 +17,7 @@ CHILD_DRAFT_PREFIX = 'od1-f50ce0'
 
 
 def fail(message):
-    from .operation_registry import OperationContractError
+    from .operation_contracts import OperationContractError
     raise OperationContractError('VOICE_SOURCE_STAGE_INVALID', message)
 
 
@@ -255,7 +255,7 @@ def revalidate(record, read, *, languages=None, owner=False, before_source=False
     revalidate_live_types(registry, tuple(registry.resolve_type(row['handle']) for row in registry.as_dict()['types']), read_call=read)
     for row in registry.as_dict()['fields']:
         revalidate_live_field(registry, registry.bound_field(row['handle']), read_call=read)
-    from .operation_registry import _read_import_language_inventory, _select_construction_language
+    from .operation_languages import _read_import_language_inventory, _select_construction_language
     inventory = _read_import_language_inventory(session.context.wwise_version, read=read)
     selected = [{'requested': value, 'selected': _select_construction_language(inventory, value), 'project': inventory['project']}
         for value in dict.fromkeys(value for value in (voice_language, source['plugin']['language']) if value is not None)]
@@ -277,7 +277,8 @@ def revalidate(record, read, *, languages=None, owner=False, before_source=False
                 or any(type(row.get('@' + k)) is not bool if isinstance(v, bool) else False for k, v in properties.items())
                 or any(row.get('@' + k) != v for k, v in properties.items())):
             fail('Verified Voice identity or declared fields changed before Source completion.')
-        from .operation_registry import _reference_requirement_matches, _native_snapshot_equal, _PLUGIN_GUID
+        from .operation_object_reads import _PLUGIN_GUID
+        from .operation_field_values import _native_snapshot_equal, _reference_requirement_matches
         actual_refs = {}
         for name, expected in refs.items():
             actual = row.get('@' + name)

@@ -74,6 +74,8 @@ If a broad ordinary or advanced query returns multiple candidates and the user s
 
 Object, WAL and Peak page commands deliver one bounded historical observation. Copy the returned `next_command` until delivery is complete. For a change based on an object page, obtain the user's exact choice and read each chosen GUID with a fresh `query-object --exact-id`. Proceed only when `id`, `name`, `type` and `path` match the exact retained identity.
 
+Check each object page's `agent_result.entries_encoding`. Append `complete-objects` rows in order. For `object-json-fragment`, join `fragment.value` in character order until `fragment.complete` to recover one object. Follow `query-schema` for other encodings. `projection_complete` confirms delivery only, never query exhaustion.
+
 ### Advanced native WAQL fallback
 
 When business fields cannot express required server-side logic (skip/order/distinct/regex/list/nesting), run

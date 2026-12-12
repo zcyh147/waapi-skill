@@ -151,7 +151,12 @@ python skills/waapi-skill/scripts/run.py gateway.py --version 2025.1 query-schem
 只需局部详情时，按目录的 `details` 选择同一版本下的 `--output NAME`、
 `--section related-outputs` 或 `--section field-conditions`，每次只选一项。
 高级只读查询仍用 `query-schema --advanced`。即使退出码为零，JSON 不完整也必须停止。
-`query-object` 的请求方式和末尾的 `agent_result` 保持不变。
+`query-object` 的请求方式和未分页结果保持不变。分页时，逐页检查末尾的
+`agent_result.entries_encoding`。遇到 `complete-objects`，按顺序追加 `objects` 中的整行。
+遇到 `object-json-fragment`，按字符偏移拼接 `fragment.value`，直到
+`fragment.complete` 为真，再解析出一个对象。诊断信息和超大结果仍可使用原有的
+指针或文档分片格式。原样复制每条 `next_command`。即使 `projection_complete` 为真，
+也只表示本批结果已交付完毕。
 
 首次调用会自动准备 Skill 自带的 Python 环境。如果 Windows 中的 Python 命令是
 `py`，将上面的 `python` 替换为 `py` 即可。

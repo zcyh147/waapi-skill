@@ -2909,9 +2909,9 @@ def test_legacy_render_optional_target_observation_failure_keeps_source_usable(t
 
 
 def test_legacy_render_optional_target_witness_preserves_existing_aggregate_bound(tmp_path, monkeypatch):
-    from wwise_waapi import operation_registry
+    from wwise_waapi import operation_limits
     from tests.unit.test_list_merge_existing_conditions_gateway import EFFECT
-    monkeypatch.setattr(operation_registry, "OBJECT_LIST_MAX_SUBTREE_NODES", 4)
+    monkeypatch.setattr(operation_limits, "OBJECT_LIST_MAX_SUBTREE_NODES", 4)
     task, source, _, _, writes = _render_history_case(tmp_path, version="2022.1")
     assert len(writes) == 1
     code, started = task.run("draft-start", "ak.wwise.core.undo.undo")
