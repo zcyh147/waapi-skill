@@ -312,18 +312,17 @@ class CapabilityCatalog:
                     raise CapabilityCatalogError(f"Duplicate reflected {item_type} URI in {version}: {uri}")
                 seen.add(key)
                 classification = self.classifier.classify(uri, item_type)
-                reflected_safety = _safety_for_profile(
-                    uri,
-                    item_type,
-                    classification.category,
-                    profile=profile,
-                )
                 try:
                     execution_contract = execution_contracts[(item_type, uri)]
                 except KeyError as exc:
                     raise CapabilityCatalogError(
                         f"No public execution contract exists for reflected {item_type} {uri} in Wwise {version}"
                     ) from exc
+                safety = _safety_for_profile(
+                    execution_contract,
+                    classification.category,
+                    profile=profile,
+                )
                 family = semantic_families.get(uri)
                 fixed_commands = FIXED_COMMANDS_BY_URI.get(uri, ())
                 transaction_operations, transaction_boundaries = _transaction_routes(version, uri)
@@ -338,7 +337,6 @@ class CapabilityCatalog:
                 if uri in UNDO_GROUP_MEMBER_URIS:
                     transaction_operations = ("waapi.undoGroup",)
                     transaction_boundaries = ()
-                safety = reflected_safety
                 if execution_contract.route in {
                     "transaction",
                     "managed_transaction",
@@ -611,14 +609,15 @@ class CapabilityCatalog:
 
 
 def _safety_for_profile(
-    uri: str,
-    item_type: str,
+    execution_contract: ExecutionContract,
     category: str,
     *,
     profile: str,
 ) -> ApiSafety:
     from .authoring_ui_topics_manifest import AUTHORING_UI_OBSERVATION_TOPICS
 
+    uri = execution_contract.uri
+    item_type = execution_contract.item_type
     if profile == AUTHORING_UI_EXECUTION_PROFILE and uri in AUTHORING_UI_OBSERVATION_TOPICS and item_type == "topic":
         return ApiSafety(
             read_only=True, requires_destructive_gate=False,
@@ -629,7 +628,9 @@ def _safety_for_profile(
         profile != AUTHORING_UI_EXECUTION_PROFILE
         or uri not in AUTHORING_UI_COMMAND_URIS
     ):
-        return classify_api_safety(uri, item_type, category)
+        return classify_api_safety(
+            uri, item_type, category, execution_contract=execution_contract,
+        )
     if uri in {
         "ak.wwise.ui.commands.getCommands",
         "ak.wwise.ui.commands.executed",

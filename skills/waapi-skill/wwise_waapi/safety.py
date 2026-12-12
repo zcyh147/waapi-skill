@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from types import MappingProxyType
-from typing import Mapping
+from typing import TYPE_CHECKING, Mapping
 
 from .authorization import (
     AUTHORIZATION_MODE_EXPLICIT_CONFIRMATION,
@@ -19,6 +19,7 @@ from .execution_contracts import (
     APPROVED_EXCLUSIONS,
     AUTHORING_UI_EXECUTION_PROFILE,
     BOUNDED_DIRECT_CALL_URIS,
+    ExecutionContract,
     ExecutionContractRegistry,
     FIXED_COMMANDS_BY_URI,
     classify_function_effect,
@@ -41,7 +42,16 @@ def _reviewed_topic_uris() -> frozenset[str]:
     )
 
 
-REVIEWED_TOPIC_URIS = _reviewed_topic_uris()
+if TYPE_CHECKING:
+    REVIEWED_TOPIC_URIS: frozenset[str]
+
+
+def __getattr__(name: str) -> frozenset[str]:
+    # Preserve explicit imports of the inventory without constructing it at startup.
+    if name == "REVIEWED_TOPIC_URIS":
+        return _reviewed_topic_uris()
+    raise AttributeError(name)
+
 
 # Compatibility exports retained for callers that previously consumed the
 # conservative candidate/boundary maps. All newly approved non-direct calls are
@@ -83,8 +93,14 @@ class ApiSafety:
         }
 
 
-def classify_api_safety(uri: str, item_type: str, category: str) -> ApiSafety:
-    """Project one reflected URI into the public execution safety shape."""
+def classify_api_safety(
+    uri: str,
+    item_type: str,
+    category: str,
+    *,
+    execution_contract: ExecutionContract | None = None,
+) -> ApiSafety:
+    """Project safety facts, reusing a validated version/profile contract when supplied."""
 
     del category  # Namespace classification is retained by callers, not used as an authority here.
     excluded = APPROVED_EXCLUSIONS.get(uri)
@@ -97,7 +113,15 @@ def classify_api_safety(uri: str, item_type: str, category: str) -> ApiSafety:
             reason=excluded,
         )
     if item_type == "topic":
-        if uri not in REVIEWED_TOPIC_URIS:
+        if execution_contract is None:
+            reviewed = uri in _reviewed_topic_uris()
+        else:
+            reviewed = (
+                execution_contract.uri == uri
+                and execution_contract.item_type == item_type
+                and execution_contract.route == "bounded_topic_wait"
+            )
+        if not reviewed:
             return ApiSafety(
                 read_only=False,
                 requires_destructive_gate=True,
