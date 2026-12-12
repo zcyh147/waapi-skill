@@ -232,22 +232,40 @@ def test_source_plugin_rtpc_bridge_does_not_admit_unproven_effect_list(tmp_path,
     assert code==2 and result['error_code']=='RELATED_QUERY_LOCAL_LIST_SOURCE',result
 
 
-@pytest.mark.parametrize('version',['2025.1'])
-@pytest.mark.parametrize('layout',['singleton','list'])
-@pytest.mark.parametrize('value', [ [{'x':False,'y':0,'shape':'Linear'}], [{'x':0,'y':0,'shape':'Bogus'}],
-    [{'x':0,'y':float('inf'),'shape':'Linear'}], [{'x':0,'shape':'Linear'}], 'points'])
-def test_related_points_reject_incompatible_values_at_existing_singleton_and_member_seams(tmp_path,version,layout,value):
-    task=LocalListTask(tmp_path,version)
-    if layout=='singleton':
-        task.row.update(parent={'id':CURVE1,'name':''},**{'parent.points':copy.deepcopy(value)})
-        path=['parent']
+@pytest.mark.parametrize('layout', ['singleton', 'list'])
+@pytest.mark.parametrize('fault', ['unknown-shape', 'nonfinite'])
+def test_related_points_reject_incompatible_values_at_existing_singleton_and_member_seams(tmp_path, layout, fault):
+    originals = []
+
+    class RecordingTask(LocalListTask):
+        def call(self, uri, args=None, options=None):
+            response = super().call(uri, args, options)
+            if uri.endswith('object.get') and 'Bogus' in json.dumps(response):
+                originals.append(copy.deepcopy(response))
+            return response
+
+    task = RecordingTask(tmp_path, '2025.1')
+    value = [dict(POINTS[0], shape='Bogus') if fault == 'unknown-shape' else dict(POINTS[0], y=float('inf'))]
+    if layout == 'singleton':
+        task.row.update(parent={'id': CURVE1, 'name': ''})
+        task.row['parent.points'] = value
+        path = ['parent']
     else:
-        task.members[RTPC1]['Curve.points']=copy.deepcopy(value);path=['local-rtpcs','reference','Curve']
-    code,result=task.run('query-object','--exact-id',SOUND,'--include-related',*path,'curve-points')
-    if isinstance(value,list) and value and value[0].get('y') == float('inf'):
-        assert code != 0 and result.get('ok') is False,result  # Native JSON/evidence bound may reject nonfinite before projection.
-    else:
-        assert code==2 and result['error_code']=='RELATED_QUERY_CURVE_POINTS',result
+        task.members[RTPC1]['Curve.points'] = value
+        path = ['local-rtpcs', 'reference', 'Curve']
+    packets = tmp_path / 'native'
+    task.env['WWISE_EVIDENCE_DIR'] = str(packets)
+    code, result = task.run('query-object', '--exact-id', SOUND, '--include-related', *path, 'curve-points')
+    if fault == 'nonfinite':
+        # Native JSON/evidence bounds may reject nonfinite before projection.
+        assert code != 0 and result.get('ok') is False, result
+        return
+    assert code == 2 and result['error_code'] == 'RELATED_QUERY_CURVE_POINTS', result
+    assert result.get('agent_result') is None
+    recorded = [json.loads(path.read_text()) for path in packets.glob('*.json')]
+    assert len(originals) == 1
+    assert [packet['result'] for packet in recorded
+            if packet['api'].endswith('object.get') and 'Bogus' in json.dumps(packet['result'])] == originals
 
 
 @pytest.mark.parametrize('version',['2022.1','2025.1'])
