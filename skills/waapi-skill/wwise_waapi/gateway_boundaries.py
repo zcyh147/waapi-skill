@@ -13,7 +13,8 @@ from .authoring_ui_topics_manifest import AUTHORING_UI_OBSERVATION_TOPICS
 from .capabilities import CapabilityCatalog, CapabilityRecord
 from .gateway_contracts import GATEWAY_RESULT_CONTRACT, OBJECT_GET_URI
 from .gateway_errors import GatewayInputError
-from .operation_registry import OperationContractError, UI_COMMAND_OPERATIONS
+from .operation_contracts import OperationContractError
+from .operation_ui_command_workflow import UI_COMMAND_OPERATIONS
 from .transaction_locality import is_loopback_waapi_host, local_filesystem_path_roles
 from .versions import version_key_from_get_info
 
