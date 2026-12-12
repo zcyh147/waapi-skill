@@ -16,7 +16,7 @@ from .builders.metadata import (
 )
 from .operation_contracts import OperationContractError, ReadCall
 from .operation_object_reads import _PLUGIN_GUID
-from .operation_readbacks import identity_key as _identity_key
+from .operation_readbacks import identity_key as _identity_key, same_identity as _same_identity
 
 
 OBJECT_IS_PROPERTY_ENABLED_URI = "ak.wwise.core.object.isPropertyEnabled"
@@ -232,3 +232,14 @@ def _non_empty_string(value: Any, *, field: str) -> str:
 
 def _compound_platform_guid(value: Any) -> bool:
     return isinstance(value, str) and _PLUGIN_GUID.fullmatch(value) is not None
+
+
+def _compound_project_platform(context: Any, platform: Any) -> bool:
+    """Require one actual non-null project platform, not just GUID syntax."""
+    if (not isinstance(context, Mapping) or not _compound_platform_guid(platform)
+            or platform.lower() == "{00000000-0000-0000-0000-000000000000}"):
+        return False
+    rows = context.get("platforms")
+    matches = [row for row in rows if isinstance(row, Mapping)
+               and _compound_platform_guid(row.get("id")) and _same_identity(row["id"], platform)] if isinstance(rows, list) else []
+    return len(matches) == 1

@@ -31,7 +31,7 @@ from .runtime_inspection_business_contracts import (
 from .object_inline_curve import observe_inline_curve_proof
 from .object_lifecycle_graph import lifecycle_snapshot_equal
 from .business_adapters import business_adapter
-from .builders.identity import OBJECT_GET_URI, ObjectIdentity, ResolvedObject
+from .builders.identity import OBJECT_GET_URI, ResolvedObject
 from .builders.metadata import (
     GET_PROPERTY_AND_REFERENCE_NAMES_URI,
     GET_PROPERTY_INFO_URI,
@@ -54,6 +54,7 @@ from . import (
     operation_debug,
     operation_lua,
     operation_project_files,
+    operation_project_setting,
     operation_replay_guard,
     operation_source_control,
     operation_tone,
@@ -90,6 +91,7 @@ from .operation_effect_placement import (
 )
 from .operation_field_metadata import (
     _compound_platform_guid,
+    _compound_project_platform,
     _non_empty_string,
     OBJECT_IS_PROPERTY_ENABLED_URI,
 )
@@ -113,8 +115,6 @@ from .operation_object_reads import (
     _bounded_multi_identity_read,
     _import_object_get_options,
     _PLUGIN_GUID,
-    _read_object_type_catalog,
-    _resolve_object_type,
     _valid_object_id,
     OBJECT_GET_TYPES_URI,
 )
@@ -140,11 +140,9 @@ from .operation_contracts import (
     selection_guidance as _selection_guidance,
 )
 from .operation_readbacks import (
-    field_value as _field_value,
     identity_key as _identity_key,
     object_rows as _rows,
     parent_value as _parent_value,
-    reference_identity as _reference_identity,
     same_identity as _same_identity,
 )
 from .execution_contracts import ExecutionContractError, ExecutionContractRegistry
@@ -1595,44 +1593,6 @@ def _enforce_versioned_public_call_boundaries(
         )
 
 
-def _observe_active_source_plugin_binding(sound_id, source_id, *, read, rows=None, platform=None, include_active=False):
-    """Bind a Source plugin's actual class and direct parent, without caller tokens."""
-    if rows is None:
-        fields = ["id", "name", "type", "path", "classId", "parent", *(["activeSource"] if include_active else [])]
-        batch = _bounded_multi_identity_read([sound_id, source_id], fields=fields, read=read,
-            context="Active Source plugin identity binding", **({"platform": platform} if platform is not None else {}))
-        if not batch["exact"]:
-            raise OperationContractError("INVALID_READBACK", "Sound and source must resolve as one exact identity batch.")
-        rows = batch["result"]["return"]
-    by_id = {_identity_key(row["id"]): row for row in rows}
-    sound, source = by_id[_identity_key(sound_id)], by_id[_identity_key(source_id)]
-    if sound.get("type") != "Sound" or source.get("type") not in {"AudioFileSource", "Source", "SourcePlugin"}:
-        raise OperationContractError("INVALID_SOURCE_TARGET", "Active source selection requires a Sound and a file or Source-plugin child.")
-    if source["type"] == "AudioFileSource":
-        return None, rows  # Preserve the existing file-source contract and verifier.
-    from .business_declarations import normalize_live_object_identity
-    try:
-        normalize_live_object_identity(sound)
-        normalize_live_object_identity(source)
-    except ValueError as exc:
-        raise OperationContractError("INVALID_READBACK", "Sound and Source plugin require complete live identities.") from exc
-    if not _same_identity(_parent_value(source.get("parent")), sound_id):
-        raise OperationContractError("INVALID_SOURCE_TARGET", "The Source plugin must remain a direct child of the selected Sound.")
-    if source.get("path", "").rsplit("\\", 1)[0].casefold() != sound.get("path", "").casefold():
-        raise OperationContractError("INVALID_SOURCE_TARGET", "The Source plugin hierarchy must match its actual Sound parent.")
-    catalog = _read_object_type_catalog(read)
-    sound_type = _resolve_object_type("Sound", catalog=catalog)
-    if type(sound.get("classId")) is not int or sound["classId"] != sound_type.class_id:
-        raise OperationContractError("INVALID_OBJECT_TYPE", "The Sound class must match its exact live semantic type.")
-    source_class = source.get("classId")
-    matches = [row for row in catalog if row.class_id == source_class]
-    if type(source_class) is not int or not 0 < source_class <= 0xFFFFFFFF or len(matches) != 1 or matches[0].type.casefold() != "source":
-        raise OperationContractError("PLUGIN_TYPE_UNAVAILABLE", "The actual Source plugin class requires one live Source-category row.")
-    return {"sound": {key: sound[key] for key in ("id", "name", "type", "path", "classId")},
-        "source": {**{key: source[key] for key in ("id", "name", "type", "path", "classId")}, "parent": sound_id},
-        "source_type": matches[0].as_dict(), "sound_type": sound_type.as_dict()}, rows
-
-
 def _public_call_verification_plan(
     *,
     api: str,
@@ -1644,55 +1604,10 @@ def _public_call_verification_plan(
     common = {"uri": api, "version": version}
     if api in CLI_PROJECT_FILE_URIS:
         return operation_project_files.process_plan(common, strategy)
-    if api == "ak.wwise.core.sound.setActiveSource":
-        sound_id = args.get("sound")
-        source_id = args.get("source")
-        if not _valid_object_id(sound_id) or not _valid_object_id(source_id):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "The closed active-source route requires exact Sound and source GUIDs.",
-            )
-        platform = args.get("platform")
-        if platform is not None and (
-            not isinstance(platform, str) or not platform.strip()
-        ):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "The closed active-source route requires one exact platform name.",
-            )
-        return {
-            "kind": "project-setting-state",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "object_id": sound_id,
-            "expected_active_source_id": source_id,
-            **({"platform": platform} if platform is not None else {}),
-        }
-    if api == "ak.wwise.core.gameParameter.setRange":
-        object_id = args.get("object")
-        minimum = args.get("min")
-        maximum = args.get("max")
-        if (
-            not _valid_object_id(object_id)
-            or isinstance(minimum, bool)
-            or not isinstance(minimum, (int, float))
-            or isinstance(maximum, bool)
-            or not isinstance(maximum, (int, float))
-        ):
-            raise OperationContractError(
-                "INVALID_ARGUMENT",
-                "The closed Game Parameter range route requires one exact GUID and numeric bounds.",
-            )
-        return {
-            "kind": "project-setting-state",
-            **common,
-            "strategy": "operation_specific_readback",
-            "base_result_strategy": strategy,
-            "object_id": object_id,
-            "expected_minimum": float(minimum),
-            "expected_maximum": float(maximum),
-        }
+    if api == operation_project_setting.ACTIVE_SOURCE_URI:
+        return operation_project_setting.active_source_plan(common, args, strategy)
+    if api == operation_project_setting.RANGE_URI:
+        return operation_project_setting.range_plan(common, args, strategy)
     if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
         from .remote_transition import remote_target
         return {
@@ -1830,17 +1745,6 @@ def _require_compound_ordinary_creation(prepared: PreparedOperation) -> None:
             parent=prepared.resolved_roles.get("parent", {}).get("row"), max_observations=MAX_OBSERVATIONS)
     except ValueError as exc:
         raise OperationContractError("UNDO_GROUP_CHILD_OBSERVATION_REQUIRED", str(exc)) from exc
-
-
-def _compound_project_platform(context: Any, platform: Any) -> bool:
-    """Require one actual non-null project platform, not just GUID syntax."""
-    if (not isinstance(context, Mapping) or not _compound_platform_guid(platform)
-            or platform.lower() == "{00000000-0000-0000-0000-000000000000}"):
-        return False
-    rows = context.get("platforms")
-    matches = [row for row in rows if isinstance(row, Mapping)
-               and _compound_platform_guid(row.get("id")) and _same_identity(row["id"], platform)] if isinstance(rows, list) else []
-    return len(matches) == 1
 
 
 def _compound_field_outcome_scope(
@@ -2178,10 +2082,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
                 "Conversion setter verification is result_schema_checked with business_state_verified=false. "
                 "Actual replacement, platform-to-codec GUID association and other-platform preservation "
                 "remain unverified; prior codec properties may reset. No codec GUID or automatic configuration follows.")
-        if api == "ak.wwise.core.sound.setActiveSource":
-            from .project_setting_business_contracts import active_source_linkage_disclosure
-            call_metadata["source_linkage"] = active_source_linkage_disclosure()
-            warnings.append("Active-source selection uses existing source linkage and may affect other linked platforms; this operation does not unlink or establish platform isolation.")
+        if api == operation_project_setting.ACTIVE_SOURCE_URI:
+            operation_project_setting.disclose_linkage(
+                call_metadata=call_metadata, warnings=warnings,
+            )
         if api == "ak.wwise.core.object.pasteProperties" and "inclusion" in call_args and "exclusion" in call_args:
             call_metadata["paste_selection"] = {
                 "verification_strength": "result_schema_only", "business_state_verified": False,
@@ -2264,41 +2168,10 @@ def prepare_operation(request: OperationRequest, *, read_call: ReadCall, history
             except SoundBankContractError as exc:
                 raise OperationContractError(exc.error_code, str(exc), details=exc.details) from exc
             warnings.append("Capture save verifies only a nonempty created or content-changed destination and bounded output-directory file preservation. Native capture format and capture-data completeness remain unverified.")
-        if api == "ak.wwise.core.sound.setActiveSource":
-            source_guard, source_rows = _observe_active_source_plugin_binding(call_args["sound"], call_args["source"], read=read)
-            if source_guard is not None:
-                from .project_setting_business_contracts import active_source_native_limitations
-                for limitation in active_source_native_limitations(request.version):
-                    if (source_guard["source"]["classId"] == limitation["source_class_id"]
-                            and ("platform" not in call_args or request.version == "2022.1")):
-                        host = read(GET_INFO_URI, {}, {})
-                        native_version = host.get("version")
-                        build = (".".join(str(native_version.get(key)) for key in ("year", "major", "minor", "build"))
-                                 if isinstance(native_version, Mapping) else None)
-                        if host.get("isCommandLine") is True and build == limitation["observed_native_build"]:
-                            if "platform" in call_args:
-                                context = read(GET_PROJECT_INFO_URI, {}, {})
-                                current = context.get("currentPlatformId")
-                                if not _compound_project_platform(context, current):
-                                    raise OperationContractError("INVALID_READBACK",
-                                        "Current project platform requires one exact catalog identity.")
-                                platform = next(row for row in context["platforms"]
-                                    if isinstance(row, Mapping) and _same_identity(row.get("id"), current))
-                                name = platform.get("name")
-                                if not isinstance(name, str) or not name.strip():
-                                    raise OperationContractError("INVALID_READBACK",
-                                        "Current project platform requires its observed name.")
-                                if call_args["platform"] != name:
-                                    continue
-                            raise OperationContractError(
-                                "VERSION_BEHAVIOR_BOUNDARY",
-                                "This Console build rejected Tone source selection in its current "
-                                "platform view. This request made no change.",
-                                details={"api": api, "version": request.version, **limitation},
-                            )
-                metadata["active_source_plugin_binding"] = source_guard
-                roles.update({role: ResolvedObject(identity=ObjectIdentity(id=source_guard[role]["id"]),
-                    object=source_guard[role]["id"], resolution="live-exact-id", row=source_guard[role]) for role in ("sound", "source")})
+        if api == operation_project_setting.ACTIVE_SOURCE_URI:
+            operation_project_setting.prepare_source(
+                api=api, call_args=call_args, read=read, request=request, metadata=metadata, roles=roles,
+            )
         if api in {REMOTE_CONNECT_URI, REMOTE_DISCONNECT_URI}:
             from .remote_transition import remote_connection_snapshot
             try:
@@ -3019,7 +2892,7 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
         if role_snapshots:
             role_batch = _bounded_multi_identity_read(
                 [object_id for _, object_id, _ in role_snapshots],
-                fields=(*IDENTITY_RETURN_FIELDS, "classId", "parent") if prepared.get("pre_state", {}).get("active_source_plugin_binding") is not None else IDENTITY_RETURN_FIELDS,
+                fields=operation_project_setting.role_fields(prepared),
                 read=read_call,
                 context="Prepared waapi.call business role validation",
             )
@@ -3074,22 +2947,11 @@ def validate_prepared_roles(prepared: Mapping[str, Any], *, read_call: ReadCall,
                 )
         source_guard = prepared.get("pre_state", {}).get("active_source_plugin_binding")
         if source_guard is not None:
-            current, failure = None, None
-            def source_binding_read(uri, args, options):
-                result = read_call(uri, args, options)
-                readbacks.append({"role": "source-plugin-binding", "uri": uri,
-                    "args": dict(args), "options": dict(options), "result": result})
-                return result
-            if role_batch["exact"]:
-                try:
-                    current, _ = _observe_active_source_plugin_binding(call_args["sound"], call_args["source"],
-                        read=source_binding_read, rows=role_batch["result"]["return"])
-                except OperationContractError as exc:
-                    failure = exc.as_dict()
-            unchanged = current == source_guard
+            unchanged = operation_project_setting.guard_source(
+                source_guard=source_guard, role_batch=role_batch, read_call=read_call,
+                readbacks=readbacks, call_args=call_args, assertions=assertions,
+            )
             passed = passed and unchanged
-            assertions.append({"name": "Source plugin class and direct parent binding are unchanged", "passed": unchanged,
-                "evidence": {"expected": source_guard, "actual": current, "failure": failure}})
         return {
             "contract": ROLE_VALIDATION_CONTRACT,
             "operation": operation,
@@ -3744,108 +3606,10 @@ def verify_prepared_operation(
             plan, execution_result=execution_result, check=check, read_call=read_call, readbacks=readbacks,
         )
     elif kind == "project-setting-state":
-        uri = plan.get("uri")
-        version = plan.get("version")
-        object_id = plan.get("object_id")
-        if (
-            uri
-            not in {
-                "ak.wwise.core.sound.setActiveSource",
-                "ak.wwise.core.gameParameter.setRange",
-            }
-            or not isinstance(version, str)
-            or not _valid_object_id(object_id)
-        ):
-            raise OperationContractError(
-                "INVALID_PREVIEW",
-                "Project-setting verification lacks its exact URI, version, or object GUID.",
-            )
-        check_result_schema(str(uri), version)
-        if uri == "ak.wwise.core.sound.setActiveSource":
-            expected_source = plan.get("expected_active_source_id")
-            platform = plan.get("platform")
-            if not _valid_object_id(expected_source) or (
-                platform is not None and not isinstance(platform, str)
-            ):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    "Active-source verification lacks its exact source or platform.",
-                )
-            source_guard = prepared.get("pre_state", {}).get("active_source_plugin_binding")
-            if source_guard is not None:
-                def source_read(uri, args, options):
-                    result = read_call(uri, args, options)
-                    readbacks.append({"uri": uri, "args": dict(args), "options": dict(options), "result": result})
-                    return result
-                try:
-                    current, source_rows = _observe_active_source_plugin_binding(object_id, expected_source,
-                        read=source_read, platform=platform, include_active=True)
-                    rows = [row for row in source_rows if _same_identity(row.get("id"), object_id)]
-                except OperationContractError as exc:
-                    current, rows = None, []
-                    check("Source plugin binding remains valid", False, exc.as_dict())
-                check("Source plugin class and direct parent match the immutable Preview", current == source_guard,
-                    {"expected": source_guard, "actual": current})
-            else:
-                rows = read_object(
-                    object_id=object_id,
-                    fields=("id", "name", "type", "path", "activeSource"),
-                    platform=platform,
-                )
-            check(
-                "active-source target resolves exactly once",
-                len(rows) == 1,
-                rows,
-            )
-            if len(rows) == 1:
-                actual_source = _reference_identity(
-                    _field_value(rows[0], "activeSource")
-                )
-                check(
-                    "Sound active source matches the requested source",
-                    _same_identity(actual_source, expected_source),
-                    {
-                        "expected": expected_source,
-                        "actual": actual_source,
-                        "platform": platform,
-                    },
-                )
-        else:
-            expected_minimum = plan.get("expected_minimum")
-            expected_maximum = plan.get("expected_maximum")
-            if not isinstance(expected_minimum, (int, float)) or not isinstance(
-                expected_maximum, (int, float)
-            ):
-                raise OperationContractError(
-                    "INVALID_PREVIEW",
-                    "Game Parameter range verification lacks its exact numeric bounds.",
-                )
-            rows = read_object(
-                object_id=object_id,
-                fields=("id", "name", "type", "path", "@Min", "@Max"),
-            )
-            check(
-                "Game Parameter target resolves exactly once",
-                len(rows) == 1,
-                rows,
-            )
-            if len(rows) == 1:
-                actual_minimum = _field_value(rows[0], "@Min")
-                actual_maximum = _field_value(rows[0], "@Max")
-                check(
-                    "Game Parameter minimum matches exactly",
-                    isinstance(actual_minimum, (int, float))
-                    and not isinstance(actual_minimum, bool)
-                    and float(actual_minimum) == float(expected_minimum),
-                    {"expected": expected_minimum, "actual": actual_minimum},
-                )
-                check(
-                    "Game Parameter maximum matches exactly",
-                    isinstance(actual_maximum, (int, float))
-                    and not isinstance(actual_maximum, bool)
-                    and float(actual_maximum) == float(expected_maximum),
-                    {"expected": expected_maximum, "actual": actual_maximum},
-                )
+        operation_project_setting.verify(
+            plan, prepared=prepared, read_call=read_call, readbacks=readbacks,
+            read_object=read_object, check_result_schema=check_result_schema, check=check,
+        )
     elif kind == "remote-connection-state":
         uri = plan.get("uri")
         version = plan.get("version")
