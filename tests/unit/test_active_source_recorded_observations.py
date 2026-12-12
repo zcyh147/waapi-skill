@@ -207,8 +207,9 @@ def test_existing_plugin_active_source_select_reaches_public_collector_and_final
     assert receipt['source_oracle']['active_entry']['Platform'] == 'Linked'
     assert receipt['source_oracle']['no_audio_file_element'] is True
     assert receipt['selected_source'] == receipt['readback_source']
-    assert receipt['dispatch_count'] == receipt['invocation_count'] == 2
-    reads = [(args, options) for uri,args,options in task.calls if uri.endswith('object.get')]
+    assert receipt['invocation_count'] == 2 and receipt['dispatch_count'] == len(receipt['native_packets']) == 4
+    reads = [(args, options) for uri,args,options in task.calls
+             if uri.endswith('object.get') and args != {'waql': 'from type Project take 1'}]
     assert len(reads) == 2 and 'select activeSource take 2' in reads[0][0]['waql']
     assert all(options['platform'] == 'Mac' and options['language'] == 'SFX' for _,options in reads)
     assert all(options['return'] == ['id','name','type','path','classId'] for _,options in reads)
@@ -222,9 +223,16 @@ def test_plugin_active_source_select_preserves_failed_evidence_without_retry(tmp
     assert receipt['active_source_identity_verified'] is False and receipt['native_absence_proven'] is False
     assert receipt['transaction_count'] == 0 and receipt['source_before'] == receipt['source_after']
     expected = 2 if fault == 'readback' else 1
-    assert receipt['invocation_count'] == receipt['dispatch_count'] == len(receipt['native_packets']) == expected
-    assert sum(uri.endswith('object.get') for uri,_,_ in task.calls) == expected
-    packets = [json.loads(Path(row['path']).read_text()) for row in receipt['native_packets']]
+    assert receipt['invocation_count'] == expected
+    assert receipt['dispatch_count'] == len(receipt['native_packets']) == 2 * expected
+    reads = [args for uri,args,_ in task.calls if uri.endswith('object.get')]
+    assert reads[::2] == [{'waql': 'from type Project take 1'}] * expected
+    assert reads[1::2] == [
+        {'waql': 'from object "{63E5A1E6-4265-463E-A5C5-322F742423E1}" select activeSource take 2'},
+        {'waql': 'from object "{95DDA32B-B666-4269-A54C-5ABF4E201C99}" take 1'},
+    ][:expected]
+    packets = [json.loads(Path(invocation['dispatch_calls'][1]['evidence_path']).read_bytes())
+               for invocation in receipt['invocations']]
     if fault == 'rejection': assert packets[0]['ok'] is False and 'SELECT rejected' in packets[0]['message']
     elif fault == 'missing': assert packets[0]['result']['return'] == []
     else:

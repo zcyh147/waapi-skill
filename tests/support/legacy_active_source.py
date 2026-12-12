@@ -24,7 +24,7 @@ def collect_plugin_active_source(runtime, monkeypatch):
         'active_source_identity_verified':False,'business_effect_verified':False,'native_absence_proven':False,
         'scope':'one existing linked Wwise Synth One Sound choice; no generic unlinked, empty-selection or other Source-class claim',
         'view':{'platform':'Mac','language':'SFX'},
-        'limits':{'value_reads':2,'packet_bytes':4*1024*1024,'receipt_bytes':8*1024*1024}}
+        'limits':{'project_reads':2,'value_reads':2,'packet_bytes':4*1024*1024,'receipt_bytes':8*1024*1024}}
     category = {'category':'query-legacy-plugin-active-source','status':'FAIL','observation_path':str(output),
         'verifier_strength':'documented_select_exact_source_readback_independent_existing_active_choice_and_preservation'}
     runtime.category_results.append(category)
@@ -38,7 +38,9 @@ def collect_plugin_active_source(runtime, monkeypatch):
         observation['invocation_count'] += 1
         packets_before = set(evidence_root.glob('*.json'))
         def capture(dispatcher, api, **kwargs):
-            assert observation['dispatch_count'] < 2 and api == 'ak.wwise.core.object.get'
+            # Each session-bound 2021 query first binds the project via object.get.
+            # Permit exactly one project check followed by one value read.
+            assert len(invocation['dispatch_calls']) < 2 and api == 'ak.wwise.core.object.get'
             observation['dispatch_count'] += 1
             call = {'api':api,**copy.deepcopy({key:kwargs.get(key) for key in ('version','args','options')})}
             invocation['dispatch_calls'].append(call)
@@ -57,10 +59,17 @@ def collect_plugin_active_source(runtime, monkeypatch):
             observation['native_packets'].append({'path':str(path),'bytes':len(raw),'sha256':sha(raw)})
             packets[str(path)] = json.loads(raw)
         calls = invocation['dispatch_calls']
-        assert len(calls) == len(packets) == 1, 'One value read per invocation; no alternate accessor or retry'
-        call, = calls; packet = packets[call['evidence_path']]
-        assert call['api'] == packet['api'] == 'ak.wwise.core.object.get' and call['version'] == runtime.version
-        assert call['ok'] is packet['ok'] and call['result_sha256'] == canonical_sha256(packet.get('result'))
+        assert len(calls) == len(packets) == 2, 'One project check and one value read per invocation; no retry'
+        assert {call['evidence_path'] for call in calls} == set(packets)
+        for call in calls:
+            packet = packets[call['evidence_path']]
+            assert call['api'] == packet['api'] == 'ak.wwise.core.object.get'
+            assert call['version'] == packet['version'] == runtime.version
+            assert call['ok'] is packet['ok'] and call['result_sha256'] == canonical_sha256(packet.get('result'))
+        project, call = calls
+        assert project['args'] == {'waql': 'from type Project take 1'} and project['ok'] is True
+        assert project['options'] == {'return': [*IDENTITY, 'filePath']}
+        packet = packets[call['evidence_path']]
         assert call['options'] == {'return':[*IDENTITY,'classId'],'platform':'Mac','language':'SFX'}
         assert code == 0 and payload.get('ok') is True, payload
         assert list(payload)[-1] == 'agent_result' and isinstance(payload['agent_result'],list)
@@ -89,11 +98,11 @@ def collect_plugin_active_source(runtime, monkeypatch):
         selected = read(['query-object','--advanced-waql',f'from object "{SOUND}" select activeSource',
             '--max-results','2','--include','class-id','--platform','Mac','--language','SFX','--detail'])
         observation['selected_source'] = selected
-        assert observation['invocations'][0]['dispatch_calls'][0]['args'] == {'waql':f'from object "{SOUND}" select activeSource take 2'}
+        assert observation['invocations'][0]['dispatch_calls'][1]['args'] == {'waql':f'from object "{SOUND}" select activeSource take 2'}
         readback = read(['query-object','--exact-id',selected['id'],'--max-results','1',
             '--include','class-id','--platform','Mac','--language','SFX','--detail'])
         observation['readback_source'] = readback
-        assert observation['invocations'][1]['dispatch_calls'][0]['args'] == {'waql':f'from object "{SOURCE}" take 1'}
+        assert observation['invocations'][1]['dispatch_calls'][1]['args'] == {'waql':f'from object "{SOURCE}" take 1'}
         assert readback == selected, 'Exact selected Source identity changed'
         observation.update(active_source_identity_verified=True,business_effect_verified=True)
         status = 'PASS'
