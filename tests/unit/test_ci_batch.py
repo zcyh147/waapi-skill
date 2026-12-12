@@ -535,8 +535,12 @@ def test_five_native_lanes_use_existing_preflight_and_authoritative_cleanup(chec
         env = options['env']; version = env.get('WWISE_VERSION', 'none')
         order.append(version)
         args = list(command); nodes = [n for n in args if n.startswith('tests/')]
-        nodes = [expanded for n in nodes for expanded in (
-            [n + '[' + v + ']' for v in SUPPORTED_VERSIONS] if n == COLLECTOR_PREFLIGHT[0] else [n])]
+        if version == 'none':
+            # The batch must request every lane explicitly, even if a test's
+            # parameter table shrinks. The child never invents missing IDs.
+            grouped = ('tests/unit/test_console_runtime_read_batch.py::'
+                       'test_grouped_console_reads_reach_final_writer_at_one_numeric_position')
+            assert {f'{grouped}[{v}]' for v in SUPPORTED_VERSIONS} <= set(nodes)
         failed = version == '2022.1'; code = int(failed)
         path = Path(env['WAAPI_TEST_BATCH_RESULT']); path.parent.mkdir(parents=True, exist_ok=True)
         phases = {n: {'setup': 'passed', 'call': 'failed' if failed else 'passed', 'teardown': 'passed'} for n in nodes}

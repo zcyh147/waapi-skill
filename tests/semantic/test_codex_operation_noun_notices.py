@@ -47,11 +47,12 @@ def test_independent_operation_noun_and_owner_contrasts(vector):
     assert _grammatical_notice(case) is vector["expected"], vector["reason"]
 
 
-@pytest.mark.parametrize("noun", ["追加", "添加", "新增", "创建", "插入"])
+@pytest.mark.parametrize("noun", ["添加", "新增", "创建", "插入"])
 def test_current_operation_noun_is_shared_by_authorization_pending_and_execution(noun):
     case = copy.deepcopy(_DESIGN["fixture"])
     text = next(row["notice"] for row in _DESIGN["vectors"] if row["id"] == "P05")
-    case["events"][1]["item"]["text"] = text.replace("此次追加", "此次" + noun)
+    assert "此次追加" in text
+    case["events"][case["replacement_event_index"]]["item"]["text"] = text.replace("此次追加", "此次" + noun)
     assert _grammatical_notice(case)
 
 

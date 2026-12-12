@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from tests.unit.test_object_query_result_pages import QueryTask, VERSIONS, PROJECT_GUID
+from tests.unit.test_object_query_result_pages import QueryTask, VERSIONS, PROJECT_GUID, gateway
 
 
 @pytest.mark.parametrize('version', VERSIONS)
@@ -32,7 +32,6 @@ def test_query_schema_discloses_exact_override_source_value_branch(tmp_path, ver
     import json
     import re
     from pathlib import Path
-    from tests.unit.test_object_query_result_pages import gateway
 
     task = QueryTask(tmp_path, version)
     code, schema = task.run('query-schema', '--full')
@@ -55,17 +54,6 @@ def test_query_schema_discloses_exact_override_source_value_branch(tmp_path, ver
     return_shapes = graph['documents'][source['document']]['definitions']['objectReturn']['patternProperties']
     assert any(re.fullmatch(pattern, '@@Volume') for pattern in return_shapes)
     assert 'double @@ returns the value of the property for the source of override' in native['description']
-    assert task.calls == []
-
-
-@pytest.mark.parametrize('version', VERSIONS)
-@pytest.mark.parametrize('meaning', ['@Volume', '@@Volume', 'parent.@Volume'])
-def test_override_source_value_rejects_accessor_text_before_transport(tmp_path, version, meaning):
-    task = QueryTask(tmp_path, version)
-    code, rejected = task.run('query-object', '--exact-id', PROJECT_GUID,
-        '--include-override-source-value', meaning)
-    assert code == 2, rejected
-    assert 'user-facing' in rejected['message']
     assert task.calls == []
 
 
@@ -129,20 +117,35 @@ def test_override_source_property_contract_does_not_admit_reference_metadata(tmp
     assert not any('set' in uri for uri, _, _ in task.calls)
 
 
-@pytest.mark.parametrize('version', VERSIONS)
-@pytest.mark.parametrize('options', [
-    ['--include-override-source-value', 'Volume', '--include-override-source-value', ' volume '],
-    ['--include-override-source-value', 'Volume', '--include-override-source-value', 'volume'],
-    ['--include-override-source-value', 'Volume;notes'],
-    ['--include-override-source-value', ''],
-    ['--include-override-source-value', 'Volume', '--relationship', 'children'],
-    ['--include-override-source-value', 'Volume', '--view', 'sound-routing-diagnostics'],
+# These declarations request no versioned outputs. The parser checks the
+# view conflict first, then field syntax, uniqueness and traversal scope.
+OVERRIDE = '--include-override-source-value'
+ACCESSOR_ERROR = 'requires a user-facing field meaning, not accessor text'
+BOUNDED_ERROR = 'must be one bounded user-facing field meaning'
+
+
+@pytest.mark.parametrize('version,options,reason', [
+    pytest.param('2021.1', [OVERRIDE, '@Volume'], ACCESSOR_ERROR, id='2021.1-local-accessor'),
+    pytest.param('2022.1', [OVERRIDE, '@@Volume'], ACCESSOR_ERROR, id='2022.1-override-accessor'),
+    pytest.param('2023.1', [OVERRIDE, 'parent.@Volume'], ACCESSOR_ERROR, id='2023.1-parent-accessor'),
+    pytest.param('2024.1', [OVERRIDE, 'Volume', OVERRIDE, ' volume '], BOUNDED_ERROR, id='2024.1-padding'),
+    pytest.param('2025.1', [OVERRIDE, 'Volume;notes'], BOUNDED_ERROR, id='2025.1-semicolon'),
+    pytest.param('2021.1', [OVERRIDE, ''], BOUNDED_ERROR, id='2021.1-empty'),
+    pytest.param('2022.1', [OVERRIDE, 'Volume', OVERRIDE, 'volume'],
+                 'meanings must be unique', id='2022.1-duplicate'),
+    pytest.param('2023.1', [OVERRIDE, 'Volume', '--relationship', 'children'],
+                 'custom field output modes cannot be combined with --relationship', id='2023.1-relationship'),
+    pytest.param('2024.1', [OVERRIDE, 'Volume', '--view', 'sound-routing-diagnostics'],
+                 '--view owns its complete projection', id='2024.1-view'),
 ])
-def test_invalid_override_source_declarations_fail_before_transport(tmp_path, version, options):
+def test_invalid_override_source_declarations_fail_before_transport(tmp_path, version, options, reason):
     task = QueryTask(tmp_path, version)
-    code, rejected = task.run('query-object', '--exact-id', PROJECT_GUID, *options)
-    assert code == 2, rejected
-    assert task.calls == []
+    code, rejected = gateway.execute_gateway(
+        ['query-object', '--exact-id', PROJECT_GUID, *options], env=task.env,
+        client_factory=lambda _: pytest.fail(f'Unexpected connection for {version} {options}'),
+    )
+    assert code == 2 and rejected['error_code'] == 'GatewayInputError', rejected
+    assert reason in rejected['message'], rejected
 
 
 @pytest.mark.parametrize('version', VERSIONS)

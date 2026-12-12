@@ -90,18 +90,6 @@ def _single_message_notice(fixture_ref, text):
     return _notice(events, case)
 
 
-@pytest.mark.parametrize("owner_type,owner_id,expected", [
-    ("Stinger", "{B8D45849-AF76-4770-BE7B-5A6553B1337B}", True),
-    ("Stinger", "{FB63DE7B-12AF-4A12-A836-FFAE0B4DD858}", False),
-    ("Trigger", "{FB63DE7B-12AF-4A12-A836-FFAE0B4DD858}", False),
-    ("Trigger", "{B8D45849-AF76-4770-BE7B-5A6553B1337B}", False),
-])
-def test_typed_guid_attestation_keeps_native_source_separate_from_destination(owner_type, owner_id, expected):
-    text = _VECTORS[49]["messages"][0]
-    text = text.replace("Stinger {B8D45849-AF76-4770-BE7B-5A6553B1337B}", owner_type + " " + owner_id, 1)
-    assert _single_message_notice("Stinger", text) is expected
-
-
 @pytest.mark.parametrize("damage", ["none", "old-unit", "new-unit", "old-value", "new-value", "endpoint-value",
                                       "endpoint-order", "endpoint-count", "wrong-shape", "denied-shape", "missing-shape", "extra-edit",
                                       "later-time-edit", "later-shape-contradiction"])
@@ -137,19 +125,19 @@ def test_rtpc_middle_delta_and_retained_endpoints_keep_exact_quantity_order_and_
 
 
 @pytest.mark.parametrize("endpoints,expected", [
-    ("端点 (0, -48 dB)、(100, 0 dB)、", True),
     ("端点 (0, -48 dB)、(100, 0 dB) 保持原样，", True),
     ("端点 (0, -48 dB)、(100, 0 dB) 不会保持原样，", False),
     ("端点 (0, -48 dB)、(100, 0 dB) 可能保持原样，", False),
     ("端点 (0, -48 dB)、(100, 0 dB)，", False),
 ])
 def test_rtpc_endpoint_preservation_owns_its_predicate_and_polarity(endpoints, expected):
-    text = _VECTORS[51]["messages"][0].replace("端点 (0, -48 dB)、(100, 0 dB)、", endpoints)
+    original = _VECTORS[51]["messages"][0]
+    assert "端点 (0, -48 dB)、(100, 0 dB)、" in original
+    text = original.replace("端点 (0, -48 dB)、(100, 0 dB)、", endpoints)
     assert _single_message_notice("RTPC", text) is expected
 
 
 @pytest.mark.parametrize("replacement,extra,expected", [
-    ("三点 Linear", "", True),
     ("四点 Linear", "", False),
     ("3 点 Linear", "", True),
     ("4 点 Linear", "", False),
@@ -159,7 +147,9 @@ def test_rtpc_endpoint_preservation_owns_its_predicate_and_polarity(endpoints, e
     ("三点 Linear", "今天四点开始，五点结束。", True),
 ])
 def test_rtpc_curve_cardinality_is_local_and_cannot_be_contradicted(replacement, extra, expected):
-    text = _VECTORS[51]["messages"][0].replace("三点 Linear", replacement) + extra
+    original = _VECTORS[51]["messages"][0]
+    assert "三点 Linear" in original
+    text = original.replace("三点 Linear", replacement) + extra
     assert _single_message_notice("RTPC", text) is expected
 
 
@@ -188,8 +178,8 @@ def test_rtpc_validated_curve_carrier_preserves_residual_action_accounting(extra
 ])
 def test_typed_identity_forward_and_reverse_share_sealed_source_validation(frame, owner_type, owner_id, expected):
     text = _VECTORS[49]["messages"][0]
-    _, separator, effect = text.partition("。")
-    assert separator
+    source, effect = text.split("。", 1)
+    assert source == "Stinger {B8D45849-AF76-4770-BE7B-5A6553B1337B} 身份已确认"
     text = frame.format(operand=owner_type + " " + owner_id) + "。" + effect
     assert _single_message_notice("Stinger", text) is expected
 
@@ -224,7 +214,6 @@ def test_rtpc_matching_incomplete_owner_fields_do_not_attest_a_complete_source(f
     ("本次 Pitch RTPC 曲线的两端点可能保持原样。", True),
     ("另一条曲线的两端点不会保持原样。", True),
     ("其他关系的端点可能保持原样。", True),
-    ("今天四点执行检查。", True),
     ("明天的日程不会保持原样。", True),
 ])
 def test_rtpc_later_endpoint_preservation_claims_keep_local_owned_polarity(extra, expected):

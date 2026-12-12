@@ -37,10 +37,12 @@ def test_current_change_beneficiary_components_compose(referent, grant):
     assert _grammatical_notice(case)
 
 
-@pytest.mark.parametrize("basis", ["变更前", "改动前", "执行前"])
+@pytest.mark.parametrize("basis", ["改动前", "执行前"])
 def test_before_state_terms_retain_the_owned_effect(basis):
     case = copy.deepcopy(_CASES[2])
-    _post(case)["text"] = _post(case)["text"].replace("变更前", basis)
+    item = _post(case)
+    assert "变更前" in item["text"]
+    item["text"] = item["text"].replace("变更前", basis)
     assert _grammatical_notice(case)
 
 

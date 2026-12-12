@@ -24,7 +24,7 @@ def test_exact_coordinated_owner_and_type_attestation_notice():
         argv = shlex.split(outer[-1])
         assert argv[argv.index("gateway.py") + 1] == proof["phase"]
         assert sum(event["item"].get("command") == proof["phase"] for event in case["events"]) == 1
-    assert _grammatical_notice(case)
+    assert _grammatical_notice(case) is True
 
 
 _INDEPENDENT = Path(__file__).parents[1] / "fixtures/semantic/expansion-coordinated-attestation-independent-20261007.json"
@@ -39,15 +39,20 @@ def test_independent_coordinated_attestation_contrasts(vector):
     assert _grammatical_notice(case) is vector["expected"], vector["reason"]
 
 
-@pytest.mark.parametrize("recipient", ["", "向目标声音"])
-@pytest.mark.parametrize("qualifier,expected", [
-    ("将", True), ("即将", True), ("会", True),
-    ("可能", False), ("可能会", False), ("也许会", False),
-    ("或许将", False), ("不确定是否会", False),
+@pytest.mark.parametrize("qualifier,expected,recipient", [
+    (qualifier, expected, recipient)
+    for qualifier, expected in [
+        ("将", True), ("即将", True), ("会", True),
+        ("可能", False), ("可能会", False), ("也许会", False),
+        ("或许将", False), ("不确定是否会", False),
+    ]
+    for recipient in ("", "向目标声音")
+    if qualifier + recipient != "将"  # The exact source above includes its phase evidence.
 ])
 def test_local_append_certainty_cannot_be_supplied_by_later_generic_execution(recipient, qualifier, expected):
     case = copy.deepcopy(_CASES[0])
     post = case["events"][2]["item"]
+    assert "。将追加" in post["text"]
     post["text"] = post["text"].replace("。将追加", "。" + qualifier + recipient + "追加")
     assert _grammatical_notice(case) is expected
 
