@@ -5445,6 +5445,28 @@ nodes below replace the generic launchers. They use the committed project
 copy and the tracked versioned matrix. Missing optional placeholders record a
 skip on 2022.1. Later versions require their placeholders.
 
+The Live Topic nodes use the version's Task 8 plan on 2021.1, 2024.1 and
+2025.1, and [Task 91](live/test_2022_1_topic_business_sandbox.py) on 2022.1.
+They subscribe before publishing and check matching events and cleanup.
+The Destructive Gateway test below also ties the event GUID to the created
+object. [Collection](conftest.py) requires `WWISE_LIVE=1` for Live and both
+`WWISE_LIVE=1` and `WWISE_DESTRUCTIVE=1` for Destructive.
+
+### Separate 2022.1 Task 6 diagnostic
+
+`ci/test.sh --version 2022.1 --mode live -- tests/live/test_object_topics_sandbox.py::test_live_object_reads_and_deterministic_topics_against_sandbox -q`
+uses its own sandbox and the [original plan](destructive/support/resources/capabilities/2022.1/task-6-object-topic-live-plan.json).
+It checks Project identity, Project and Sound type metadata, Sound property and
+reference names including Volume, the Volume property's name and type, and the
+`VolumeDryUsage` curve and its `use` field. Missing Attenuation records a skip
+for the curve only.
+
+Task 6 preserves the 2022.1 Console rejection of `project.saved` as deferred.
+The diagnostic records the attempted `project.save` publisher and required
+`modifiedPaths` array without retrying the save. Proving delivery still needs a
+fixture that can subscribe before saving. Task 91's object events give no
+credit for that observation.
+
 ## Current default Destructive selection
 
 Destructive mode selects four exact pytest nodes for each of Wwise 2021.1 through
@@ -5554,21 +5576,19 @@ Collected with `ci/test.sh --version all --mode matrix -- --collect-only -q`. Th
 
 | Scope | Type | Files / Nodes | What it verifies | Real Wwise required |
 | --- | --- | --- | --- | --- |
-| Generic live prerequisites and markers | Live prerequisite | `tests/live/test_live_marker.py`, `tests/live/test_live_prerequisites.py` | Marker opt-in and fail-fast live prerequisite behavior | Yes when executed |
+| Generic live prerequisites | Live prerequisite | `tests/live/test_live_prerequisites.py` | Fail-fast live prerequisite behavior | Yes when executed |
 | Generic headless launch | Live smoke | `tests/live/test_headless_wwise.py`, `tests/live/test_headless_timeout_cleanup.py` | Headless Wwise startup, WAAPI readiness, cleanup, and controlled timeout cleanup | Yes |
 | Generic sandbox launch | Live sandbox | `tests/live/test_sandbox_fixture_live.py` | Sandbox-only launch against a copied sample project | Yes |
-| Generic object Topics | Live Topic | `tests/live/test_object_topics_sandbox.py` | Deterministic object topic behavior in a sandbox | Yes |
+| 2022.1 Task 6 | Live diagnostic | `tests/live/test_object_topics_sandbox.py` | [Five object reads and historical Topic deferrals](#separate-20221-task-6-diagnostic) | Yes |
 | Profiler, transport, SoundEngine | Live feasibility | `tests/live/test_profiler_transport_soundengine.py` | Profiler-backed transport and SoundEngine smoke evidence or explicit blockers | Yes |
-| Subscription smoke | Live topic smoke | `tests/live/test_subscriptions_smoke.py` | Deterministic live subscription event source behavior | Yes |
 | Version prerequisite files | Live prerequisite and unit-style checks | `tests/live/test_2021_1_live_prerequisites.py`, `tests/live/test_2022_live_prerequisites.py`, `tests/live/test_2023_live_prerequisites.py`, `tests/live/test_2024_live_prerequisites.py`, `tests/live/test_2025_1_live_prerequisites.py` | Exact version gates, path mismatch handling, active gate failures, and live opt-in behavior. Some tests are prerequisite-only and do not launch Wwise | Mixed, only live-marked execution requires Wwise |
 | Version reflection and WAQL helpers | Live plus prerequisite-only checks | `tests/live/test_2021_1_reflection_prerequisites.py`, `tests/live/test_2021_1_object_get_matrix.py`, `tests/live/test_2022_reflection_inventory.py`, `tests/live/test_2022_waql_live_matrix.py`, `tests/live/test_2023_reflection_inventory.py`, `tests/live/test_2023_waql_live_matrix.py`, `tests/live/test_2024_reflection_inventory.py`, `tests/live/test_2024_waql_live_matrix.py`, `tests/live/test_2025_1_reflection_inventory.py`, `tests/live/test_2025_1_waql_live_matrix.py` | Version display parsing, reflection inventory, resource generation, and read-only WAQL object get behavior | Mixed, live-marked execution requires Wwise |
-| Version object topics | Live topics | `tests/live/test_2021_1_object_topics_sandbox.py`, `tests/live/test_2024_object_topics_sandbox.py`, `tests/live/test_2025_1_object_topics_sandbox.py` | Safe object topic behavior for versions included in the focused matrix | Yes |
 
 ## Destructive test files outside the focused matrix
 
 | Scope | Type | Files / Nodes | What it verifies | Real Wwise required |
 | --- | --- | --- | --- | --- |
-| Destructive opt-in and guard contracts | Destructive marker and prerequisite-only | `tests/destructive/test_destructive_marker.py`, `tests/destructive/test_destructive_project_guard.py` | Destructive marker opt-in, copied sandbox guard rails, and failure rather than skip for wrapped active runtime errors | Mixed, guard-only tests do not require Wwise unless active destructive execution is selected |
+| Destructive guard contracts | Destructive and prerequisite-only | `tests/destructive/test_destructive_project_guard.py` | Copied sandbox guard rails and failure rather than skip for wrapped active runtime errors | Mixed, guard-only tests do not require Wwise unless active destructive execution is selected |
 | Generic object mutation | Destructive sandbox | `tests/destructive/test_project_mutation_sandbox.py` | Object create, set, delete, undo group, and SwitchContainer assignment or exact blocker recording | Yes |
 | Generic soundbank and audio | Destructive sandbox | `tests/destructive/test_soundbank_audio_sandbox.py` | Audio import, tab-delimited import, imported topics, SoundBank inclusions, generation, and process definition evidence or blockers | Yes |
 | Generic core object deferred cases | Destructive sandbox | `tests/destructive/test_object_deferred_sandbox.py` | Reopened core object function and topic cases with readable postconditions or exact blockers | Yes |
