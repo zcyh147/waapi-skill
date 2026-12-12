@@ -114,6 +114,7 @@ def bind_canonical_preview_fixture(gateway: Any) -> Callable[..., tuple[int, dic
                 request,
                 args=namespace,
                 env=source_env,
+                metadata_cached_read_call=gateway.metadata_cached_read_call,
                 connection=connection,
                 detected_version=detected_version,
                 live_info=gateway.require_mapping(live_info, "getInfo response"),
