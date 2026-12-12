@@ -30,6 +30,7 @@ if str(SKILL_ROOT) not in sys.path:
     sys.path.insert(0, str(SKILL_ROOT))
 
 from wwise_waapi.recovery import PREWRITE_GUARD_REJECTION, recovery_receipt
+from wwise_waapi.draft_authorization import DraftAction, draft_action, transaction_capability  # noqa: E402
 from wwise_waapi.native_catalog import (NATIVE_CATALOG_ROOT, NATIVE_HOSTS, load_native_catalog, native_capability)  # noqa: E402
 from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     CapabilityCatalog,
@@ -4877,13 +4878,6 @@ def live_capability(
     if live_info.get("isCommandLine") is False:
         return catalog.authoring_ui_describe(version, api)
     return catalog.describe(version, api)
-
-
-def transaction_capability(version: str, api: str) -> CapabilityRecord:
-    """Resolve offline construction/guard facts, not permission to dispatch."""
-    catalog = CapabilityCatalog()
-    return (catalog.authoring_ui_describe(version, api)
-            if requires_core_supplement(version, api) or api in LAYOUT_MUTATION_URIS | MODEL_OPERATIONS else catalog.describe(version, api))
 
 
 def authoring_host_required_payload(
@@ -17571,7 +17565,8 @@ def dispatch_operation_draft_check(
             inspected.operation,
             live_info=live_info,
         )
-        if capability.execution_contract["effect"] == "read" and inspected.operation not in MODEL_OPERATIONS:
+        action = draft_action(inspected.operation, detected_version, live_capability=capability)
+        if action is DraftAction.TERMINAL_READ:
             project, _ = current_project(
                 dispatcher, connection=connection, version=detected_version,
             )
@@ -17657,6 +17652,8 @@ def dispatch_operation_draft_check(
                 "agent_result": agent_result,
             }
             return payload
+    else:
+        action = draft_action(inspected.operation, detected_version)
     canonical_request = parse_operation_request(
         request_payload,
         expected_version=detected_version,
@@ -17880,25 +17877,10 @@ def dispatch_operation_draft_check(
         and record.composition.get("compound_parent") is not None
     ):
         return payload
-    preview_arguments = [
-        "preview-from-draft",
-        record.draft_id,
-        "--task-authority",
-        args.task_authority,
-        "--expected-revision",
-        str(record.revision),
-    ]
-    if not (
-        operation_uses_business_declaration(
-            business_operation,
-            canonical_request.version,
-        )
-        and business_adapter(business_operation).auto_apply_preview
-    ):
-        preview_arguments.append("--apply")
-    payload["next_command"] = transaction_next_command(
-        "preview-from-draft",
-        preview_arguments,
+    payload["next_command"] = _draft_preview_command(
+        record,
+        action=action,
+        task_authority=args.task_authority,
         state_dir=args.state_dir,
     )
     saved_baseline = prepared.get('pre_state', {}).get('source_copy_saved_proof', {})
@@ -21461,15 +21443,7 @@ def dispatch_operation_draft_preview(
     # Some checked Business Drafts are themselves closed requests to preview a
     # project change.  Do not make the caller restate that fact with the easily
     # misread generic ``--apply`` transport flag.
-    inspected_adapter = (
-        business_adapter(inspected.operation)
-        if operation_uses_business_declaration(
-            inspected.operation,
-            inspected.version,
-        )
-        else None
-    )
-    if inspected_adapter is not None and inspected_adapter.auto_apply_preview:
+    if draft_action(inspected.operation, inspected.version) is DraftAction.CHANGE_WITH_IMPLICIT_APPLY:
         args.apply = True
     policy = load_gateway_config(env).config.project_modification_policy
     reservation: Any | None = None
@@ -28145,10 +28119,33 @@ def _object_lifecycle_handles_by_role(
     return handles_by_role
 
 
+def _draft_preview_command(
+    record: OperationDraftRecord,
+    *,
+    action: DraftAction,
+    task_authority: str,
+    state_dir: str | Path | None,
+) -> dict[str, Any]:
+    return transaction_next_command(
+        "preview-from-draft",
+        [
+            "preview-from-draft",
+            record.draft_id,
+            "--task-authority",
+            task_authority,
+            "--expected-revision",
+            str(record.revision),
+            *action.preview_flags(),
+        ],
+        state_dir=state_dir,
+    )
+
+
 def _business_next_action_binding(
     record: OperationDraftRecord,
     *,
     task_authority: str | None,
+    state_dir: str | Path | None,
 ) -> dict[str, Any]:
     authority = task_authority or "<task-authority-from-draft-start>"
     base = [
@@ -28235,13 +28232,16 @@ def _business_next_action_binding(
                 ),
                 "shell_tool_timeout_ms": GATEWAY_SHELL_TOOL_TIMEOUT_MS,
             }
-        preview = [*base, "preview-from-draft", *binding]
-        if not adapter.auto_apply_preview:
-            preview.append("--apply")
+        preview = _draft_preview_command(
+            record,
+            action=draft_action(record.operation, record.version),
+            task_authority=authority,
+            state_dir=state_dir,
+        )
         return {
             "contract": "waapi-skill.business-draft-next-action/v1",
             "required_next_phase": "preview_from_checked_business_draft",
-            **operation_draft_exact_copy_binding(preview),
+            **operation_draft_exact_copy_binding(preview["full_argv"]),
             "shell_tool_timeout_ms": GATEWAY_SHELL_TOOL_TIMEOUT_MS,
         }
     object_bind_prefix = [*base, "draft-bind-object", *binding]
@@ -31824,9 +31824,15 @@ def operation_draft_payload(
             record.version,
         )
     ):
-        next_action_binding = _business_next_action_binding(
+        checked_business_preview = (
+            command == "draft-check"
+            and record.check is not None
+            and record.composition.get("compound_parent") is None
+        )
+        next_action_binding = {} if checked_business_preview else _business_next_action_binding(
             record,
             task_authority=task_authority,
+            state_dir=state_dir,
         )
         _add_field_browsing(next_action_binding)
         adapter = business_adapter(record.operation)
@@ -32122,16 +32128,6 @@ def operation_draft_payload(
                 "projection": "business_declaration_receipt_and_continuation",
                 "compact_projection_is_not_truncation": True,
             }
-        checked_compound_child = (
-            command == "draft-check"
-            and record.check is not None
-            and record.composition.get("compound_parent") is not None
-        )
-        checked_business_preview = (
-            command == "draft-check"
-            and record.check is not None
-            and not checked_compound_child
-        )
         if checked_business_preview:
             draft["construction_state"] = {
                 "draft_complete": True,
