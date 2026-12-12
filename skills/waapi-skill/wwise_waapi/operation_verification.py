@@ -120,3 +120,8 @@ def _execution_result_id(result: Mapping[str, Any]) -> Any:
             continue
         break
     return None
+
+
+def _log_entry_is_error(row: Mapping[str, Any]) -> bool:
+    severity = row.get("severity")
+    return isinstance(severity, str) and ("error" in severity.casefold() or "fatal" in severity.casefold())

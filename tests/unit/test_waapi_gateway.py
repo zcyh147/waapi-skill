@@ -3497,6 +3497,11 @@ def test_query_object_original_file_reference_match_rejects_scan_at_take_limit(
     ("argv", "expected_error"),
     (
         (("query-object", "--kind", "all-sounds"), "GatewayInputError"),
+        pytest.param(
+            ("query-object", "--predicate", "kind-is", "all-sounds", "--max-results", "12"),
+            "GatewayInputError",
+            id="missing-source",
+        ),
         (
             (
                 "query-object",
@@ -3979,6 +3984,38 @@ def test_query_object_compiles_business_predicates_without_native_tuple_fields(
             )
         },
         {"return": ["id", "name", "type", "path"]},
+    )
+
+
+def test_documented_pure_and_query_uses_one_source_and_applies_all_conditions(
+    tmp_path: Path,
+) -> None:
+    reference = SCRIPT_PATH.parents[1] / "references" / "waapi-query.md"
+    example = reference.read_text(encoding="utf-8").split("Pure AND:", 1)[1]
+    command = example.split("```bash\n", 1)[1].split("\n```", 1)[0]
+    python, launcher, gateway, *argv = shlex.split(command)
+    assert (python, launcher, gateway) == ("python", "scripts/run.py", "gateway.py")
+
+    client = FakeClient(
+        {
+            "ak.wwise.core.getInfo": live_info(),
+            "ak.wwise.core.object.get": {"return": []},
+        }
+    )
+    exit_code, payload = waapi_gateway.execute_gateway(
+        argv, env=gateway_env(tmp_path), client_factory=lambda url: client
+    )
+
+    assert exit_code == 0, payload
+    assert client.calls[-1] == (
+        "ak.wwise.core.object.get",
+        {
+            "waql": (
+                'from type Sound where @Volume <= -6.0 and notes : "mix-review" '
+                "and isIncluded = true take 12"
+            )
+        },
+        {"return": ["id", "name", "type", "path", "@Volume"]},
     )
 
 
