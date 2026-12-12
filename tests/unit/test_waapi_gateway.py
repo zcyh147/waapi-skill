@@ -2868,6 +2868,7 @@ def test_query_object_success_projection_preserves_terminal_agent_result_exactly
 
 def test_query_object_cleanup_failure_keeps_complete_success_evidence(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class DisconnectFailureClient(FakeClient):
         def disconnect(self) -> None:
@@ -2894,6 +2895,17 @@ def test_query_object_cleanup_failure_keeps_complete_success_evidence(
         "error_code": "RuntimeError",
         "message": "disconnect failed after query",
     }
+    monkeypatch.setattr(waapi_gateway, "MAX_GATEWAY_RESULT_JSON_BYTES", 2048)
+    client.errors["ak.wwise.core.object.get"] = TimeoutError("private details" * 200)
+    code, bounded = waapi_gateway.execute_gateway(
+        ["query-object", "--kind", "all-sounds", "--max-results", "1"],
+        env=gateway_env(tmp_path), client_factory=lambda _: client,
+    )
+    assert code == 2 and bounded["error_code"] == "RESULT_TOO_LARGE", bounded
+    assert bounded["details"]["original_error_code"] == "TIMEOUT"
+    assert bounded["details"]["cleanup_failure"] is True
+    assert len(json.dumps(bounded, ensure_ascii=False, indent=2).encode()) < 2048
+    assert "private details" not in json.dumps(bounded) and "disconnect failed" not in json.dumps(bounded)
 
 
 def test_query_schema_returns_five_version_closed_contract_without_connecting(
