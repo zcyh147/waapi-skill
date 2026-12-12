@@ -43,7 +43,6 @@ SUPPORTED_MODES = frozenset(
         "live",
         "destructive",
         "matrix",
-        "focused",
     }
 )
 DEFAULT_VERSION_BY_MODE = {
@@ -53,8 +52,12 @@ DEFAULT_VERSION_BY_MODE = {
     "default": "none",
     "all": "all",
     "matrix": "all",
-    "focused": "all",
 }
+RETIRED_FOCUSED_MODE = (
+    "focused mode has been retired. For a targeted run use "
+    "--mode nonlive -- <node-id>, for example "
+    "--mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode"
+)
 WWISE_BUILDS = {
     "2021.1": "2021.1.14.8108",
     "2022.1": "2022.1.19.8584",
@@ -150,6 +153,7 @@ def usage(*, windows: bool | None = None) -> str:
         else "  - Default macOS paths use the version-matched Audiokinetic installation."
     )
     return f"""Usage:
+  {launcher} --mode nonlive -- path/to/test_file.py::test_function
   {launcher} --version <version> --mode <mode> [-- <extra pytest args...>]
   {launcher} --batch-plan /absolute/path/to/plan.json
   {launcher} -v <version> -m <mode> [-- <extra pytest args...>]
@@ -159,17 +163,19 @@ Versions:
   2021.1 | 2022.1 | 2023.1 | 2024.1 | 2025.1 | all | none
 
 Modes:
+  nonlive      Run selected non-live tests, or the full suite without a selection
   program      Run the focused pure-program public-route and transaction contract gate
   notice-fast  Run fixed notice/fake runner/archive development regressions
-  nonlive      Run default non-live test suite
   all          Run non-live suite first, then strict real matrix
   smoke        Run focused WAAPI getInfo smoke via HeadlessLifecycle
   live         Run focused live suite for the selected version
   destructive  Run focused destructive suite for the selected version
   matrix       Run focused live + destructive sequentially (all five versions)
-  focused      Alias for matrix
 
 Notes:
+  - Use exact pytest node IDs for everyday development.
+  - Run full suites, fixed gates, and real Wwise modes only when explicitly requested.
+  - The former focused mode has been retired.
   - Opt-in test-batch/v1 plans select finite groups, sources and dependencies.
     See ci/test_batch.py; an existing evidence root is never reused.
   - Environment overrides are respected if already set:
@@ -184,19 +190,21 @@ Notes:
       .waapi-skill-state/runtime/wwise-waapi-sandboxes/<version>-<mode>
 
 Examples:
-  {launcher} --mode program
+  {launcher} --mode nonlive -- tests/unit/test_ci_test_script.py::test_ci_test_help_mentions_all_mode -q
+
+Explicit gates and real Wwise examples:
   {launcher} --mode program -- -q -ra
-  {launcher} --version 2021.1 --mode live
   {launcher} --mode nonlive
+  {launcher} --mode notice-fast
   {launcher} --version all --mode all -- -q -ra
-  {launcher} -v all -m matrix
+  {launcher} --version all --mode matrix
+  {launcher} --version 2021.1 --mode live
   {launcher} --version 2024.1 --mode live -- -k object_topics -q
   {launcher} --version 2025.1 --mode live -- tests/live/test_gateway_live_matrix.py -q
   {launcher} 2021.1 live
   {launcher} 2025.1 destructive
   {launcher} all matrix
   {launcher} all smoke
-  {launcher} none nonlive
   {launcher} 2022.1 smoke -- -q
 """
 
@@ -246,6 +254,8 @@ def parse_request(arguments: Sequence[str]) -> TestRequest | None:
         mode = positional[1]
     if not mode:
         raise TestDriverError("Mode is required (use --mode or positional form).")
+    if mode == "focused":
+        raise TestDriverError(RETIRED_FOCUSED_MODE)
     if mode not in SUPPORTED_MODES:
         raise TestDriverError(f"Unsupported mode: {mode}")
     if not version:
@@ -262,8 +272,8 @@ def parse_request(arguments: Sequence[str]) -> TestRequest | None:
         raise TestDriverError("program mode is all-version and requires version 'none'")
     if mode == "all" and version != "all":
         raise TestDriverError("all mode requires version 'all'")
-    if mode in {"matrix", "focused"} and version != "all":
-        raise TestDriverError("matrix/focused mode requires version 'all'")
+    if mode == "matrix" and version != "all":
+        raise TestDriverError("matrix mode requires version 'all'")
     if mode in {"smoke", "live", "destructive"} and version == "none":
         raise TestDriverError(f"mode '{mode}' requires a real Wwise version or 'all'")
     if _owned_authoring_requested(pytest_args) and (mode != 'destructive' or version not in SUPPORTED_VERSIONS):
@@ -390,6 +400,8 @@ class TestDriver:
         self.windows = os.name == "nt" if windows is None else windows
 
     def run(self, request: TestRequest) -> int:
+        if request.mode == "focused":
+            raise TestDriverError(RETIRED_FOCUSED_MODE)
         if request.batch_plan is not None:
             if __package__:
                 from .test_batch import run_batch
@@ -407,7 +419,7 @@ class TestDriver:
             if result != 0:
                 return result
             return self._run_matrix(request.pytest_args)
-        if request.mode in {"matrix", "focused"}:
+        if request.mode == "matrix":
             return self._run_matrix(request.pytest_args)
         versions = SUPPORTED_VERSIONS if request.version == "all" else (request.version,)
         for version in versions:
@@ -609,7 +621,7 @@ def main(
     arguments = tuple(sys.argv[1:] if argv is None else argv)
     try:
         request = parse_request(arguments)
-        if request is not None and request.mode in {"matrix", "focused", "all"}:
+        if request is not None and request.mode in {"matrix", "all"}:
             selectors, _ = pytest_token_roles(request.pytest_args)
             unit_root = (repo_root / "tests" / "unit").resolve(strict=False)
             for selector in selectors:
@@ -617,7 +629,7 @@ def main(
                 selected_path = path if path.is_absolute() else repo_root / path
                 if selected_path.resolve(strict=False).is_relative_to(unit_root):
                     raise TestDriverError(
-                        "Unit selectors cannot run in matrix/focused/all mode; "
+                        "Unit selectors cannot run in matrix/all mode; "
                         "use --mode nonlive -- with the same pytest selection."
                     )
     except TestDriverError as exc:

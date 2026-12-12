@@ -144,7 +144,49 @@ def test_real_driver_matrix_preserves_exact_selection_and_sequential_lane_bindin
                for _, options in calls)
 
 
-@pytest.mark.parametrize("mode,absolute", [("matrix", False), ("focused", True), ("all", False)])
+@pytest.mark.parametrize(
+    "arguments",
+    (
+        pytest.param(("--mode", "focused"), id="long-option"),
+        pytest.param(("-v", "all", "-m", "focused"), id="short-option"),
+        pytest.param(("all", "focused"), id="positional"),
+    ),
+)
+def test_retired_focused_mode_rejects_before_readiness(
+    tmp_path, monkeypatch, capsys, arguments,
+):
+    from ci import test_driver
+
+    def forbid_readiness(*args, **kwargs):
+        pytest.fail("A retired invocation reached environment readiness")
+
+    def forbid_child(*args, **kwargs):
+        pytest.fail("A retired invocation reached child dispatch")
+
+    monkeypatch.setattr(test_driver, "validate_test_environment", forbid_readiness)
+    code = developer_launch(arguments, repo_root=tmp_path, command_runner=forbid_child)
+
+    assert code == 1
+    diagnostic = capsys.readouterr().err.splitlines()[0]
+    assert "focused mode has been retired" in diagnostic
+    assert "--mode nonlive --" in diagnostic
+    assert "tests/unit/test_ci_test_script.py::" in diagnostic
+
+
+def test_direct_driver_rejects_retired_focused_mode(tmp_path):
+    from ci import test_driver
+
+    def forbid_child(*args, **kwargs):
+        pytest.fail("A retired request reached child dispatch")
+
+    driver = test_driver.TestDriver(
+        repo_root=tmp_path, environment={}, command_runner=forbid_child,
+    )
+    with pytest.raises(test_driver.TestDriverError, match="focused mode has been retired"):
+        driver.run(test_driver.TestRequest("all", "focused", ()))
+
+
+@pytest.mark.parametrize("mode,absolute", [("matrix", False), ("matrix", True), ("all", False)])
 def test_matrix_unit_selection_rejects_before_readiness_or_dispatch(tmp_path, monkeypatch, capsys, mode, absolute):
     from ci import test_driver
 
@@ -161,13 +203,21 @@ def test_matrix_unit_selection_rejects_before_readiness_or_dispatch(tmp_path, mo
     assert "--mode nonlive" in capsys.readouterr().err
 
 
-def test_focused_matrix_keeps_native_selector_and_unit_like_option_operand(tmp_path, monkeypatch):
-    args = ("-k", "tests/unit/test_fake.py::operand", "tests/live/test_exact.py::test_one", "-q")
-    code, calls = _record_driver_selection(tmp_path, monkeypatch, mode="focused", version="all", pytest_args=args)
-    assert code == 0 and len(calls) == 10
-    assert all(command == (sys.executable, "-m", "pytest", *args) for command, _ in calls)
-    assert [(options["env"]["WWISE_VERSION"], options["env"]["WWISE_DESTRUCTIVE"])
-            for _, options in calls] == [(version, flag) for version in SUPPORTED_VERSIONS for flag in ("0", "1")]
+def test_explicit_matrix_runs_default_live_then_destructive_for_each_version(tmp_path, monkeypatch):
+    args = ("-k", "tests/unit/test_fake.py::operand", "-q")
+    code, calls = _record_driver_selection(tmp_path, monkeypatch, mode="matrix", version="all", pytest_args=args)
+    versions = ("2021.1", "2022.1", "2023.1", "2024.1", "2025.1")
+    expected = [
+        (version, risk, nodes[version])
+        for version in versions
+        for risk, nodes in (("0", LIVE_TEST_NODES), ("1", DESTRUCTIVE_TEST_NODES))
+    ]
+    assert code == 0
+    for (command, options), (version, risk, nodes) in zip(calls, expected, strict=True):
+        assert options["env"]["WWISE_VERSION"] == version
+        assert options["env"]["WWISE_DESTRUCTIVE"] == risk
+        assert options["env"]["WWISE_STRICT_REAL"] == "1"
+        assert command == (sys.executable, "-m", "pytest", *nodes, *args)
 
 
 def test_real_driver_matrix_selection_stops_on_first_child_failure(tmp_path, monkeypatch):
@@ -747,6 +797,10 @@ def test_ci_test_help_mentions_all_mode() -> None:
     assert "all          Run non-live suite first, then strict real matrix" in result.stdout
     expected_example = "ci\\test.bat --version all --mode all -- -q -ra" if os.name == "nt" else "ci/test.sh --version all --mode all -- -q -ra"
     assert expected_example in result.stdout
+    assert result.stdout.index("--mode nonlive -- path/to/test_file.py::test_function") < result.stdout.index(
+        "--version all --mode matrix"
+    )
+    assert "The former focused mode has been retired." in result.stdout
     assert "explicit pytest paths or nodes replace the version defaults" in result.stdout
     assert "Flags alone (including -k/-m filters) apply to the version default selection" in result.stdout
     assert "--mode live -- tests/live/test_gateway_live_matrix.py -q" in result.stdout
