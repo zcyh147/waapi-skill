@@ -214,3 +214,14 @@ def test_historical_transaction_without_configuration_requires_new_preview(tmp_p
     code, result = waapi_gateway.execute_gateway(["transaction-show", legacy_id], env=env)
     assert code == 2
     assert "predates" in result["message"] and "recreate" in result["message"]
+
+    # A matching endpoint alone does not prove what the old Preview allowed.
+    unbound = dict(shown["artifact"])
+    unbound.pop("execution_policy")
+    old_id = new_transaction_id()
+    store = TransactionStore(tmp_path / "state")
+    store.create_preview(old_id, unbound)
+    store.submit_for_confirmation(old_id)
+    code, result = waapi_gateway.execute_gateway(["transaction-show", old_id], env=env)
+    assert code == 2 and "recreate" in result["message"].lower(), result
+    assert "confirmation" not in result and "next_command" not in result
