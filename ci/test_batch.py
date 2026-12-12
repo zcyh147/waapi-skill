@@ -19,10 +19,11 @@ CONTRACT = 'waapi-skill.test-batch/v1'
 VERSIONS = ('2021.1', '2022.1', '2023.1', '2024.1', '2025.1')
 CONSOLE_NODE = 'tests/destructive/test_gateway_workflow_transaction_matrix.py::test_console_owned_runtime_read_batch'
 COLLECTOR_PREFLIGHT = (
-    'tests/unit/test_console_runtime_read_batch.py::test_grouped_console_reads_reach_final_writer_at_one_numeric_position',
+    *(f'tests/unit/test_console_runtime_read_batch.py::test_grouped_console_reads_reach_final_writer_at_one_numeric_position[{version}]'
+      for version in VERSIONS),
     'tests/unit/test_console_runtime_read_batch.py::test_grouped_reader_failure_preserves_sibling_facts_after_final_cleanup[invalid-busses-busses]',
     'tests/unit/test_console_runtime_read_batch.py::test_grouped_shared_failure_stops_dependents_and_cleanup_cannot_create_pass[cleanup]',
-    'tests/unit/test_meter_runtime_read_evidence.py::test_meter_first_vertical_cardinality_absence_teardown_and_native_gate',
+    'tests/unit/test_meter_runtime_read_evidence.py::test_meter_cardinality_and_missing_notes_survive_retained_pages',
 )
 # These files deliver the separate batch wrapper, not a collector, public
 # Gateway assertion, native fake, evidence writer or ordinary consumer.
@@ -267,7 +268,7 @@ def retained_preflight(driver, plan, frozen):
     if not plan.get('preflight_evidence'):
         return None
     previous = read_json(read_descriptor(plan['preflight_evidence']))
-    required = {COLLECTOR_PREFLIGHT[0] + '[' + v + ']' for v in VERSIONS} | set(COLLECTOR_PREFLIGHT[1:])
+    required = set(COLLECTOR_PREFLIGHT)
     prior, = [g for g in previous['groups'] if required <= {
         r['nodeid'] for r in g['node_outcomes'] if r['outcome'] == 'PASS'}]
     if prior['outcome'] not in {'PASS', 'REUSED'}:
