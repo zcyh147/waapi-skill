@@ -126,6 +126,7 @@
     "tests/unit/test_wwise_waapi_config.py"
   ],
   "nonlive": {
+    "tests/unit/test_console_selection.py": "Non-live launcher coverage of exclusive Console selections and version checks using disposable pytest modules before any sandbox setup.",
     "tests/unit/test_compound_typed_projection.py": "Shared compound-child schema projection and mutable-output isolation; focused Non-live contract regression, not an API-route Program promotion.",
     "tests/unit/test_manifest_command_resources.py": "Offline Gateway description resource reuse within one command and fresh digest validation between commands; no live client or new public route.",
     "tests/unit/test_read_only_sandbox.py": "Live launcher, source protection and persisted reflection and WAQL evidence with a fake Console and WAAPI endpoint. No native execution or new Program routes.",

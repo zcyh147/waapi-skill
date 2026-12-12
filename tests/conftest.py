@@ -28,10 +28,18 @@ def pytest_configure(config):
         config.pluginmanager.register(BatchResult(result), 'waapi-batch-result')
 
 
-@pytest.hookimpl(hookwrapper=True, tryfirst=True)
+@pytest.hookimpl(wrapper=True, tryfirst=True)
 def pytest_collection_finish(session):
-    outcome = yield
-    outcome.get_result()
+    yield
+    # Check the final selection after filtering, before even the first module
+    # can acquire a sandbox or an owned Authoring batch can launch a host.
+    if (os.getenv("WWISE_LIVE") == os.getenv("WWISE_DESTRUCTIVE") == "1"
+            and not session.config.option.collectonly):
+        from tests.destructive.support.console_selection import select_console_workflow
+        try:
+            select_console_workflow(session.items, os.getenv("WWISE_VERSION", ""), repo_root=REPO_ROOT)
+        except AssertionError as exc:
+            raise pytest.UsageError(str(exc)) from exc
     if session.config.getoption('owned_authoring_batch_root', default=None) is None:
         return
     if session.testsfailed or session.shouldstop or session.shouldfail:
