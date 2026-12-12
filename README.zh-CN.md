@@ -92,12 +92,20 @@ npx skills add zcyh147/waapi-skill --skill waapi-skill
 > 使用本地 WAAPI 地址和 8080 端口，为这个 Skill 配置 Wwise 2025.1，保持
 > `ask_before_changes` 修改策略，并检查当前连接。
 
-> 列出 Default Work Unit 下的所有 Event。
+> 在 `\Events\Default Work Unit` 层级下（包括子文件夹）列出最多 20 个 Event，
+> 显示名称和完整的 Wwise 对象路径。
 
-> 在 Weather 下导入 Rain 和 Wind，设为无限循环，音量分别为 -4 dB 和 -6 dB，
-> 都走 Weather Bus；先给我看 Preview。
+使用以下导入示例时，请换成工程中的实际 Wwise 对象路径和音频源文件的绝对路径。
 
-> 重新导入 Rifle Tail 的音频，不要改变这个 Sound 的其他设置。
+> 在现有容器 `\Containers\Default Work Unit\Weather` 下，将
+> `C:\GameAudio\Weather\Rain.wav` 和 `C:\GameAudio\Weather\Wind.wav` 导入为
+> 名为 Rain 和 Wind 的新 Sound SFX 对象。两者都设为无限循环，音量分别为
+> -4 dB 和 -6 dB，输出均路由到 `\Busses\Default Work Unit\Weather Bus`。
+> 只给我看设计预览。
+
+> 将 `/Users/me/GameAudio/Weapons/Rifle_Tail.wav` 重新导入到现有 Sound
+> `\Containers\Default Work Unit\Weapons\Rifle\Rifle Tail`，保留这个 Sound 及其
+> 其他设置。
 
 Agent 会代你操作 Gateway，无需编写 Python 或 WAAPI 请求。
 

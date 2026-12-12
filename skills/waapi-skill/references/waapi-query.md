@@ -113,7 +113,7 @@ python scripts/run.py gateway.py query-object --path-segment 'Actor-Mixer Hierar
 Pure AND:
 
 ```bash
-python scripts/run.py gateway.py query-object --predicate kind-is all-sounds --predicate volume-db-at-most -6.0 --predicate notes-contain mix-review --predicate included-is true --max-results 12 --include volume-db
+python scripts/run.py gateway.py query-object --kind all-sounds --predicate volume-db-at-most -6.0 --predicate notes-contain mix-review --predicate included-is true --max-results 12 --include volume-db
 ```
 
 Direct parents:
