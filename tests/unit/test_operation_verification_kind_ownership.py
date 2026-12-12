@@ -172,19 +172,19 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
         prepare,
         "object.set",
     )
-    assert "_prepare_audio_import" in _public_operation_branch_calls(
+    assert "operation_import_preview.prepare" in _public_operation_branch_calls(
         prepare,
         "audio.import",
     )
-    assert "_prepare_audio_import_tab_delimited" in _public_operation_branch_calls(
+    assert "operation_import_preview.prepare_table" in _public_operation_branch_calls(
         prepare,
         "audio.importTabDelimited",
     )
     assert "_prepare_closed_import_plan" in _called_function_names(
-        _function(tree, "_prepare_audio_import")
+        _function(modules["operation_import_preview"], "prepare")
     )
     assert "_prepare_closed_import_plan" in _called_function_names(
-        _function(tree, "_prepare_audio_import_tab_delimited")
+        _function(modules["operation_import_preview"], "prepare_table")
     )
 
     kinds = {
@@ -209,7 +209,7 @@ def test_public_operation_producers_own_the_current_verification_kinds() -> None
     assert len(kind_sites["object-set-batch"]) == 2
     assert {
         function for function, _line in kind_sites["closed-audio-import"]
-    } == {"operation_registry._prepare_closed_import_plan"}
+    } == {"operation_import_preview._prepare_closed_import_plan"}
     assert len(kind_sites["closed-audio-import"]) == 1
     assert kind_sites["created-guid-present"] == []
     assert kind_sites["audio-import-created-objects"] == []
