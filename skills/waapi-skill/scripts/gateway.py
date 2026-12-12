@@ -11,6 +11,7 @@ import queue
 import re
 import secrets
 from contextlib import nullcontext
+from contextvars import ContextVar
 import shlex
 import stat
 import sys
@@ -21,7 +22,7 @@ from concurrent.futures import InvalidStateError
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Mapping, NoReturn, Sequence
 
 
 SKILL_ROOT = Path(__file__).resolve().parents[1]
@@ -1511,6 +1512,52 @@ class _ExactOptionArgumentParser(argparse.ArgumentParser):
         super().__init__(*args, **kwargs)
 
 
+# Only main owns JSON diagnostics. Other callers rely on argparse's SystemExit
+# and stderr, including callers that parse generated commands for validation.
+_CLI_ENTRY = ContextVar("gateway_cli_entry", default=False)
+
+
+class _ArgumentRejection(Exception):
+    """A safe correction for an error in the initial CLI parse only."""
+
+    def payload(self, parser: argparse.ArgumentParser, args: argparse.Namespace) -> dict[str, Any]:
+        commands = next(action.choices for action in parser._actions if action.dest == "command")
+        command = getattr(args, "command", None)
+        if command not in commands:
+            command = None
+        usage = f"gateway.py {command}" if command else "gateway.py"
+        failure: dict[str, Any] = {
+            "contract": GATEWAY_RESULT_CONTRACT,
+            "ok": False,
+            "status": "error",
+            "command": command,
+            "error_code": "INVALID_ARGUMENTS",
+            "message": f"{self} See {usage} --help. Nothing was dispatched in this invocation.",
+        }
+        failure["recovery"] = recovery_receipt(failure, policy="unavailable")
+        return failure
+
+
+class _CLIArgumentParser(_ExactOptionArgumentParser):
+    def error(self, message: str) -> NoReturn:
+        # argparse diagnostics can contain arbitrary option names, values and credentials.
+        if message.startswith("unrecognized arguments:"):
+            raise _ArgumentRejection("Remove unrecognized arguments and use complete option names.")
+        required = "the following arguments are required: "
+        missing = message.removeprefix(required).split(", ") if message.startswith(required) else ()
+        for action in self._actions:
+            name = "/".join(action.option_strings) or action.dest
+            if action.required and name in missing:
+                raise _ArgumentRejection(f"Supply the required argument {name}.")
+            if message.startswith(f"argument {name}:"):
+                if action.choices and len(action.choices) <= 8:
+                    choices = ", ".join(map(str, action.choices))
+                    if len(choices) <= 200:
+                        raise _ArgumentRejection(f"Choose one value for {name} from {choices}.")
+                raise _ArgumentRejection(f"Check the value and usage of {name}.")
+        raise _ArgumentRejection("Check the command, required arguments and option values.")
+
+
 class _SingleSchemaSelection(argparse.Action):
     """Reject repeated selectors instead of silently keeping the last one."""
 
@@ -1520,8 +1567,9 @@ class _SingleSchemaSelection(argparse.Action):
         setattr(namespace, self.dest, values)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = _ExactOptionArgumentParser(
+def build_parser(*, cli_errors: bool = False) -> argparse.ArgumentParser:
+    parser_class = _CLIArgumentParser if cli_errors else _ExactOptionArgumentParser
+    parser = parser_class(
         prog="gateway.py",
         description=(
             "Call the manifest-backed WAAPI Skill gateway and print one JSON result, "
@@ -3659,7 +3707,12 @@ def _execute_gateway_unconstrained(
     stream_sink: Callable[[Mapping[str, Any]], None] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     original_argv = list(sys.argv[1:] if argv is None else argv)
-    args = build_parser().parse_args(original_argv)
+    parser = build_parser(cli_errors=_CLI_ENTRY.get())
+    args = argparse.Namespace()
+    try:
+        parser.parse_args(original_argv, namespace=args)
+    except _ArgumentRejection as rejection:
+        return 2, rejection.payload(parser, args)
     source_env = dict(os.environ if env is None else env)
     runtime_endpoint: dict[str, Any] | None = None
     runtime_detected_version: str | None = None
@@ -34711,13 +34764,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(topic_stream_stdout_json_encoder().encode(record), flush=True)
 
     command_line = tuple(sys.argv[1:] if argv is None else argv)
-    if "stream-topic" in command_line:
-        exit_code, payload = execute_gateway(
-            argv,
-            stream_sink=stream_stdout_sink,
-        )
-    else:
-        exit_code, payload = execute_gateway(argv)
+    token = _CLI_ENTRY.set(True)
+    try:
+        if "stream-topic" in command_line:
+            exit_code, payload = execute_gateway(argv, stream_sink=stream_stdout_sink)
+        else:
+            exit_code, payload = execute_gateway(argv)
+    finally:
+        _CLI_ENTRY.reset(token)
     if payload.get("contract") == TOPIC_STREAM_RECORD_CONTRACT:
         print(topic_stream_stdout_json_encoder().encode(payload), flush=True)
     else:
