@@ -27,6 +27,32 @@ if str(SKILL_ROOT) not in sys.path:
 from wwise_waapi import gateway_config  # noqa: E402
 from wwise_waapi import gateway_copy  # noqa: E402
 from wwise_waapi import gateway_dispatch  # noqa: E402
+from wwise_waapi.gateway_boundaries import (  # noqa: E402
+    AUTHORING_HOST_REQUIRED_URIS,
+    authoring_host_required_payload,
+    catalog_route_boundary_payload,
+    command_line_host_required_payload,
+    live_authoring_api_boundary,
+    live_authoring_transaction_boundary,
+    live_capability,
+    local_filesystem_transaction_boundary,
+    query_object_required_payload,
+    runtime_authoring_host_required_payload,
+    unreflected_interface_payload,
+)
+from wwise_waapi.gateway_topic_input import (  # noqa: E402
+    SOUNDBANK_GENERATED_TOPIC_URI,
+    compile_monitored_topic_event_validator,
+    live_log_topic_boundary,
+    preflight_topic,
+    reserved_topic_wait_timeout,
+    resolve_monitored_topic_input,
+)
+from wwise_waapi.gateway_topic_wait import (  # noqa: E402
+    dispatch_topic_wait,
+    normalize_topic_event_result,
+    topic_subscription_cleanup_status,
+)
 from wwise_waapi.gateway_identity import (  # noqa: E402
     MAX_BUSINESS_OBJECT_PATH_SEGMENTS,
     _business_object_path_from_segments,
@@ -100,7 +126,6 @@ from wwise_waapi.gateway_contracts import (  # noqa: E402
     OBJECT_GET_URI,
     OFFLINE_CATALOG_COMMANDS,
     OFFLINE_COMMANDS,
-    SUBSCRIPTION_CLEANUP_AFTER_RETRY,
     TOPIC_STREAM_DEFAULT_IDLE_SECONDS,
     TOPIC_STREAM_RECORD_CONTRACT,
 )
@@ -135,12 +160,6 @@ from wwise_waapi.capabilities import (  # noqa: E402  # pyright: ignore[reportMi
     CapabilityRecord,
     FIXED_COMMANDS_BY_URI,
 )
-from wwise_waapi.authoring_ui_commands_manifest import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    AUTHORING_UI_COMMAND_URIS,
-)
-from wwise_waapi.authoring_ui_topics_manifest import AUTHORING_UI_OBSERVATION_TOPICS  # noqa: E402
-from wwise_waapi.authoring_core_manifest import COMMON_URIS as AUTHORING_CORE_URIS  # noqa: E402
-from wwise_waapi.authoring_core_manifest import requires_core_supplement  # noqa: E402
 from wwise_waapi.authoring_layout import (  # noqa: E402
     LAYOUT_READS, LAYOUT_READ_URIS, LAYOUT_VERSIONS, MAX_LAYOUT_RESULT_BYTES,
     layout_read_arguments, layout_read_contract, layout_catalog_rows, validate_layout_read_result, layout_identity_rows,
@@ -287,20 +306,9 @@ from wwise_waapi.typed_topics import (  # noqa: E402  # pyright: ignore[reportMi
     TOPIC_OPTIONS_OPERATION_PREFIX,
 )
 from wwise_waapi.topic_business import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    TopicBusinessFact,
-    TopicBusinessEmptyFact,
-    TopicBusinessEmptyRowFact,
-    TopicBusinessEntryEmptyFact,
-    TopicBusinessEntryFact,
-    TopicBusinessEntryObjectFact,
-    TopicBusinessEntryRowFact,
-    TopicBusinessRowFact,
-    materialize_topic_business_inputs,
-    resolve_topic_business_value_choice,
     topic_business_contract,
 )
 from wwise_waapi.builders.schema import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    compile_semantic_event_validator,
     validate_resolved_semantic_result,
     validate_semantic_payload,
     validate_semantic_result,
@@ -315,7 +323,6 @@ from wwise_waapi.config import (  # noqa: E402  # pyright: ignore[reportMissingI
     resolve_external_config_path,
 )
 from wwise_waapi.dispatcher import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    SUBSCRIPTION_CLEANUP_DETAILS_KEY,
     SUBSCRIPTION_CLEANUP_FAILED,
     SUBSCRIPTION_CLEANUP_UNSUBSCRIBED,
     WwiseDispatcher,
@@ -340,7 +347,6 @@ from wwise_waapi.operation_registry import (  # noqa: E402  # pyright: ignore[re
     OPERATION_REQUEST_CONTRACT,
     PREPARED_OPERATION_CONTRACT,
     UNDO_GROUP_MAX_CALLS,
-    UI_COMMAND_OPERATIONS,
     OperationContractError,
     VerificationResult,
     audio_import_business_contract,
@@ -626,21 +632,14 @@ from wwise_waapi.platform_paths import (  # noqa: E402  # pyright: ignore[report
     adapt_cli_dispatch_paths,
     requires_wwise_wire_path_adaptation,
 )
-from wwise_waapi.safety import (  # noqa: E402  # pyright: ignore[reportMissingImports]
-    BOUNDED_CALL_CANDIDATES,
-    EXPLICIT_UNSUPPORTED_LIVE_URIS,
-    EXPLICIT_UNSUPPORTED_TOPIC_URIS,
-)
 from wwise_waapi.subscriptions import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_LISTENER_QUEUE_SIZE,
     MAX_WAIT_EVENT_COUNT,
-    SubscriptionEventValidationError,
     SubscriptionManager,
     payload_matches,
 )
 from wwise_waapi.transaction_locality import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     is_loopback_waapi_host,
-    local_filesystem_path_roles,
 )
 from wwise_waapi.transaction_runtime import (  # noqa: E402  # pyright: ignore[reportMissingImports]
     DEFAULT_PREVIEW_TTL_SECONDS,
@@ -674,9 +673,6 @@ from wwise_waapi.versions import (  # noqa: E402  # pyright: ignore[reportMissin
 )
 
 
-TOPIC_CLEANUP_RESERVE_MAX_SECONDS = 0.25
-TOPIC_CLEANUP_RESERVE_RATIO = 0.50
-AUTHORING_HOST_REQUIRED_URIS = MODEL_OPERATIONS | LAYOUT_MUTATION_URIS | LAYOUT_READ_URIS | AUTHORING_UI_COMMAND_URIS | AUTHORING_UI_OBSERVATION_TOPICS | AUTHORING_CORE_URIS | {"ak.wwise.ui.getSelectedFiles"}
 GATEWAY_CONFIG_CONTRACT = "waapi-skill.config/v2"
 MAX_METADATA_PLATFORM_NAME_CHARS = 256
 ORIGINAL_FILE_REFERENCE_MATCH_CONTRACT = (
@@ -785,8 +781,6 @@ MAX_MEDIA_POOL_RETURN_FIELDS = 32
 MAX_MEDIA_POOL_SEARCH_TEXT_CHARS = 1024
 MAX_MEDIA_POOL_FILTER_TOKEN_CHARS = 256
 MAX_MEDIA_POOL_FILTER_VALUE_CHARS = 4096
-SOUNDBANK_GENERATED_TOPIC_URI = "ak.wwise.core.soundbank.generated"
-SOUNDBANK_TOPIC_IDENTITY_FIELDS = ("id", "name", "type", "path")
 METADATA_CURVE_ROLES: Mapping[str, str] = {
     "volume-dry": "VolumeDryUsage",
     "game-defined-aux-send-volume": "VolumeWetGameUsage",
@@ -3222,14 +3216,13 @@ def _execute_gateway_unconstrained(
                 env=source_env,
                 action="requested project change",
             )
-        route_boundary = preflight_public_route(args, env=source_env)
-        if route_boundary is not None:
-            return finish(2, route_boundary)
+        if args.command in {"wait-topic", "stream-topic"}:
+            route_boundary = preflight_topic(args, env=source_env)
+            if route_boundary is not None:
+                return finish(2, route_boundary)
         preflight_json_inputs(args)
         if args.command == "query-object" and args.result_query is None:
             preflight_query_object_input(args, env=source_env)
-        if args.command in {"wait-topic", "stream-topic"}:
-            preflight_typed_topic_input(args, env=source_env)
         if args.command == "metadata":
             preflight_metadata_input(args, env=source_env)
         if args.command in {
@@ -3853,562 +3846,6 @@ def gateway_stdout_payload(value: Any) -> Any:
         projected["child_contract"] = projected_child_contract
     projected["response_end"] = _typed_container_response_end()
     return projected
-
-
-def query_object_required_payload(*, common: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "query_object_required",
-        "command": "call",
-        "api": OBJECT_GET_URI,
-        "error_code": "QUERY_OBJECT_REQUIRED",
-        "message": (
-            "The public generic call path does not accept ak.wwise.core.object.get. "
-            "Use query-object with the closed business declaration, or the bounded "
-            "advanced WAQL contract only when that declaration cannot express the "
-            "required server-side read semantic; both retain Gateway-owned result limits."
-        ),
-        "required_command": "query-object",
-        "executed": False,
-    }
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def fixed_command_required_payload(
-    api: str,
-    commands: Sequence[str],
-    *,
-    common: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Keep reviewed fixed-function URIs inside their packaged command contracts."""
-
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "fixed_command_required",
-        "command": "call",
-        "api": api,
-        "error_code": "FIXED_COMMAND_REQUIRED",
-        "message": (
-            f"The public generic call path does not accept {api}. "
-            f"Use its packaged fixed command: {', '.join(commands)}."
-        ),
-        "required_commands": list(commands),
-        "executed": False,
-    }
-    if len(commands) == 1:
-        payload["required_command"] = commands[0]
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def wait_topic_required_payload(api: str, *, common: Mapping[str, Any] | None = None) -> dict[str, Any]:
-    """Keep reviewed topic observation inside the bounded wait contract."""
-
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "wait_topic_required",
-        "command": "call",
-        "api": api,
-        "error_code": "WAIT_TOPIC_REQUIRED",
-        "message": (
-            f"The public generic call path does not accept topic {api}. "
-            "Use wait-topic so the observation is deadline-bounded and always unsubscribed."
-        ),
-        "required_command": "wait-topic",
-        "executed": False,
-    }
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def unsupported_interface_payload(
-    api: str,
-    reason: str,
-    *,
-    command: str,
-    common: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Reject one catalog safety boundary before business dispatch or subscription."""
-
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "unsupported_by_skill_interface",
-        "command": command,
-        "api": api,
-        "error_code": "UNSUPPORTED_BY_SKILL_INTERFACE",
-        "message": reason,
-        "executed": False,
-    }
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def unreflected_interface_payload(
-    api: str,
-    version: str,
-    *,
-    command: str,
-    common: Mapping[str, Any] | None = None,
-    safety_context: str | None = None,
-) -> dict[str, Any]:
-    """Return the public unsupported boundary for a URI absent from one manifest."""
-
-    message = (
-        f"WAAPI URI {api!r} is not reflected by Wwise {version} and has no "
-        "packaged executable route in the Skill interface."
-    )
-    if safety_context:
-        message += f" The immutable Skill safety policy also blocks this URI: {safety_context}"
-    return unsupported_interface_payload(
-        api,
-        message,
-        command=command,
-        common=common,
-    )
-
-
-def transaction_required_payload(
-    api: str,
-    *,
-    capability: CapabilityRecord | None = None,
-    common: Mapping[str, Any] | None = None,
-) -> dict[str, Any]:
-    """Keep a closed mutation URI out of generic call, including dry-run."""
-
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "transaction_required",
-        "command": "call",
-        "api": api,
-        "error_code": "TRANSACTION_REQUIRED",
-        "message": (
-            "This URI is available only through the packaged preview, authorization, execution, "
-            "and verification transaction interface; generic call and --dry-run cannot bypass it."
-        ),
-        "executed": False,
-        "verified": False,
-    }
-    if capability is not None:
-        payload["capability"] = capability.as_dict(detail=False)
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def catalog_route_boundary_payload(
-    capability: CapabilityRecord,
-    *,
-    command: str,
-    common: Mapping[str, Any] | None = None,
-) -> dict[str, Any] | None:
-    """Translate the catalog's one public route into a gateway boundary payload."""
-
-    if command in {"wait-topic", "stream-topic"}:
-        if capability.item_type != "topic":
-            raise GatewayInputError(
-                f"{command} requires a reflected topic URI, got {capability.item_type}: {capability.uri}"
-            )
-        if capability.safety.interface_status == "unsupported_by_skill_interface":
-            return unsupported_interface_payload(
-                capability.uri,
-                capability.safety.reason,
-                command=command,
-                common=common,
-            )
-        if capability.preferred_route != "bounded_topic_wait":
-            return unsupported_interface_payload(
-                capability.uri,
-                "This topic has no reviewed subscription route in the packaged Skill interface.",
-                command=command,
-                common=common,
-            )
-        return None
-
-    if command != "call":
-        return None
-    if capability.item_type == "topic":
-        if capability.safety.interface_status == "unsupported_by_skill_interface":
-            return unsupported_interface_payload(
-                capability.uri,
-                capability.safety.reason,
-                command="call",
-                common=common,
-            )
-        return wait_topic_required_payload(capability.uri, common=common)
-    if capability.safety.interface_status == "unsupported_by_skill_interface":
-        return unsupported_interface_payload(
-            capability.uri,
-            capability.safety.reason,
-            command="call",
-            common=common,
-        )
-    if capability.preferred_route == "fixed_command":
-        if capability.uri == OBJECT_GET_URI:
-            return query_object_required_payload(common=common)
-        return fixed_command_required_payload(
-            capability.uri,
-            capability.fixed_commands,
-            common=common,
-        )
-    if capability.preferred_route == "transaction_operation":
-        return transaction_required_payload(
-            capability.uri,
-            capability=capability,
-            common=common,
-        )
-    if capability.preferred_route == "manifest_dispatch":
-        return None
-    return unsupported_interface_payload(
-        capability.uri,
-        "The catalog does not expose a public generic-call route for this URI.",
-        command="call",
-        common=common,
-    )
-
-
-def live_capability(
-    version: str,
-    api: str,
-    *,
-    live_info: Mapping[str, Any],
-) -> CapabilityRecord:
-    """Resolve a capability from the host profile proven by live getInfo."""
-
-    catalog = CapabilityCatalog()
-    if live_info.get("isCommandLine") is False:
-        return catalog.authoring_ui_describe(version, api)
-    return catalog.describe(version, api)
-
-
-def authoring_host_required_payload(
-    *,
-    api: str | None,
-    command: str,
-    live_info: Mapping[str, Any],
-    common: Mapping[str, Any] | None = None,
-    operation: str | None = None,
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "authoring_host_required",
-        "command": command,
-        "error_code": "AUTHORING_HOST_REQUIRED",
-        "message": (
-            "This Wwise Authoring capability requires Wwise Authoring; "
-            "WwiseConsole cannot expose or execute it."
-        ),
-        "details": {
-            "is_command_line": live_info.get("isCommandLine"),
-            "required_host": "wwise-authoring",
-        },
-        "executed": False,
-        "verified": False,
-    }
-    if api is not None:
-        payload["api"] = api
-    if operation is not None:
-        payload["operation"] = operation
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def runtime_authoring_host_required_payload(
-    *,
-    api: str,
-    command: str,
-    live_info: Mapping[str, Any],
-    common: Mapping[str, Any],
-) -> dict[str, Any]:
-    """Return the explicit Authoring boundary for Remote and audition routes."""
-
-    payload = authoring_host_required_payload(
-        api=api,
-        command=command,
-        live_info=live_info,
-        common=common,
-        operation=api,
-    )
-    payload["message"] = (
-        "This route requires a live Wwise Authoring host for the detected version."
-    )
-    return payload
-
-
-def command_line_host_required_payload(
-    *,
-    command: str,
-    live_info: Mapping[str, Any],
-    common: Mapping[str, Any] | None = None,
-    operation: str,
-) -> dict[str, Any]:
-    """Return the closed boundary for Console-only operations."""
-
-    payload: dict[str, Any] = {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "command_line_host_required",
-        "command": command,
-        "error_code": "COMMAND_LINE_HOST_REQUIRED",
-        "message": (
-            "This operation requires WwiseConsole; Wwise Authoring cannot "
-            "preview or execute it."
-        ),
-        "details": {
-            "is_command_line": live_info.get("isCommandLine"),
-            "required_host": "wwise-console",
-        },
-        "operation": operation,
-        "executed": False,
-        "verified": False,
-    }
-    if common is not None:
-        payload.update(dict(common))
-    return payload
-
-
-def authoring_host_platform(live_info: Mapping[str, Any]) -> str:
-    """Map only the official live getInfo platform values used by Authoring."""
-
-    platform = live_info.get("platform")
-    if not isinstance(platform, str):
-        raise OperationContractError(
-            "HOST_PLATFORM_UNAVAILABLE",
-            "Wwise Authoring getInfo did not return a usable platform.",
-            details={"platform": platform, "supported": ["x64", "win32", "macosx"]},
-        )
-    mapped = {
-        "x64": "windows",
-        "win32": "windows",
-        "macosx": "macos",
-    }.get(platform.strip().casefold())
-    if mapped is None:
-        raise OperationContractError(
-            "HOST_PLATFORM_UNAVAILABLE",
-            "Wwise Authoring reported a platform that the closed command-registration adapter does not support.",
-            details={
-                "platform": platform,
-                "supported": ["x64", "win32", "macosx"],
-            },
-        )
-    return mapped
-
-
-def live_log_topic_boundary(api, *, command, live_info, common):
-    if api != 'ak.wwise.core.log.itemAdded':
-        return None
-    support = runtime_log_observation_support(live_info)
-    if support['state'] == 'supported':
-        return None
-    return {'ok': False, 'status': 'native_log_observation_boundary', **common,
-        'command': command, 'api': api,
-        'error_code': ('NATIVE_LOG_OBSERVATION_UNAVAILABLE' if support['state'] == 'unavailable'
-            else 'NATIVE_LOG_OBSERVATION_UNKNOWN'),
-        'message': 'Console log publication requires Wwise2025.1.4 or newer; use a supported Console build or matching Authoring.',
-        'native_observation_support': support, 'executed': False, 'verified': False}
-
-
-def live_authoring_api_boundary(
-    api: str,
-    *,
-    command: str,
-    live_info: Mapping[str, Any],
-    common: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    if api not in AUTHORING_HOST_REQUIRED_URIS:
-        return None
-    if live_info.get("isCommandLine") is False:
-        return None
-    return authoring_host_required_payload(
-        api=api,
-        command=command,
-        live_info=live_info,
-        common=common,
-    )
-
-
-def live_authoring_transaction_boundary(
-    request_payload: Mapping[str, Any],
-    *,
-    command: str,
-    live_info: Mapping[str, Any],
-    common: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    operation = request_payload.get("operation")
-    arguments = request_payload.get("arguments")
-    native_api = (
-        arguments.get("api")
-        if operation == "waapi.call" and isinstance(arguments, Mapping)
-        else None
-    )
-    if native_api in LAYOUT_MUTATION_URIS or native_api in {"ak.wwise.ui.project.close", "ak.wwise.ui.project.create", "ak.wwise.ui.project.open"} or (
-        isinstance(native_api, str)
-        and requires_core_supplement(version_key_from_get_info(live_info), native_api)
-    ):
-        if live_info.get("isCommandLine") is not False:
-            return authoring_host_required_payload(
-                api=str(native_api),
-                command=command,
-                live_info=live_info,
-                common=common,
-                operation=str(native_api),
-            )
-        return None
-    if operation == "lua.executeCliFile" and live_info.get("isCommandLine") is not True:
-        return command_line_host_required_payload(
-            command=command,
-            live_info=live_info,
-            common=common,
-            operation=operation,
-        )
-    if operation not in {*UI_COMMAND_OPERATIONS, "ui.captureScreen"}:
-        return None
-    if live_info.get("isCommandLine") is not False:
-        return authoring_host_required_payload(
-            api=None,
-            command=command,
-            live_info=live_info,
-            common=common,
-            operation=str(operation),
-        )
-    owned_unregister = (
-        operation == "ui.commands.unregister"
-        and isinstance(arguments, Mapping)
-        and "commands" in arguments
-    )
-    if operation == "ui.commands.register" or owned_unregister:
-        # Fail before project reads or preview creation when the live platform
-        # cannot be represented by the closed register adapter.
-        authoring_host_platform(live_info)
-    return None
-
-
-def local_filesystem_host_required_payload(
-    *,
-    command: str,
-    endpoint_host: str,
-    operation: str,
-    path_roles: Sequence[str],
-    common: Mapping[str, Any],
-) -> dict[str, Any]:
-    return {
-        "contract": GATEWAY_RESULT_CONTRACT,
-        "ok": False,
-        "status": "local_waapi_host_required",
-        "command": command,
-        "operation": operation,
-        "error_code": "LOCAL_WAAPI_HOST_REQUIRED",
-        "message": (
-            "This transaction binds filesystem state proved on the gateway "
-            "machine or uses the fail-closed isolated transaction route, so "
-            "its WAAPI endpoint must be an explicit loopback host."
-        ),
-        "details": {
-            "boundary_basis": (
-                "gateway_local_filesystem_or_isolated_transaction"
-            ),
-            "endpoint_host": endpoint_host,
-            "path_roles": list(path_roles),
-            "required_endpoint_scope": "loopback",
-            "local_proof_is_remote_host_proof": False,
-        },
-        "executed": False,
-        "verified": False,
-        **dict(common),
-    }
-
-
-def local_filesystem_transaction_boundary(
-    request_payload: Mapping[str, Any],
-    *,
-    command: str,
-    endpoint_host: str,
-    common: Mapping[str, Any],
-) -> dict[str, Any] | None:
-    operation = request_payload.get("operation")
-    if not isinstance(operation, str):
-        return None
-    path_roles = local_filesystem_path_roles(request_payload)
-    if not path_roles or is_loopback_waapi_host(endpoint_host):
-        return None
-    return local_filesystem_host_required_payload(
-        command=command,
-        endpoint_host=endpoint_host,
-        operation=operation,
-        path_roles=path_roles,
-        common=common,
-    )
-
-
-def preflight_public_route(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> dict[str, Any] | None:
-    """Fail closed before connecting when the requested public route is already known."""
-
-    if args.command not in {"wait-topic", "stream-topic"}:
-        return None
-    api = args.api
-
-    # When a version is already known, the versioned packaged manifest is the
-    # first authority. Cross-version safety/route allowlists intentionally
-    # contain APIs that do not exist in every release; consulting them first
-    # could otherwise recommend a fixed command or topic wait for an API that
-    # this exact Wwise version does not reflect.
-    config = load_gateway_config(env).config
-    version = args.version or config.wwise_version
-    if version is not None:
-        if version not in SUPPORTED_WWISE_VERSION_KEYS:
-            raise GatewayInputError(
-                f"Unsupported Wwise version {version!r}; supported versions: "
-                f"{', '.join(SUPPORTED_WWISE_VERSION_KEYS)}"
-            )
-        try:
-            catalog = CapabilityCatalog()
-            capability = (
-                catalog.authoring_ui_describe(str(version), api)
-                if api in AUTHORING_HOST_REQUIRED_URIS
-                else catalog.describe(str(version), api)
-            )
-        except CapabilityNotFoundError:
-            safety_context = EXPLICIT_UNSUPPORTED_TOPIC_URIS.get(api)
-            return unreflected_interface_payload(
-                api,
-                str(version),
-                command=args.command,
-                safety_context=safety_context,
-            )
-        return catalog_route_boundary_payload(capability, command=args.command)
-
-    # With no configured version, retain the static bootstrap boundaries that
-    # can reject or redirect a request without opening WAAPI. If no such
-    # boundary applies, live getInfo detection selects the manifest later.
-    if api in AUTHORING_UI_COMMAND_URIS:
-        capability = CapabilityCatalog().authoring_ui_describe("2022.1", api)
-        return catalog_route_boundary_payload(
-            capability,
-            command=args.command,
-        )
-    explicit_topic_boundary = EXPLICIT_UNSUPPORTED_TOPIC_URIS.get(api)
-    if explicit_topic_boundary is not None:
-        return unsupported_interface_payload(
-            api,
-            explicit_topic_boundary,
-            command=args.command,
-        )
-    return None
 
 
 def preflight_typed_request_input(
@@ -5866,29 +5303,7 @@ def preflight_debug_read_input(
 def preflight_json_inputs(args: argparse.Namespace) -> None:
     """Validate the remaining typed command-line documents before WAAPI."""
 
-    if args.command in {"wait-topic", "stream-topic"}:
-        if args.command == "stream-topic" and args.idle_timeout is not None:
-            if not math.isfinite(args.idle_timeout) or args.idle_timeout <= 0:
-                raise GatewayInputError("idle-timeout must be finite and greater than zero")
-        if (
-            args.command == "wait-topic"
-            and args.no_timeout
-            and args.timeout is not None
-        ):
-            raise GatewayInputError(
-                "wait-topic --no-timeout cannot be combined with global --timeout"
-            )
-        if args.event_count is None:
-            raise GatewayInputError(
-                f"{args.command} --event-count must be explicitly set between "
-                f"1 and {MAX_WAIT_EVENT_COUNT}"
-            )
-        if not 1 <= args.event_count <= MAX_WAIT_EVENT_COUNT:
-            raise GatewayInputError(
-                f"{args.command} --event-count must be between 1 and "
-                f"{MAX_WAIT_EVENT_COUNT}"
-            )
-    elif args.command == 'draft-declare-layout-plan' and args.blueprint is not None:
+    if args.command == 'draft-declare-layout-plan' and args.blueprint is not None:
         try:
             validate_blueprint(parse_json_object(args.blueprint, '--blueprint', max_document_bytes=256 * 1024))
         except ValueError as exc:
@@ -5898,322 +5313,6 @@ def preflight_json_inputs(args: argparse.Namespace) -> None:
         # Composer grammar. Dispatch performs that state-bound decision before
         # parsing any action facts.
         return
-
-
-def preflight_typed_topic_input(
-    args: argparse.Namespace,
-    *,
-    env: Mapping[str, str],
-) -> None:
-    """Materialize exact Topic options and subset match before connecting."""
-
-    (version,) = resolve_catalog_versions(args, env=env)
-    business = topic_business_contract(version, args.api)
-    supplied_digest = args.topic_contract_digest
-    if supplied_digest is None:
-        raise GatewayInputError(
-            "Topic execution requires --topic-contract-digest copied exactly "
-            "from topic-schema. Run topic-schema for this topic and version first."
-        )
-    if supplied_digest != business.contract_digest:
-        raise GatewayInputError(
-            "The supplied Topic business contract is stale or belongs to a "
-            "different topic/version. Run topic-schema again and copy its exact "
-            "--topic-contract-digest value."
-        )
-    signal_topic = args.api in {"ak.wwise.ui.signal.click", "ak.wwise.ui.signal.toggle"}
-    if signal_topic:
-        if not isinstance(args.signal_model, str) or re.fullmatch(r"ar1-[0-9a-f]{32}", args.signal_model) is None:
-            raise GatewayInputError("Signal observation requires --signal-model with an exact Gateway-owned model handle")
-        if not isinstance(args.signal_widget, str) or not args.signal_widget or len(args.signal_widget.encode("utf-8")) > 4096:
-            raise GatewayInputError("Signal observation requires --signal-widget with one bounded exact owned widget key")
-        if any(getattr(args, name) for name in (
-            "topic_option", "topic_option_as", "topic_option_empty", "event_match", "event_match_as",
-            "event_empty", "event_row", "event_row_as", "event_row_empty", "event_entry", "event_entry_as",
-            "event_entry_empty", "event_entry_object", "event_entry_object_as", "event_entry_row", "event_entry_row_as",
-        )):
-            raise GatewayInputError("Signal Topic identities are derived only from --signal-model and --signal-widget; additional native identity facts are not accepted")
-    elif args.signal_model is not None or args.signal_widget is not None:
-        raise GatewayInputError("--signal-model and --signal-widget are accepted only for click/toggle signal Topics")
-    shortcut_requested = (
-        args.include_object_identity
-        or args.match_platform_name is not None
-        or args.match_soundbank_name is not None
-    )
-    if shortcut_requested and args.api != SOUNDBANK_GENERATED_TOPIC_URI:
-        raise GatewayInputError(
-            "SoundBank Topic business shortcuts are accepted only for "
-            f"{SOUNDBANK_GENERATED_TOPIC_URI}."
-        )
-    option_facts = list(
-        _topic_business_facts(
-            args,
-            business,
-            "topic_option",
-            channel="topic-option",
-        )
-    )
-    if args.include_object_identity:
-        option_facts.extend(
-            TopicBusinessFact("include", field_name)
-            for field_name in SOUNDBANK_TOPIC_IDENTITY_FIELDS
-        )
-    match_facts = list(
-        _topic_business_facts(
-            args,
-            business,
-            "event_match",
-            channel="event-match",
-        )
-    )
-    if args.match_soundbank_name is not None:
-        match_facts.append(
-            TopicBusinessFact("soundbank-name", args.match_soundbank_name)
-        )
-    entry_facts = list(_topic_business_entry_facts(args, business))
-    if args.match_platform_name is not None:
-        entry_facts.append(
-            TopicBusinessEntryFact(
-                "platform",
-                (),
-                "name",
-                args.match_platform_name,
-                kind="text",
-            )
-        )
-    constructor = dict(
-        version=version,
-        topic=args.api,
-        option_facts=tuple(option_facts),
-        match_facts=tuple(match_facts),
-        option_empty_facts=tuple(
-            TopicBusinessEmptyFact(field_name)
-            for field_name in args.topic_option_empty
-        ),
-        match_empty_facts=tuple(
-            TopicBusinessEmptyFact(field_name)
-            for field_name in args.event_empty
-        ),
-        row_facts=_topic_business_row_facts(args, business),
-        empty_row_facts=tuple(
-            TopicBusinessEmptyRowFact(
-                collection,
-                _parse_topic_row_indices(parent_indices),
-            )
-            for collection, parent_indices in args.event_row_empty
-        ),
-        entry_facts=tuple(entry_facts),
-        entry_empty_facts=tuple(
-            TopicBusinessEntryEmptyFact(
-                scope,
-                _parse_topic_row_indices(indices),
-                key,
-                shape,
-            )
-            for scope, indices, key, shape in args.event_entry_empty
-        ),
-        entry_object_facts=_topic_business_entry_object_facts(args, business),
-        entry_row_facts=_topic_business_entry_row_facts(args, business),
-    )
-    if signal_topic:
-        # Native IDs are available only after attesting the live resource scope.
-        # Nothing from this deferred business declaration can dispatch directly.
-        args.pending_signal_topic_input = constructor
-        args.typed_topic_input = None
-    else:
-        args.typed_topic_input = materialize_topic_business_inputs(**constructor)
-
-
-def _topic_business_facts(
-    args: argparse.Namespace,
-    business: Any,
-    prefix: str,
-    *,
-    channel: str,
-) -> tuple[TopicBusinessFact, ...]:
-    facts = [
-        TopicBusinessFact(field_name, value)
-        for field_name, value in getattr(args, prefix)
-    ]
-    facts.extend(
-        TopicBusinessFact(
-            field_name,
-            value,
-            kind=resolve_topic_business_value_choice(
-                business,
-                channel=channel,
-                owner=(field_name,),
-                handle=value_choice,
-            ),
-        )
-        for field_name, value_choice, value in getattr(args, f"{prefix}_as")
-    )
-    return tuple(facts)
-
-
-def _topic_business_row_facts(
-    args: argparse.Namespace,
-    business: Any,
-) -> tuple[TopicBusinessRowFact, ...]:
-    facts = [
-        TopicBusinessRowFact(
-            collection,
-            _parse_topic_row_indices(indices),
-            field_name,
-            value,
-        )
-        for collection, indices, field_name, value in args.event_row
-    ]
-    facts.extend(
-        TopicBusinessRowFact(
-            collection,
-            _parse_topic_row_indices(indices),
-            field_name,
-            value,
-            kind=resolve_topic_business_value_choice(
-                business,
-                channel="event-row",
-                owner=(collection, field_name),
-                handle=value_choice,
-            ),
-        )
-        for collection, indices, field_name, value_choice, value in args.event_row_as
-    )
-    return tuple(facts)
-
-
-def _parse_topic_row_indices(value: str) -> tuple[int, ...]:
-    if value == "-":
-        return ()
-    try:
-        return tuple(int(part) for part in value.split(","))
-    except ValueError as exc:
-        raise GatewayInputError(
-            "Topic event row indices must be comma-separated integers"
-        ) from exc
-
-
-def _topic_business_entry_facts(
-    args: argparse.Namespace,
-    business: Any,
-) -> tuple[TopicBusinessEntryFact, ...]:
-    facts = [
-        TopicBusinessEntryFact(
-            scope,
-            _parse_topic_row_indices(indices),
-            key,
-            value,
-        )
-        for scope, indices, key, value in args.event_entry
-    ]
-    facts.extend(
-        TopicBusinessEntryFact(
-            scope,
-            _parse_topic_row_indices(indices),
-            key,
-            value,
-            kind=resolve_topic_business_value_choice(
-                business,
-                channel="event-entry",
-                owner=(scope,),
-                handle=value_choice,
-            ),
-        )
-        for scope, indices, key, value_choice, value in args.event_entry_as
-    )
-    return tuple(facts)
-
-
-def _topic_business_entry_object_facts(
-    args: argparse.Namespace,
-    business: Any,
-) -> tuple[TopicBusinessEntryObjectFact, ...]:
-    facts = [
-        TopicBusinessEntryObjectFact(
-            scope,
-            _parse_topic_row_indices(indices),
-            key,
-            field_name,
-            value,
-        )
-        for scope, indices, key, field_name, value in args.event_entry_object
-    ]
-    facts.extend(
-        TopicBusinessEntryObjectFact(
-            scope,
-            _parse_topic_row_indices(indices),
-            key,
-            field_name,
-            value,
-            kind=resolve_topic_business_value_choice(
-                business,
-                channel="event-entry-object",
-                owner=(scope, field_name),
-                handle=value_choice,
-            ),
-        )
-        for (
-            scope,
-            indices,
-            key,
-            field_name,
-            value_choice,
-            value,
-        ) in args.event_entry_object_as
-    )
-    return tuple(facts)
-
-
-def _topic_business_entry_row_facts(
-    args: argparse.Namespace,
-    business: Any,
-) -> tuple[TopicBusinessEntryRowFact, ...]:
-    facts = [
-        TopicBusinessEntryRowFact(
-            scope,
-            _parse_topic_row_indices(indices),
-            key,
-            _parse_topic_entry_item_index(item_index),
-            field_name,
-            value,
-        )
-        for scope, indices, key, item_index, field_name, value in args.event_entry_row
-    ]
-    facts.extend(
-        TopicBusinessEntryRowFact(
-            scope,
-            _parse_topic_row_indices(indices),
-            key,
-            _parse_topic_entry_item_index(item_index),
-            field_name,
-            value,
-            kind=resolve_topic_business_value_choice(
-                business,
-                channel="event-entry-row",
-                owner=(scope, field_name),
-                handle=value_choice,
-            ),
-        )
-        for (
-            scope,
-            indices,
-            key,
-            item_index,
-            field_name,
-            value_choice,
-            value,
-        ) in args.event_entry_row_as
-    )
-    return tuple(facts)
-
-
-def _parse_topic_entry_item_index(value: str) -> int:
-    try:
-        return int(value)
-    except ValueError as exc:
-        raise GatewayInputError(
-            "Topic exact event entry row index must be an integer"
-        ) from exc
 
 
 _LEGACY_OPERATION_PROJECTION_FIELDS = frozenset(
@@ -15241,121 +14340,10 @@ def dispatch_command(
             stream_sink=stream_sink,
         )
     if args.command == "wait-topic":
-        log_boundary = live_log_topic_boundary(args.api, command='wait-topic', live_info=live_info, common=common)
-        if log_boundary is not None:
-            return log_boundary
-        authoring_boundary = live_authoring_api_boundary(
-            args.api,
-            command="wait-topic",
-            live_info=live_info,
-            common=common,
-        )
-        if authoring_boundary is not None:
-            return authoring_boundary
-        try:
-            capability = live_capability(
-                detected_version,
-                args.api,
-                live_info=live_info,
-            )
-        except CapabilityNotFoundError:
-            return unreflected_interface_payload(
-                args.api,
-                detected_version,
-                command="wait-topic",
-                common=common,
-            )
-        route_boundary = catalog_route_boundary_payload(
-            capability,
-            command="wait-topic",
-            common=common,
-        )
-        if route_boundary is not None:
-            return route_boundary
-        typed_topic_input = resolve_monitored_topic_input(
+        return dispatch_topic_wait(
             args, env=env, connection=connection, detected_version=detected_version,
-            live_info=live_info, dispatcher=dispatcher,
+            live_info=live_info, dispatcher=dispatcher, common=common,
         )
-        request_options = dict(typed_topic_input.options)
-        match = dict(typed_topic_input.match)
-        validate_event = compile_monitored_topic_event_validator(
-            args.api, version=detected_version, authoring_ui_profile=live_info.get("isCommandLine") is False,
-        )
-        result = gateway_dispatch.dispatch(
-            dispatcher,
-            args.api,
-            connection=connection,
-            version=detected_version,
-            options=request_options,
-            topic_match=match or None,
-            topic_event_count=args.event_count,
-            topic_event_validator=lambda event: validate_event(event).as_dict(),
-            operation_timeout=reserved_topic_wait_timeout(connection),
-            result_limit_bytes=int(capability.execution_contract["result_limit_bytes"]),
-        )
-        unbounded_timeout = math.isinf(connection.timeout)
-        payload: dict[str, Any] = {
-            "ok": bool(result.get("ok")),
-            "status": "ok" if result.get("ok") else "error",
-            **common,
-            "topic": args.api,
-            "topic_contract_digest": args.topic_contract_digest,
-            "match": match or None,
-            "subscription_timeout": {
-                "mode": "unbounded" if unbounded_timeout else "finite",
-                "seconds": None if unbounded_timeout else connection.timeout,
-                "source": (
-                    "explicit_no_timeout"
-                    if unbounded_timeout
-                    else "explicit"
-                    if args.timeout is not None
-                    else "default"
-                ),
-            },
-            "call": dispatch_call_summary(result),
-        }
-        cleanup = topic_subscription_cleanup_status(result)
-        payload["monitoring_outcome"] = {
-            "subscription_established": True if cleanup != "unknown" else None,
-            "requested_event_count": args.event_count,
-            "event_count": (
-                args.event_count if result.get("ok")
-                else (result.get("details") or {}).get("event_count")
-            ),
-            "target_completed": bool(result.get("ok")),
-            "termination": (
-                "event_count_reached" if result.get("ok")
-                else "timeout" if result.get("error_code") == "TIMEOUT" else "error"
-            ),
-        }
-        validations = result.get("topic_event_validations") if result.get("ok") else None
-        if result.get("ok") and (not isinstance(validations, list) or len(validations) != args.event_count):
-            raise GatewayResultShapeError("Dispatcher did not return the matched Topic validation reports.",
-                details={"topic": args.api, "expected_count": args.event_count,
-                    "validation_count": len(validations) if isinstance(validations, list) else None,
-                    "validation_type": type(validations).__name__, "cleanup": cleanup},
-                error_code="INVALID_TOPIC_RESULT")
-        if args.event_count == 1:
-            payload["event"] = normalize_topic_event_result(result, expected_topic=args.api) if result.get("ok") else None
-            payload["event_validation"] = validations[0] if validations is not None else None
-            payload["cleanup"] = cleanup
-            return payload
-
-        events = (
-            normalize_topic_events_result(
-                result,
-                expected_topic=args.api,
-                expected_count=args.event_count,
-            )
-            if result.get("ok")
-            else None
-        )
-        payload["requested_event_count"] = args.event_count
-        payload["event_count"] = len(events) if events is not None else None
-        payload["events"] = events
-        payload["event_validations"] = validations
-        payload["cleanup"] = cleanup
-        return payload
     if args.command in {"execute", "verify"}:
         return dispatch_transaction_command(
             args,
@@ -15367,64 +14355,6 @@ def dispatch_command(
             common=common,
         )
     raise GatewayInputError(f"unsupported command: {args.command}")
-
-
-def resolve_monitored_topic_input(
-    args: argparse.Namespace, *, env: Mapping[str, str], connection: GatewayConnection,
-    detected_version: str, live_info: Mapping[str, Any], dispatcher: WwiseDispatcher,
-) -> Any:
-    """Bind signal filters to the same owned frontend authority as emission."""
-    constructor = getattr(args, "pending_signal_topic_input", None)
-    if constructor is None:
-        return args.typed_topic_input
-    from dataclasses import replace
-    from wwise_waapi.authoring_model_business import require_owned_widget
-
-    resource_connection = connection
-    if math.isinf(connection.timeout):
-        # A count/idle-bounded monitor has no total duration, but scope reads
-        # remain finite functions. This budget applies only to resource setup.
-        resource_connection = replace(
-            connection, timeout=DEFAULT_TIMEOUT, deadline=GatewayDeadline.start(DEFAULT_TIMEOUT),
-        )
-    context = authoring_resource_context(
-        args, env=env, connection=resource_connection, detected_version=detected_version,
-        live_info=live_info, dispatcher=dispatcher,
-    )
-    model = AuthoringResourceStore(resolve_transaction_state_directory(args, env=env)).resolve(
-        args.signal_model, context=context, kind="model",
-    )
-    require_owned_widget(model, args.signal_widget)
-    identities = (
-        TopicBusinessFact("handle-id", model["native_id"]),
-        TopicBusinessFact("widget-id", args.signal_widget),
-    )
-    args.typed_topic_input = materialize_topic_business_inputs(
-        **{**constructor, "option_facts": identities, "match_facts": identities},
-    )
-    return args.typed_topic_input
-
-
-def compile_monitored_topic_event_validator(
-    topic: str, *, version: str, authoring_ui_profile: bool,
-) -> Callable[[Any], Any]:
-    """Keep a small exact native-shape diagnostic without accepting bad events."""
-    validator = compile_semantic_event_validator(
-        topic, version=version, authoring_ui_profile=authoring_ui_profile,
-    )
-
-    def validate_event(event: Any) -> Any:
-        try:
-            return validator(event)
-        except SemanticValidationError as exc:
-            diagnostic = None
-            if probe_gateway_json_document_size(event, 2048) == "ok":
-                diagnostic = json.dumps(event, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
-            raise SubscriptionEventValidationError(
-                topic, validation_failure=exc.as_dict(), event_json=diagnostic,
-            ) from exc
-
-    return validate_event
 
 
 def dispatch_topic_stream(
@@ -23574,17 +22504,6 @@ def undo_group_role_validation_summary(
     }
 
 
-def reserved_topic_wait_timeout(connection: GatewayConnection) -> float:
-    """Leave bounded in-deadline time for unsubscribe, evidence, and close."""
-
-    remaining = connection.deadline.require_remaining("prepare bounded topic wait")
-    reserve = min(
-        TOPIC_CLEANUP_RESERVE_MAX_SECONDS,
-        remaining * TOPIC_CLEANUP_RESERVE_RATIO,
-    )
-    return max(0.0, remaining - reserve)
-
-
 def _advanced_query_bound(preview: SemanticPreview) -> dict[str, Any]:
     """Read the builder-owned final native WAQL row cap."""
 
@@ -25737,25 +24656,6 @@ def project_successful_transaction_verify_payload(
         )
     append_agent_result()
     return projected
-
-
-def topic_subscription_cleanup_status(result: Mapping[str, Any]) -> str:
-    """Project only an explicit dispatcher cleanup fact; never infer from outcome."""
-
-    details = result.get("details")
-    cleanup = (
-        details.get(SUBSCRIPTION_CLEANUP_DETAILS_KEY)
-        if isinstance(details, Mapping)
-        else None
-    )
-    status = cleanup.get("status") if isinstance(cleanup, Mapping) else None
-    if status in {
-        SUBSCRIPTION_CLEANUP_UNSUBSCRIBED,
-        SUBSCRIPTION_CLEANUP_FAILED,
-        SUBSCRIPTION_CLEANUP_AFTER_RETRY,
-    }:
-        return str(status)
-    return "unknown"
 
 
 def status_wwise_summary(value: Any) -> dict[str, Any] | None:
@@ -32472,107 +31372,6 @@ def normalize_metadata_result(operation: str, result: Mapping[str, Any]) -> Any:
         record = parse_get_attenuation_curve_result(payload, allow_documented_empty=True)
         return record.as_dict() if record is not None else None
     raise GatewayInputError(f"unsupported metadata operation: {operation}")
-
-
-def normalize_topic_event_result(
-    result: Mapping[str, Any],
-    *,
-    expected_topic: str,
-) -> Any:
-    """Unwrap and validate the dispatcher's SubscriptionEvent envelope."""
-
-    wrapper = result.get("result")
-    if not isinstance(wrapper, Mapping) or set(wrapper) != {"topic", "payload", "args", "kwargs"}:
-        raise GatewayResultShapeError(
-            "wait-topic requires the exact dispatcher event envelope.",
-            details={
-                "expected_fields": ["topic", "payload", "args", "kwargs"],
-                "actual_fields": sorted(str(key) for key in wrapper) if isinstance(wrapper, Mapping) else None,
-            },
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    if wrapper.get("topic") != expected_topic:
-        raise GatewayResultShapeError(
-            "wait-topic dispatcher result changed the subscribed topic.",
-            details={
-                "expected_topic": expected_topic,
-                "actual_topic": wrapper.get("topic"),
-            },
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    event_args = wrapper.get("args")
-    event_kwargs = wrapper.get("kwargs")
-    if not isinstance(event_args, (list, tuple)) or not isinstance(event_kwargs, Mapping):
-        raise GatewayResultShapeError(
-            "wait-topic dispatcher event args/kwargs have invalid shapes.",
-            details={
-                "args_type": type(event_args).__name__,
-                "kwargs_type": type(event_kwargs).__name__,
-            },
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    expected_payload: Any
-    if len(event_args) == 1:
-        expected_payload = event_args[0]
-    elif event_args:
-        expected_payload = event_args
-    else:
-        expected_payload = event_kwargs
-    payload = wrapper.get("payload")
-    if payload != expected_payload:
-        raise GatewayResultShapeError(
-            "wait-topic dispatcher payload disagrees with its callback args/kwargs.",
-            details={"topic": expected_topic},
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    return payload
-
-
-def normalize_topic_events_result(
-    result: Mapping[str, Any],
-    *,
-    expected_topic: str,
-    expected_count: int,
-) -> list[Any]:
-    """Unwrap the dispatcher's exact bounded multi-event envelope."""
-
-    wrapper = result.get("result")
-    expected_fields = {"requested_event_count", "events"}
-    if not isinstance(wrapper, Mapping) or set(wrapper) != expected_fields:
-        raise GatewayResultShapeError(
-            "wait-topic multi-event mode requires the exact dispatcher collection envelope.",
-            details={
-                "expected_fields": sorted(expected_fields),
-                "actual_fields": sorted(str(key) for key in wrapper) if isinstance(wrapper, Mapping) else None,
-            },
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    if wrapper.get("requested_event_count") != expected_count:
-        raise GatewayResultShapeError(
-            "wait-topic dispatcher result changed the requested event count.",
-            details={
-                "expected_count": expected_count,
-                "actual_count": wrapper.get("requested_event_count"),
-            },
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    event_wrappers = wrapper.get("events")
-    if not isinstance(event_wrappers, list) or len(event_wrappers) != expected_count:
-        raise GatewayResultShapeError(
-            "wait-topic dispatcher result did not contain the requested number of events.",
-            details={
-                "expected_count": expected_count,
-                "actual_count": len(event_wrappers) if isinstance(event_wrappers, list) else None,
-            },
-            error_code="INVALID_TOPIC_RESULT",
-        )
-    return [
-        normalize_topic_event_result(
-            {"result": event_wrapper},
-            expected_topic=expected_topic,
-        )
-        for event_wrapper in event_wrappers
-    ]
 
 
 def normalize_reflection_inventory_result(
