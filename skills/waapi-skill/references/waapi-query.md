@@ -1,13 +1,12 @@
 # WAAPI query lane
 
-Read-only queries and bounded Topic monitoring. Require the final sentinel and complete read per `SKILL.md`; otherwise stop.
+Require the final sentinel and complete read per `SKILL.md`, otherwise stop.
 
 ## Routing and boundaries
 
-- Use only the packaged Gateway. There is no raw-client fallback and do not write Python.
-- Use fixed routes directly: object reads use the business declaration from `query-schema`; Topic facts use `topic-schema`; non-fixed reflected functions use `request-schema <uri>` and its sole continuation. Topic observation never authorizes its publisher.
-- Otherwise copy the route from `operations`.
-- Config selects live schemas. Offline catalogs default to Console; `--profile wwise-authoring-ui` adds Authoring, not live proof. Coverage owns host summaries/filters; `describe` audits schemas. `--limit 0` requests all rows.
+- Use the packaged Gateway and do not write Python. There is no raw-client fallback.
+- Use fixed reads directly. Follow `topic-schema` for Topics and `request-schema <uri>` for other reflected functions. Otherwise copy from `operations`. Observation never authorizes publication.
+- Config selects live schemas. Offline catalogs default to Console. `--profile wwise-authoring-ui` adds Authoring without live proof. See coverage for filters. `describe` audits schemas. `--limit 0` requests all rows.
 - `API_NOT_FOUND`, `MANIFEST_NOT_FOUND`, `FIXED_COMMAND_REQUIRED`, `QUERY_OBJECT_REQUIRED`, `WAIT_TOPIC_REQUIRED`, `TRANSACTION_REQUIRED`, `UNSUPPORTED_BY_SKILL_INTERFACE`/`unsupported_by_skill_interface`: boundaries. Other complete failures use Skill Recovery/receipt.
 
 ## Wwise 2025.1 Media Pool
@@ -47,23 +46,23 @@ Classify only when the outer command succeeds and the terminal result says `scan
 
 ## Object queries
 
-Choose exactly one business source: repeated `--path-segment`, `--exact-id`, `--short-id` + `--short-id-kind`, closed `--kind`, live-resolved `--custom-kind`, `--search-text`, `--query-id`, or repeated `--query-path-segment`. Short ID kinds/versions come from `query-schema`; set `--max-results`. Collisions require canonical GUID choice and exact-ID readback before changes. Never reconstruct a Wwise path separator. Gateway constructs the exact Wwise path and separators from literal hierarchy names. Custom-kind miss/ambiguity uses returned candidates, never an invented type.
+Offline `query-schema` summarizes one version. Check `details` before ruling out support.
+If needed, use `--output NAME`, `--section related-outputs`, `--section field-conditions`
+or `--full` (all business rules including custom fields). Stop on incomplete JSON.
 
-`--predicate BUSINESS_CONDITION VALUE` repeats flat AND. `--relationship`: `descendants`, `ancestors`, `references-to`, `children`, `parent`. Broad sources need user `--max-results`. `all-sounds`/`sound` includes SFX/Voice; explicit scope uses `sound-sfx`/`sound-voice`. Another source takes type as `--predicate kind-is`.
+Choose one listed source. Use `--predicate kind-is` to filter another source.
+For broad reads, traversal and Short IDs, follow the disclosed `--max-results` rules.
+Resolve collisions by canonical GUID choice and exact-ID readback before changes.
+Never invent custom types. Use returned candidates. Pass literal names via repeated `--path-segment`.
+Never reconstruct a Wwise path separator. Gateway constructs the exact Wwise path and separators.
 
-Identity projections always request `id,name,type,path`. Absent outputs appear in `unavailable_fields`; explicit null stays null. Missing identity facts produce `identity_completeness.complete=false` and bounded `native_observation`, with no mutation authority. Add repeated `--include` values in caller order; `--include-field` adds live fields to custom `properties` and `references` maps. Follow structured metadata repair for missing/ambiguous fields.
-
-Offline `query-schema` describes the selected version. Use one option at a time.
-`--output NAME` gives one output's meaning, applicability, shape and versions.
-`--section related-outputs` describes related values and `--section field-conditions`
-describes dynamic conditions. Use `--full` for the complete business description.
-Advanced reads have a separate `query-schema --advanced` contract.
-
-`--platform`/`--language`: one trimmed exact name/GUID, ≤512 UTF-8 bytes. Omit for native defaults; continuations retain both.
+Identity projections always request `id,name,type,path`. `identity_completeness.complete=false`
+retains bounded `native_observation` without mutation authority. `unavailable_fields`
+lists omissions. Explicit null stays null. Use repeated `--include` values in caller order
+and `--include-field` for custom `properties` and `references` maps. Follow metadata repair.
+Optional `--platform`/`--language` retain one trimmed exact name/GUID each (≤512 UTF-8 bytes) across continuations.
 
 Success rows are objects in the array; only an explicit empty array is empty. Over-bound, malformed, or truncated results are not empty. Ordinary `query-object` success defaults to compact business fields, sufficient for normal answers. Use `--detail` only for explicit user requests or compile/dispatch diagnosis; never rerun solely for detail. Failures skip compact projection but obey global limits. Keep terminal `agent_result` exact and final.
-
-Apply every AND conjunct before the bound.
 
 ### Relationship-guided next hops
 
@@ -77,14 +76,14 @@ Object, WAL and Peak page commands deliver one bounded historical observation. C
 
 ### Advanced native WAQL fallback
 
-When ordinary business fields cannot express skip/order/distinct/regex/list/nested logic, run:
+When business fields cannot express required server-side logic (skip/order/distinct/regex/list/nesting), run
 
 ```bash
 python /absolute/path/to/waapi-skill/scripts/run.py gateway.py --version <supported-version> query-schema --advanced
 python /absolute/path/to/waapi-skill/scripts/run.py gateway.py query-object --advanced-waql '<bounded-single-line-waql>' --include <business-field> --max-results <1..1000>
 ```
 
-The Gateway fixes read-only `ak.wwise.core.object.get`, projection, final take, timeout, bytes, and grammar. Limits are UTF-8 bytes (not character counts); WAQL is trimmed and single-line, without Query Editor `$`, comments or statement separators, or an unclosed double-quoted string or slash-regex literal. On rejection, report the reason and use the recovery receipt to refine the intended read through the disclosed schema. There is no generated-code fallback.
+Gateway fixes read-only `ak.wwise.core.object.get`, projection, final take, timeout, bytes and grammar. Limits use UTF-8 bytes (not character counts). WAQL is trimmed and single-line, without Query Editor `$`, comments or statement separators, or an unclosed double-quoted string or slash-regex literal. Report rejection and follow the recovery receipt within the schema. There is no generated-code fallback.
 
 Final take bounds returned rows, not internal scans; even a one-row result does not prove uniqueness. Never feed an advanced result directly into a mutation. Present candidates, obtain their exact choice, then use the simple `query-object --exact-id` route. A mismatch means the workflow stops for a new choice. Candidate displays keep unaliased identity fields; never alias another advanced expression onto them.
 
@@ -93,7 +92,7 @@ Final take bounds returned rows, not internal scans; even a one-row result does 
 Use the business declaration for one source and flat AND. Use advanced only for a native read-only construct absent from that schema; descendants, flat predicates, and business includes do not justify `--advanced`. Plan one bounded request and apply presentation logic only to its complete result.
 
 - The Agent names `volume-db`, `pitch-cents`, `output-bus`, `source-language`, and other business fields. The Gateway owns case-sensitive Wwise accessors and shell quoting. Output order is fixed identity first, then repeated includes, then custom maps.
-- Repeated `--predicate` values mean AND; preserve the user's condition order. Do not submit only a type condition. With nested boolean logic, use the advanced exact-WAQL lane. `isIncluded` is appended last because it is filter-only.
+- Repeated `--predicate` values mean AND. Apply all before the bound and preserve the user's condition order. Do not submit only a type condition. With nested boolean logic, use the advanced exact-WAQL lane. `isIncluded` is appended last because it is filter-only.
 - “Shared” applies to the complete final row set. For parent containers together with their direct child Sounds, omit a `type=Sound` or container-only predicate; fetch one bounded mixed-type descendant set with `--include parent`, or it would erase one required side of the relationship.
 - Sound language is proven when exactly one returned `AudioFileSource` has `parent.id` exactly equal to that Sound's `id`. Do not report the language as missing when this exact child-source evidence exists; do not associate by row position, similar names, or path prefixes.
 - For "from the Sounds, find their direct parents", use `--kind all-sounds --relationship parent`. Predicates then describe the selected parent rows; Do not replace this with a descendant inventory. The result has one returned parent row for each matching source object. Count those rows before deduplicating. Treat `childrenCount` only as the number of all direct child objects; never relabel its value or a sum of it. At the bound, report that confirmed source count and say the result may be incomplete.
@@ -121,11 +120,16 @@ python scripts/run.py gateway.py query-object --kind all-sounds --relationship p
 
 ## Object types, metadata, and fixed reads
 
-Start with offline `object-types`. Live `metadata types` pages the running type inventory; optional `--meaning` filters name/type substrings. Follow generated `next_command` until `complete`.
+Start with offline `object-types`. Live `metadata types` filters by optional `--meaning`.
+`metadata list` returns scoped fields. Follow `next_command` until `complete`.
+Copy `selection` to same-scope `metadata detail --selection`. Keep null, absence and
+unknown units distinct. Follow typed and lossless detail commands without rebuilding
+pointers. Expired or changed-scope selections require relisting and never authorize changes.
 
-`metadata list` pages one scope's fields. Copy a returned `selection` to same-scope `metadata detail --selection`; for a full inventory, follow `next_command` until `complete`. Details preserve type/default/restrictions/dependencies/supports/UI units, absence/null; unknown units stay unknown. Large fields retain useful `field` facts with typed choice/dependency and lossless raw-detail continuations. Follow generated commands; field selection needs no JSON-pointer reconstruction or giant descriptions. Expired/changed-scope selections require a new list and never authorize changes.
-
-`metadata discover` is auxiliary lexical search. It chooses one scope and repeat `--meaning` for one to eight short English phrases. Gateway owns detail level, search bounds, projection, metadata tokens, and cache scope. Complete `no_match` is a bounded miss: refine the meaning or use scoped list/detail discovery within the task. A `partial` result permits one broader technical attempt, then clarify unresolved choices. Honor dependencies when authorized, otherwise clarify.
+For `metadata discover`, pick one scope and repeat `--meaning` for one to eight short
+English phrases. Gateway owns detail level, search bounds, projection, tokens and cache
+scope. Complete `no_match` is a bounded miss. Refine or use scoped list/detail.
+After `partial`, try once more broadly, then clarify. Honor dependencies when authorized, otherwise clarify.
 
 Use fixed reads rather than reflected payloads:
 

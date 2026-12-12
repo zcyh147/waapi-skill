@@ -157,6 +157,21 @@ is reserved for offline catalog/schema browsing. To isolate a sandbox or a
 second Skill copy, select a distinct `WAAPI_SKILL_CONFIG_PATH` and configure
 it with `config-set`. Copying the Skill alone still shares the user config.
 
+**Migrating object query automation.** `query-schema` now returns a versioned
+directory marked `"view": "summary"`. Omitted details do not indicate missing
+support. For the previous complete business description, use `query-schema --full`.
+For example, to audit one version, run
+
+```bash
+python skills/waapi-skill/scripts/run.py gateway.py --version 2025.1 query-schema --full
+```
+
+For smaller replies, follow the directory's `details` for the same version.
+Use `--output NAME`, `--section related-outputs` or `--section field-conditions`
+individually. Advanced reads still use `query-schema --advanced`. Stop if the
+JSON is incomplete, even on exit code zero. The `query-object` request and
+terminal `agent_result` are unchanged.
+
 The first invocation automatically prepares the Skill-local Python environment.
 If Windows exposes Python as `py`, use that command instead of `python`.
 

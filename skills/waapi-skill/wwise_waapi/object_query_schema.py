@@ -114,6 +114,49 @@ QUERY_SCHEMA_SECTIONS = {
 }
 
 
+def _business_query_documentation(version: str, view: str, command: str) -> dict[str, Any]:
+    outputs = {
+        "result_presence": _query_result_presence_contract(),
+        "business_outputs": list(available_query_outputs(version)),
+        "output_detail": f"{command} --output <business-output>",
+    }
+    if view == "summary":
+        return {
+            "view": "summary",
+            "omissions": "Check details before inferring version support. Use --full for custom outputs.",
+            "details": {
+                "full": f"{command} --full",
+                **{name: f"{command} --section {name}" for name in QUERY_SCHEMA_SECTIONS},
+                "output": outputs["output_detail"],
+                "advanced": f"{command} --advanced",
+            },
+            "constraints": {
+                "predicates": "Repeated --predicate values mean AND",
+                "result_bound": "Supply --max-results for broad sources, short IDs and relationship traversal unless the preset fixes the bound",
+                "max_combined_business_outputs": MAX_QUERY_BUSINESS_OUTPUTS,
+                "max_custom_field_meanings": MAX_QUERY_CUSTOM_OUTPUTS,
+                "max_field_conditions": MAX_QUERY_CUSTOM_OUTPUTS,
+            },
+            **outputs,
+        }
+
+    from .reference_kind_evidence import query_read_kind_contract
+
+    return {
+        "field_conditions": _field_conditions(version),
+        **outputs,
+        "related_outputs": _related_outputs(version),
+        "custom_outputs": {
+            "field_meaning": "--include-field <user-facing property/reference meaning>",
+            "override_source_values": override_source_value_contract(version),
+            "local_references": reference_value_source_contract(version),
+            "authority": "live WAAPI metadata bound by the Gateway before object.get; the disclosed exact read-only kind source can certify an omitted kind",
+            "reference_kind_evidence": query_read_kind_contract(version),
+            "repair": "refine the meaning when live discovery is not unique",
+        },
+    }
+
+
 def query_business_schema_payload(
     version: str,
     *,
@@ -129,7 +172,7 @@ def query_business_schema_payload(
             "ok": True, "status": "ok", "command": "query-schema", "version": version,
             "business_output": query_output_detail(version, output),
         }
-    if not advanced and view != "full":
+    if not advanced and view not in {"full", "summary"}:
         return {
             "contract": BUSINESS_QUERY_SCHEMA_CONTRACT,
             "ok": True,
@@ -188,8 +231,7 @@ def query_business_schema_payload(
                 "fallback_or_retry_on_invalid_query": False,
             },
         }
-    from .reference_kind_evidence import query_read_kind_contract
-
+    command = f"--version {version} query-schema" if view == "summary" else "query-schema"
     return {
         "contract": BUSINESS_QUERY_SCHEMA_CONTRACT,
         "ok": True,
@@ -201,19 +243,7 @@ def query_business_schema_payload(
         "input_shape": "business_declaration",
         "identity_projection": list(SELECTED_REQUIRED_RETURN_FIELDS),
         "return_scope": _query_return_scope_contract(),
-        "field_conditions": _field_conditions(version),
-        "result_presence": _query_result_presence_contract(),
-        "business_outputs": list(available_query_outputs(version)),
-        "output_detail": "query-schema --output <business-output>",
-        "related_outputs": _related_outputs(version),
-        "custom_outputs": {
-            "field_meaning": "--include-field <user-facing property/reference meaning>",
-            "override_source_values": override_source_value_contract(version),
-            "local_references": reference_value_source_contract(version),
-            "authority": "live WAAPI metadata bound by the Gateway before object.get; the disclosed exact read-only kind source can certify an omitted kind",
-            "reference_kind_evidence": query_read_kind_contract(version),
-            "repair": "refine the meaning when live discovery is not unique",
-        },
+        **_business_query_documentation(version, view, command),
         "sources": {
             "object_path": "--path-segment <one literal name> (repeat)",
             "exact_object_id": "--exact-id <canonical GUID>",
@@ -314,7 +344,7 @@ def query_business_schema_payload(
         },
         "advanced_fallback": {
             "available": True,
-            "disclose_with": "query-schema --advanced",
+            "disclose_with": f"{command} --advanced",
             "use_only_when": (
                 "server-side query semantics require a read-only WAQL construct "
                 "that the business declaration cannot express; final answer sorting "
