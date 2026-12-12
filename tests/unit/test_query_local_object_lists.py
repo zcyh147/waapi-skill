@@ -81,7 +81,7 @@ def effect_task(tmp_path, version):
 @pytest.mark.parametrize('source', ['local-rtpcs','local-effect-slots'])
 def test_closed_local_lists_disclose_and_enforce_version_specific_source(tmp_path, version, source):
     task = LocalListTask(tmp_path,version) if source == 'local-rtpcs' else effect_task(tmp_path,version)
-    code,schema = task.run('query-schema')
+    code,schema = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0
     contract = schema['related_outputs']['local_object_lists']
     available = version >= ('2022.1' if source == 'local-rtpcs' else '2023.1')
@@ -197,7 +197,7 @@ def test_exact_source_plugin_bridge_also_loads_actual_type_at_singleton_owner(tm
 @pytest.mark.parametrize('version',['2022.1','2023.1','2024.1','2025.1'])
 def test_offline_bridge_discloses_exact_scope_and_retains_distinct_primary_type_evidence(tmp_path,version):
     task=LocalListTask(tmp_path,version)
-    code,schema=task.run('query-schema')
+    code,schema=task.run('query-schema', '--section', 'related-outputs')
     assert code==0
     assert schema['related_outputs']['local_object_lists']['explicit_class_bridges']==[{
         'actual_class_id':9699330,'actual_object_type':'SourcePlugin','source_class_id':1048592,'native_list':'@RTPC'}]
@@ -375,7 +375,7 @@ def test_local_markers_preserve_source_owner_native_guid_opaque_path_and_discove
 @pytest.mark.parametrize('version', ['2021.1','2022.1','2023.1','2024.1','2025.1'])
 def test_local_marker_contract_keeps_modern_stored_list_and_legacy_inner_boundaries(tmp_path, version):
     task = marker_task(tmp_path, version)
-    code,schema = task.run('query-schema')
+    code,schema = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0,schema
     contract = schema['related_outputs']['local_object_lists']
     context = contract['contexts']['local-markers']
@@ -632,7 +632,7 @@ def test_marker_records_schema_version_and_related_scope_are_explicit(tmp_path, 
     code,schema = task.run('query-schema','--output','marker-records')
     assert code == 0 and schema['business_output']['available'] is (version >= '2023.1'),schema
     assert schema['business_output']['supported_versions'] == ['2023.1','2024.1','2025.1']
-    code,contract = task.run('query-schema')
+    code,contract = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0 and contract['related_outputs']['outputs']['marker-records']['available'] is False,contract
     code,result = task.run('query-object','--exact-id',MARKER_OWNER,'--include-related','parent','marker-records')
     assert code == 2 and result['error_code'] == 'GatewayInputError' and not task.calls,result

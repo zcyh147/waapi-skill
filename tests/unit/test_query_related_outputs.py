@@ -55,8 +55,11 @@ def test_offline_related_catalog_is_pinned_to_matching_descriptor_and_chain_sour
     from pathlib import Path
     from tests.unit.test_object_query_result_pages import gateway
     task = RelatedTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
+    assert result['version'] == version and result['offline']
+    assert result['section'] == 'related-outputs'
+    assert 'field_conditions' not in result and 'custom_outputs' not in result
     contract = result['related_outputs']
     assert contract['relations'] == {'parent': 'parent', 'owner': 'owner', 'work-unit': 'workunit'}
     assert contract['metadata_reads'] is False

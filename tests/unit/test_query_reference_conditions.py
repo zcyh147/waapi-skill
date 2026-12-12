@@ -142,7 +142,7 @@ def test_offline_schema_discloses_separate_query_and_return_mode_authority(tmp_p
     from pathlib import Path
     from tests.unit.test_object_query_result_pages import gateway
     task = ReferenceTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'field-conditions')
     assert code == 0, result
     contract = result['field_conditions']
     assert set(contract['modes']) == {'ordinary', 'reference', 'local-reference', 'override-source-value'}

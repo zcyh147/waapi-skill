@@ -35,7 +35,7 @@ def test_query_schema_discloses_exact_override_source_value_branch(tmp_path, ver
     from tests.unit.test_object_query_result_pages import gateway
 
     task = QueryTask(tmp_path, version)
-    code, schema = task.run('query-schema')
+    code, schema = task.run('query-schema', '--full')
     assert code == 0, schema
     value_source = schema['custom_outputs']['override_source_values']
     assert value_source['option'] == '--include-override-source-value <user-facing property meaning>'

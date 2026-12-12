@@ -122,7 +122,7 @@ from tests.unit.test_object_query_result_pages import gateway
 @pytest.mark.parametrize('version', VERSIONS)
 def test_offline_sequence_contract_pins_domain_sources_and_discloses_business_derivation(tmp_path, version):
     task = SequenceTask(tmp_path,version)
-    code,result = task.run('query-schema')
+    code,result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0,result
     contract = result['related_outputs']['list_members']['sequences']
     assert contract['versions'] == list(VERSIONS)

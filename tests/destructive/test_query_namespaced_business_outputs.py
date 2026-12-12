@@ -174,7 +174,7 @@ def test_namespaced_property_outputs_preserve_actual_related_values(workflow_san
         assert sha(read_file(runtime.sandbox.sandbox_path / TARGET, 2048)) == DEFINITION_SHA
         observation['source_before'] = source_sound_frame(runtime.sandbox)
         assert observation['source_before'] == fixture['source_wwu']
-        code, schema = runtime.raw_gateway(['query-schema'])
+        code, schema = runtime.raw_gateway(['query-schema', '--full'])
         observation['business_schema'] = schema
         assert code == 0
         assert schema['field_conditions']['namespaced_properties']['related_property_output_modes'] == ['ordinary', 'override-source-value']

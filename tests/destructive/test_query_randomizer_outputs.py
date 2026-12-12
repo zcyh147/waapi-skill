@@ -211,7 +211,7 @@ def test_property_bound_randomizer_values_keep_owner_and_member_scope(workflow_s
         '--include-related', 'randomizer', 'Volume', 'min-offset', '--detail']
     try:
         observation['source_before'] = source_frame(runtime)
-        code, schema = runtime.raw_gateway(['query-schema'])
+        code, schema = runtime.raw_gateway(['query-schema', '--section', 'related-outputs'])
         observation['business_schema'] = schema
         assert code == 0
         source = schema['related_outputs']['randomizers']['source']

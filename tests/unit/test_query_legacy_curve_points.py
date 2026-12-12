@@ -115,7 +115,7 @@ def test_2021_fixed_points_boundary_also_blocks_other_query_contexts(tmp_path, s
 
 def test_legacy_related_curve_scope_discloses_the_same_fixed_accessor_rejection(tmp_path):
     task = curve_task(tmp_path)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
     detail = result['related_outputs']['outputs']['curve-points']
     assert detail['available'] is False and detail['output_field'] == 'curve_points'

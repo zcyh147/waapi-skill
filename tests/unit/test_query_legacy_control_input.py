@@ -131,7 +131,7 @@ def test_query_schema_discloses_exact_read_only_kind_source_and_retains_version_
     import hashlib
     from wwise_waapi.canonical import canonical_sha256
     task = LegacyTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--full')
     assert code == 0, result
     contract = result['custom_outputs']['reference_kind_evidence']
     assert contract == result['related_outputs']['reference_kind_evidence']

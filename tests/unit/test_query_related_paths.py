@@ -373,7 +373,7 @@ def test_related_schema_exposes_same_source_proven_closed_modes_paths_and_limits
     import hashlib
     from tests.unit.test_object_query_result_pages import gateway
     task = PathTask(tmp_path, version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
     contract = result['related_outputs']
     assert contract['custom_terminal_options'] == ['--include-related-field', '--include-related-override-source-value', '--include-related-local-reference']
@@ -755,7 +755,7 @@ def test_context_hops_keep_member_occurrences_and_combination_origins(tmp_path, 
 @pytest.mark.parametrize('version', VERSIONS)
 def test_context_schema_maps_exact_version_sources_and_rejects_older_lanes(tmp_path, version):
     task = ContextTask(tmp_path, version=version)
-    code, result = task.run('query-schema')
+    code, result = task.run('query-schema', '--section', 'related-outputs')
     assert code == 0, result
     contract = result['related_outputs']['object_contexts']
     assert {name: spec['available'] for name, spec in contract['hops'].items()} == {
