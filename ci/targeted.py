@@ -3,17 +3,38 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 
 import pytest
 
+from ci.budget import CASE_LIMIT as LIMIT
 from ci.test_readiness import NODE_HINT
 
 
-LIMIT = 10
+@pytest.hookimpl(tryfirst=True)
+def pytest_runtest_protocol(item):
+    if time.monotonic() >= item.config.waapi_deadline:
+        pytest.exit("Test budget reached before " + item.nodeid, returncode=124)
+
+
+def pytest_sessionfinish(session, exitstatus):
+    # A one-off targeted run has no persistent batch result. Also reject skips
+    # and incomplete phases here so a zero child exit cannot imply verification.
+    if not exitstatus and not session.config.option.collectonly and session.config.waapi_one_off:
+        expected = dict.fromkeys(("setup", "call", "teardown"), "passed")
+        for item in session.items:
+            if getattr(item, "_waapi_phase_reports", {}) != expected:
+                print(f"Unverified: {item.nodeid}")
+                session.exitstatus = pytest.ExitCode.INTERRUPTED
 
 
 def pytest_collection_finish(session):
+    session.config.waapi_deadline = float(os.environ.pop("WAAPI_TEST_BUDGET_DEADLINE", "inf"))
+    session.config.waapi_one_off = not os.environ.get("WAAPI_TEST_BATCH_RESULT")
+    if not os.environ.get("WAAPI_TEST_BATCH_CONTEXT"):
+        # Standalone reports have been bound in pytest_configure.
+        os.environ.pop("WAAPI_TEST_BATCH_RESULT", None)
     # Check pytest's final collection after marker and keyword deselection.
     if session.testsfailed:
         return
@@ -38,6 +59,11 @@ def pytest_collection_finish(session):
         raise pytest.UsageError(
             f"Selected {count} cases, targeted limit is {LIMIT}. {NODE_HINT}"
         )
+    total = len(selected.union(json.loads(os.environ.pop("WAAPI_TEST_BUDGET_PRIOR", "[]"))))
+    if total > LIMIT:
+        raise pytest.UsageError(f"Work item would select {total} cases, targeted limit is {LIMIT}.")
+    if session.config.waapi_one_off and not collecting:
+        print(f"Ad hoc selection: cases={count}/{LIMIT}")
     if collecting:
         if any(not any(n == s or n.startswith(s + "[") for n in selected) for s in selectors):
             raise pytest.UsageError(f"Batch selector matched no Non-live tests. {NODE_HINT}")

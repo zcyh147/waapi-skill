@@ -51,6 +51,131 @@ def group(name, nodes, **values):
             'nodes': nodes, 'sources': ['tests/unit/test_cases.py'], 'depends_on': [], **values}
 
 
+def test_targeted_budget_follows_failed_case_across_launchers(checkout, capsys):
+    from ci.test_driver import TestDriver, TestRequest
+
+    node = 'tests/unit/test_cases.py::test_bad'
+    now = 100
+    calls = []
+
+    def child(command, *, timeout, env, **kwargs):
+        nonlocal now
+        calls.append(timeout)
+        now += 185 if len(calls) == 1 else 115
+        code = int(len(calls) == 1)
+        Path(env['WAAPI_TEST_BATCH_RESULT']).write_text(json.dumps({
+            'terminal': True, 'exit_code': code,
+            'node_outcomes': [{'nodeid': node, 'outcome': 'FAIL' if code else 'PASS'}],
+            'phase_reports': {node: {'setup': 'passed', 'call': 'failed' if code else 'passed',
+                                    'teardown': 'passed'}}}))
+        return subprocess.CompletedProcess(command, code)
+
+    def launch(mode):
+        driver = TestDriver(repo_root=checkout, clock=lambda: now, command_runner=child,
+                            environment={'WAAPI_TEST_WORK': 'initiative/fix'})
+        return driver.run(TestRequest('none', mode, (node,)))
+
+    assert launch('nonlive') == 1
+    assert launch('default') == 0
+    assert launch('nonlive') != 0
+    assert calls == [300, 115]
+    status = capsys.readouterr()
+    assert 'cases=1/10' in status.out and 'item exhausted' in status.err
+
+
+def test_named_budget_rejects_new_expanded_case_in_linked_batch(checkout, tmp_path, monkeypatch):
+    from ci.test_driver import TestDriver, TestRequest
+
+    node = 'tests/unit/test_cases.py::test_good'
+    work = 'initiative/repair'
+
+    def first(command, *, env, **kwargs):
+        assert 'WAAPI_TEST_WORK' not in env
+        cases = [f'{node}[{i}]' for i in range(10)]
+        Path(env['WAAPI_TEST_BATCH_RESULT']).write_text(json.dumps({
+            'terminal': True, 'exit_code': 0,
+            'node_outcomes': [{'nodeid': n, 'outcome': 'PASS'} for n in cases],
+            'phase_reports': {n: dict.fromkeys(('setup', 'call', 'teardown'), 'passed') for n in cases}}))
+        return subprocess.CompletedProcess(command, 0)
+
+    driver = TestDriver(repo_root=checkout, environment={'WAAPI_TEST_WORK': work}, command_runner=first)
+    assert driver.run(TestRequest('none', 'nonlive', (node,))) == 0
+    other = tmp_path / 'linked'
+    subprocess.run(['git', '-C', str(checkout), 'worktree', 'add', '--detach', str(other)], check=True)
+    second = _parameter_cases(other, count=1)
+    monkeypatch.setenv('WAAPI_TEST_WORK', work)
+    monkeypatch.setenv('WAAPI_TEST_BUDGET_PRIOR', '[]')
+    result = run_batch(other, tmp_path / 'second', [group('cases', [second])])
+    assert not (other / 'started').exists(), result.stdout + result.stderr
+    assert result.returncode == 2 and '11' in result.stderr
+
+
+def test_targeted_interruption_and_timeout_stop_for_initiative_review(checkout, capsys):
+    from ci.test_driver import TestDriver, TestRequest
+
+    good, bad = ('tests/unit/test_cases.py::test_' + name for name in ('good', 'bad'))
+    now = 0
+    calls = []
+
+    def child(command, *, env, timeout, **kwargs):
+        nonlocal now
+        calls.append(timeout)
+        if len(calls) == 1:
+            now += 25
+            Path(env['WAAPI_TEST_BATCH_RESULT']).write_text(json.dumps({
+                'terminal': False, 'node_outcomes': [
+                    {'nodeid': good, 'outcome': 'PASS'}, {'nodeid': bad, 'outcome': 'BLOCKED'}]}))
+            raise KeyboardInterrupt
+        now += timeout
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    def launch(item, *cases):
+        driver = TestDriver(repo_root=checkout, clock=lambda: now, command_runner=child,
+                            environment={'WAAPI_TEST_WORK': 'initiative/' + item})
+        return driver.run(TestRequest('none', 'default', cases))
+
+    assert launch('repair', good, bad) == 130
+    status = capsys.readouterr()
+    assert good in status.out and 'PASS' in status.out and bad in status.out and 'BLOCKED' in status.out
+    assert launch('repair', bad) == 124
+    for i in range(5):
+        assert launch(f'other-{i}', bad) == 124
+    assert launch('unstarted', bad) != 0
+    assert calls == [300, 275, 300, 300, 300, 300, 300]
+    assert 'initiative review' in capsys.readouterr().err
+
+
+def test_budget_preserves_skipped_and_unstarted_batch_cases(checkout, tmp_path):
+    from ci.test_driver import TestDriver, TestRequest
+
+    node = 'tests/unit/test_cases.py::test_good'
+    now = 0
+
+    def child(command, *, env, **kwargs):
+        nonlocal now
+        assert now == 0
+        now += 300
+        Path(env['WAAPI_TEST_BATCH_RESULT']).write_text(json.dumps({
+            'terminal': True, 'exit_code': 0, 'node_outcomes': [{'nodeid': node, 'outcome': 'SKIP'}],
+            'phase_reports': {node: {'setup': 'skipped', 'teardown': 'passed'}}}))
+        return subprocess.CompletedProcess(command, 0)
+
+    def attempt(name):
+        plan = tmp_path / (name + '.json')
+        root = tmp_path / name
+        plan.write_text(json.dumps({'contract': 'waapi-skill.test-batch/v1', 'root': str(root),
+                                    'groups': [group(name, [node])]}))
+        driver = TestDriver(repo_root=checkout, clock=lambda: now, command_runner=child,
+                            environment={'WAAPI_TEST_WORK': 'initiative/repair'})
+        assert driver.run(TestRequest('none', 'batch', (), plan)) != 0
+        return json.loads((root / 'summary.json').read_bytes())['groups'][0]
+
+    first = attempt('initial')
+    assert first['outcome'] == 'BLOCKED' and first['node_outcomes'] == [{'nodeid': node, 'outcome': 'SKIP'}]
+    second = attempt('renamed')
+    assert not second['executed'] and second['execution_state'] == 'NOT_STARTED'
+
+
 def _parameter_cases(checkout, count=11):
     (checkout / 'tests/unit/test_cases.py').write_text(
         'import pytest\nfrom pathlib import Path\n'

@@ -309,6 +309,12 @@ Add `--collect-only -q` after the function to list its IDs. Quote the exact
 `--version` unset. Filters alone, whole files, empty matches and executions
 above 10 expanded cases are rejected. The former `focused` mode is retired.
 
+For initiative work set `WAAPI_TEST_WORK=initiative/work-name` on every
+targeted launch. Retain the original name across tickets and linked worktrees.
+Count 10 distinct cases and 300 seconds per item including retries. Stop for
+review at 1,800 seconds across the initiative. See
+[cumulative work budgets](tests/AGENTS.md#cumulative-work-budgets).
+
 ### 2. Explicit development gates
 
 Select and authorize a full Program gate, full Non-live run, or fixed preflight

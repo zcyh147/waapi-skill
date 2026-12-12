@@ -28,7 +28,7 @@ COLLECTOR_PREFLIGHT = (
 # Gateway assertion, native fake, evidence writer or ordinary consumer.
 PREFLIGHT_WRAPPER_PATHS = {'ci/test_driver.py', 'ci/test_batch.py', 'tests/unit/test_ci_batch.py',
                            'tests/support/test_run_result.py'}
-BATCH_SOURCE_FILES = {'ci/test_driver.py', 'ci/test_batch.py', 'ci/test_readiness.py', 'ci/targeted.py',
+BATCH_SOURCE_FILES = {'ci/test_driver.py', 'ci/test_batch.py', 'ci/test_readiness.py', 'ci/targeted.py', 'ci/budget.py',
     'ci/run_live_test_command.py', 'ci/resolve_live_test_config.py', 'tests/conftest.py',
     'tests/support/test_run_result.py', 'tests/support/exact_evidence_finalization.py'}
 
@@ -672,6 +672,10 @@ def execute_batch(driver, plan, root):
                 code = 130
         finally:
             driver.environment = previous
+        unstarted = group['mode'] == 'nonlive' and driver.budget_blocked
+        if unstarted:
+            dispatch['groups'][group['id']] = 'NOT_STARTED'
+            write_json(root / 'dispatch.json', dispatch)
         error = None
         result = {}
         try:
@@ -683,6 +687,8 @@ def execute_batch(driver, plan, root):
             layer = 'framework' if stopped else 'case' if code else None
         except (OSError, ValueError, KeyError, TypeError) as exc:
             outcomes, stopped, layer, error = [], True, 'framework', str(exc)
+            if unstarted:
+                layer, error = 'budget', 'Test budget blocked dispatch'
         native_reference = None
         if group['mode'] != 'nonlive' and not stopped:
             try:
@@ -704,12 +710,13 @@ def execute_batch(driver, plan, root):
             merged.update({r['nodeid']: r for r in outcomes})
             outcomes = list(merged.values())
         row = {'id': group['id'], 'node_outcomes': outcomes,
-            'spec': group, 'executed': True, 'selection': nodes,
+            'spec': group, 'executed': not unstarted, 'selection': nodes,
             'outcome': state, 'failure_layer': layer, 'error': error,
             'failures': result.get('failures', []) if result_path.is_file() else [],
             'exit_code': code, 'result': result_reference, 'node_results': node_results,
             'native_result': native_reference, 'source_commit': frozen['commit'],
-            'context': context_reference, 'execution_state': 'UNKNOWN' if stopped else 'COMPLETE'}
+            'context': context_reference, 'execution_state': 'NOT_STARTED' if unstarted else
+                'UNKNOWN' if stopped else 'COMPLETE'}
         if not stopped and state in {'PASS', 'FAIL'}:
             write_json(destination / 'completion.json', {
                 'contract': 'waapi-skill.test-batch-completion/v1', 'context': context_reference,
