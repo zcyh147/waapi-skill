@@ -74,7 +74,7 @@ def operation_specs(spec: Callable[..., _Spec]) -> dict[str, _Spec]:
     }
 
 
-def _external_source_output_settings(project_info: Mapping[str, Any], arguments: Mapping[str, Any], *,
+def output_settings(project_info: Mapping[str, Any], arguments: Mapping[str, Any], *,
         io_root: str, read: ReadCall) -> dict[str, Any]:
     """Bind the Project's platform-specific live property, including omission."""
     settings = {}
@@ -118,7 +118,7 @@ def _external_source_output_settings(project_info: Mapping[str, Any], arguments:
     return {**project_info, "externalSourcesOutputPaths": settings}
 
 
-def _resolve_external_source_conversions(
+def resolve_conversions(
     plan: Mapping[str, Any],
     *,
     roles: dict[str, ResolvedObject],
